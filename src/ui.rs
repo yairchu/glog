@@ -202,6 +202,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Log => draw_log(frame, app, chunks[1]),
         Mode::Show => draw_show(frame, app, chunks[1]),
     }
+    if let Some(input) = &app.search_input {
+        draw_search_prompt(frame, chunks[2], input, app.search_reverse);
+        return;
+    }
     let status_error = (app.mode == Mode::Status)
         .then(|| {
             app.status_view
@@ -219,9 +223,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             };
             format!("h help  q quit  ↑/k ↓/j  e edit  Enter show/fold  s summary  C code stats  Shift-←/→ commit{pan}  Tab Log  Esc Log  Ctrl-L redraw · WATCH")
         })
-    } else if let Some(input) = &app.search_input {
-        let prefix = if app.search_reverse { '?' } else { '/' };
-        format!("{prefix}{input}█")
     } else if let Some(message) = app.message() {
         message.to_owned()
     } else if app.mode == Mode::GithubFile {
@@ -276,18 +277,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         "h help  q quit  ↑/k ↓/j  Shift-←/→ commit  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
             .to_owned()
     };
-    if app.mode != Mode::GithubFile
-        && app.has_reference_back()
-        && app.search_input.is_none()
-        && app.message().is_none()
-    {
+    if app.mode != Mode::GithubFile && app.has_reference_back() && app.message().is_none() {
         help = format!("Backspace back  {help}");
     }
     if app.view_menu.is_some() {
         help = "↑/k ↓/j choose  Enter switch  Esc cancel".into();
     } else if app.show_help {
         help = "Help: ↑/k ↓/j scroll  Space/b page  Home/End  wheel scroll  Esc/h/q close".into();
-    } else if app.search_input.is_none() && status_error.is_none() && app.message().is_none() {
+    } else if status_error.is_none() && app.message().is_none() {
         help = format!("V views  {help}");
     }
     if let Some(hint) = app.keyboard_layout_hint {
@@ -328,6 +325,40 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             cell.modifier.toggle(Modifier::REVERSED);
         }
     }
+}
+
+fn draw_search_prompt(frame: &mut Frame, area: Rect, input: &tui_input::Input, reverse: bool) {
+    if area.is_empty() {
+        return;
+    }
+    let style = Style::default().fg(Color::Gray);
+    let prefix = if reverse { "?" } else { "/" };
+    frame.render_widget(Span::styled(prefix, style), Rect { width: 1, ..area });
+    let field = Rect::new(area.x + 1, area.y, area.width - 1, 1);
+    if field.is_empty() {
+        return;
+    }
+
+    let width = usize::from(field.width);
+    let cursor = input.visual_cursor();
+    let scroll = cursor.saturating_sub(width - 1);
+    let value = input.value();
+    let text = Span::raw(value);
+    let mut left = 0;
+    let mut start = 0;
+    // Scroll whole graphemes so the viewport never starts inside a wide glyph.
+    for grapheme in text.styled_graphemes(style) {
+        if left >= scroll {
+            break;
+        }
+        left += Span::raw(grapheme.symbol).width();
+        start += grapheme.symbol.len();
+    }
+    frame
+        .buffer_mut()
+        .set_stringn(field.x, field.y, &value[start..], width, style);
+    let cursor = cursor.saturating_sub(left).min(width - 1) as u16;
+    frame.set_cursor_position((field.x + cursor, field.y));
 }
 
 fn draw_view_menu(frame: &mut Frame, app: &App, selected: usize) {
@@ -3610,6 +3641,45 @@ mod tests {
                 "{format}:\n{folded}\n{plain}"
             );
         }
+    }
+
+    #[test]
+    fn search_prompt_scrolls_and_tracks_the_editing_cursor() {
+        use ratatui::backend::Backend;
+
+        let mut app = App::new(Vec::new());
+        let mut terminal = Terminal::new(TestBackend::new(6, 4)).unwrap();
+        let press = |code, modifiers, app: &mut App| {
+            handle(Event::Key(KeyEvent::new(code, modifiers)), app);
+        };
+        for c in "/界abcde".chars() {
+            press(KeyCode::Char(c), KeyModifiers::NONE, &mut app);
+        }
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(0, 3)].symbol(), "/");
+        assert_eq!(terminal.backend().buffer()[(1, 3)].symbol(), "b");
+        assert_eq!(
+            terminal.backend_mut().get_cursor_position().unwrap(),
+            (5, 3).into()
+        );
+
+        press(KeyCode::Char('a'), KeyModifiers::CONTROL, &mut app);
+        press(KeyCode::Right, KeyModifiers::NONE, &mut app);
+        press(KeyCode::Delete, KeyModifiers::NONE, &mut app);
+        press(KeyCode::Char('x'), KeyModifiers::NONE, &mut app);
+        press(KeyCode::Left, KeyModifiers::NONE, &mut app);
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(1, 3)].symbol(), "界");
+        assert_eq!(terminal.backend().buffer()[(3, 3)].symbol(), "x");
+        assert_eq!(
+            terminal.backend_mut().get_cursor_position().unwrap(),
+            (3, 3).into()
+        );
+
+        press(KeyCode::Char('e'), KeyModifiers::CONTROL, &mut app);
+        press(KeyCode::Char('!'), KeyModifiers::NONE, &mut app);
+        press(KeyCode::Enter, KeyModifiers::NONE, &mut app);
+        assert_eq!(app.search.as_deref(), Some("界xbcde!"));
     }
 
     #[test]

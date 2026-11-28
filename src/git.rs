@@ -4457,7 +4457,7 @@ pub(crate) mod tests {
             app.show_cursor = parent;
             app.toggle_show_file();
             app.begin_search(false);
-            app.search_input = Some("+after".to_owned());
+            app.search_input = Some("+after".into());
             app.submit_search();
             assert!(app.status.is_none(), "{:?}", app.status);
             assert!(crate::ansi::plain(&app.show_rows[app.show_cursor].text).contains("+after"));

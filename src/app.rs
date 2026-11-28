@@ -3,6 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use tui_input::Input;
+
 use crate::{
     diff::{self, FileSection},
     git::{self, Commit, CommitKind},
@@ -358,7 +360,7 @@ pub struct App {
     pub status: Option<String>,
     pub(crate) keyboard_layout_hint: Option<KeyboardLayoutHint>,
     pub search: Option<String>,
-    pub search_input: Option<String>,
+    pub search_input: Option<Input>,
     pub search_reverse: bool,
     pub search_match: Option<(Mode, usize)>,
     // Several hidden gitlink lines share one visible summary row.
@@ -392,7 +394,7 @@ pub struct App {
     pub pending_editor: Option<std::process::Command>,
     search_history: crate::search_history::SearchHistory,
     search_history_index: usize,
-    search_draft: String,
+    search_draft: Input,
     cache: HashMap<String, CachedShow>,
     cache_order: VecDeque<String>,
     show_files: Vec<FileSection>,
@@ -516,7 +518,7 @@ impl App {
             pending_editor: None,
             search_history: crate::search_history::SearchHistory::default(),
             search_history_index: 0,
-            search_draft: String::new(),
+            search_draft: Input::default(),
             cache: HashMap::new(),
             cache_order: VecDeque::new(),
             show_files: Vec::new(),
@@ -3943,9 +3945,9 @@ impl App {
     }
 
     pub fn begin_search(&mut self, reverse: bool) {
-        self.search_input = Some(String::new());
+        self.search_input = Some(Input::default());
         self.search_history_index = self.search_history.queries.len();
-        self.search_draft.clear();
+        self.search_draft.reset();
         self.search_reverse = reverse;
     }
     pub fn recall_search(&mut self, older: bool) {
@@ -3968,12 +3970,12 @@ impl App {
         self.search_input = Some(if index == end {
             self.search_draft.clone()
         } else {
-            self.search_history.queries[index].clone()
+            self.search_history.queries[index].as_str().into()
         });
     }
 
     pub fn submit_search(&mut self) {
-        if let Some(query) = self.search_input.take() {
+        if let Some(query) = self.search_input.take().map(String::from) {
             if !query.is_empty() {
                 self.search_history.record(&query);
                 self.search = Some(query);
@@ -4382,7 +4384,7 @@ mod tests {
                     app.log_format = crate::log_format::LogFormat::parse(format).unwrap();
                     app.selected = if reverse { 0 } else { 2 };
                     app.begin_search(reverse);
-                    app.search_input = Some(query.clone());
+                    app.search_input = Some(query.clone().into());
                     app.submit_search();
                     assert_eq!(
                         app.selected, 1,
@@ -4396,7 +4398,7 @@ mod tests {
         // The short hash stands for the full one, so it is marked whole.
         let mut app = App::new(vec![commit("first"), target]);
         app.log_format = crate::log_format::LogFormat::parse("%h %s").unwrap();
-        app.search_input = Some(hash.to_owned());
+        app.search_input = Some(hash.into());
         app.submit_search();
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 6)).unwrap();

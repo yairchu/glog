@@ -1022,13 +1022,13 @@ fi
         let mut app = git::load_show_app(&[second]).unwrap();
         let search = |app: &mut crate::app::App, query: &str| {
             app.begin_search(false);
-            app.search_input = Some(query.to_owned());
+            app.search_input = Some(query.into());
             input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), app);
         };
         let recall = |app: &mut crate::app::App| {
             app.begin_search(false);
             input::handle(Event::Key(KeyEvent::from(KeyCode::Up)), app);
-            let query = app.search_input.clone();
+            let query = app.search_input.clone().map(String::from);
             input::handle(Event::Key(KeyEvent::from(KeyCode::Esc)), app);
             query
         };
