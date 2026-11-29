@@ -351,13 +351,15 @@ fn draw_search_prompt(frame: &mut Frame, area: Rect, input: &tui_input::Input, r
     let graphemes = value
         .grapheme_indices(true)
         .filter(|(_, symbol)| !symbol.contains(char::is_control))
-        .map(|(index, symbol)| (index, Span::raw(symbol).width()));
-    let cursor: usize = graphemes
-        .clone()
-        .take_while(|(index, _)| *index < cursor_byte)
-        .map(|(_, width)| width)
-        .sum();
-    let scroll = cursor.saturating_sub(width - 1);
+        .map(|(index, symbol)| (index, Span::raw(symbol).width()))
+        .filter(|(_, width)| *width > 0);
+    let mut remaining = graphemes.clone().peekable();
+    let mut cursor = 0;
+    while let Some((_, grapheme_width)) = remaining.next_if(|(index, _)| *index < cursor_byte) {
+        cursor += grapheme_width;
+    }
+    let cursor_width = remaining.peek().map_or(1, |(_, width)| *width);
+    let scroll = cursor.saturating_sub(width.saturating_sub(cursor_width));
     let mut left = 0;
     let mut start = value.len();
     // Scroll whole graphemes so the viewport never starts inside a wide glyph.
@@ -3694,6 +3696,26 @@ mod tests {
         press(KeyCode::Char('!'), KeyModifiers::NONE, &mut app);
         press(KeyCode::Enter, KeyModifiers::NONE, &mut app);
         assert_eq!(app.search.as_deref(), Some("界xbcde!"));
+    }
+
+    #[test]
+    fn search_prompt_keeps_a_wide_character_at_the_cursor_visible() {
+        use ratatui::backend::Backend;
+
+        let mut app = App::new(Vec::new());
+        let mut terminal = Terminal::new(TestBackend::new(6, 4)).unwrap();
+        for c in "/abcd界".chars() {
+            handle(Event::Key(KeyEvent::from(KeyCode::Char(c))), &mut app);
+        }
+        handle(Event::Key(KeyEvent::from(KeyCode::Left)), &mut app);
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+        assert_eq!(terminal.backend().buffer()[(1, 3)].symbol(), "b");
+        assert_eq!(terminal.backend().buffer()[(4, 3)].symbol(), "界");
+        assert_eq!(
+            terminal.backend_mut().get_cursor_position().unwrap(),
+            (4, 3).into()
+        );
     }
 
     #[test]
