@@ -119,6 +119,12 @@ fn apply(event: Event, app: &mut App) {
                     edit_search(input, InputRequest::InsertChar(c));
                 }
                 _ => {
+                    // Windows reports Shift on editing keys, which other
+                    // terminals fold away; keep them working while it's held.
+                    let mut key = key;
+                    if !matches!(key.code, KeyCode::Char(_)) {
+                        key.modifiers.remove(KeyModifiers::SHIFT);
+                    }
                     // Terminals can report Readline's Meta shortcuts as Alt.
                     let request = match (key.code, key.modifiers) {
                         (KeyCode::Backspace, KeyModifiers::CONTROL) => {
@@ -138,7 +144,7 @@ fn apply(event: Event, app: &mut App) {
                         {
                             Some(InputRequest::InsertChar(c))
                         }
-                        _ => to_input_request(&event),
+                        _ => to_input_request(&Event::Key(key)),
                     };
                     if let Some(request) = request {
                         edit_search(input, request);
@@ -743,6 +749,20 @@ mod tests {
         );
         assert_eq!(app.search_query(), Some("@{"));
         assert_eq!(app.search_input.as_ref().unwrap().cursor(), 0);
+    }
+
+    #[test]
+    fn search_editing_keys_work_while_shift_is_held() {
+        let mut app = App::new(Vec::new());
+        app.begin_search(false);
+        app.search_input = Some("abc".into());
+        let shifted = |code| Event::Key(KeyEvent::new(code, KeyModifiers::SHIFT));
+        handle(shifted(KeyCode::Backspace), &mut app);
+        assert_eq!(app.search_query(), Some("ab"));
+        handle(shifted(KeyCode::Home), &mut app);
+        handle(shifted(KeyCode::Right), &mut app);
+        handle(shifted(KeyCode::Delete), &mut app);
+        assert_eq!(app.search_query(), Some("a"));
     }
 
     #[test]
