@@ -1,6 +1,6 @@
 use crate::app::{App, History, LogAction, Mode};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
-use tui_input::backend::crossterm::EventHandler;
+use tui_input::{backend::crossterm::EventHandler, InputRequest};
 
 /// Apply the event, returning whether it may have changed what's drawn.
 pub fn handle(event: Event, app: &mut App) -> bool {
@@ -42,6 +42,11 @@ fn apply(event: Event, app: &mut App) {
                 KeyCode::Enter => app.submit_search(),
                 KeyCode::Up => app.recall_search(true),
                 KeyCode::Down => app.recall_search(false),
+                // Windows reports AltGr as Ctrl+Alt, so characters typed
+                // with it carry modifiers tui-input does not insert.
+                KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::ALT) => {
+                    input.handle(InputRequest::InsertChar(c));
+                }
                 _ => {
                     input.handle_event(&event);
                 }
@@ -626,6 +631,20 @@ mod tests {
             assert_eq!(app.status.as_deref(), Some("Existing error"));
             assert!(app.keyboard_layout_hint.is_none());
         }
+    }
+
+    #[test]
+    fn search_accepts_altgr_characters() {
+        let mut app = App::new(Vec::new());
+        app.begin_search(false);
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        for c in ['@', '{'] {
+            handle(Event::Key(KeyEvent::new(KeyCode::Char(c), altgr)), &mut app);
+        }
+        assert_eq!(
+            app.search_input.as_ref().map(tui_input::Input::value),
+            Some("@{")
+        );
     }
 
     #[test]
