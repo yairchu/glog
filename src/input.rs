@@ -40,8 +40,25 @@ fn apply(event: Event, app: &mut App) {
                 KeyCode::Down => app.recall_search(false),
                 // Windows reports AltGr as Ctrl+Alt, so characters typed
                 // with it carry modifiers tui-input does not insert.
-                KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::ALT) => {
+                KeyCode::Char(c)
+                    if key
+                        .modifiers
+                        .contains(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
                     input.handle(InputRequest::InsertChar(c));
+                }
+                // Readline word motions. tui-input expects Meta, which
+                // terminals report as Alt, and maps Meta+D backwards.
+                KeyCode::Char(c) if key.modifiers == KeyModifiers::ALT => {
+                    let request = match c {
+                        'b' => Some(InputRequest::GoToPrevWord),
+                        'f' => Some(InputRequest::GoToNextWord),
+                        'd' => Some(InputRequest::DeleteNextWord),
+                        _ => None,
+                    };
+                    if let Some(request) = request {
+                        input.handle(request);
+                    }
                 }
                 _ => {
                     input.handle_event(&event);
@@ -641,6 +658,16 @@ mod tests {
             app.search_input.as_ref().map(tui_input::Input::value),
             Some("@{")
         );
+        // Plain Alt is a readline word motion, not AltGr.
+        handle(
+            Event::Key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT)),
+            &mut app,
+        );
+        assert_eq!(
+            app.search_input.as_ref().map(tui_input::Input::value),
+            Some("@{")
+        );
+        assert_eq!(app.search_input.as_ref().unwrap().cursor(), 0);
     }
 
     #[test]
