@@ -133,6 +133,11 @@ fn apply(event: Event, app: &mut App) {
                         (KeyCode::Char('d'), KeyModifiers::ALT | KeyModifiers::META) => {
                             Some(InputRequest::DeleteNextWord)
                         }
+                        (KeyCode::Char(c), modifiers)
+                            if modifiers.contains(KeyModifiers::ALT) && !c.is_control() =>
+                        {
+                            Some(InputRequest::InsertChar(c))
+                        }
                         _ => to_input_request(&event),
                     };
                     if let Some(request) = request {
@@ -738,6 +743,22 @@ mod tests {
         );
         assert_eq!(app.search_query(), Some("@{"));
         assert_eq!(app.search_input.as_ref().unwrap().cursor(), 0);
+    }
+
+    #[test]
+    fn search_accepts_printable_alt_characters_without_shortcuts() {
+        let mut app = App::new(Vec::new());
+        app.begin_search(false);
+        for (c, modifiers) in [
+            ('é', KeyModifiers::ALT),
+            ('É', KeyModifiers::ALT | KeyModifiers::SHIFT),
+        ] {
+            handle(
+                Event::Key(KeyEvent::new(KeyCode::Char(c), modifiers)),
+                &mut app,
+            );
+        }
+        assert_eq!(app.search_query(), Some("éÉ"));
     }
 
     #[test]
