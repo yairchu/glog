@@ -9,8 +9,7 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - Edit search queries in place with Left/Right, Home/End, Ctrl+A/Ctrl+E,
   Delete, Alt+B/Alt+F/Alt+D word motions, Ctrl+W to delete the previous word,
-  and Ctrl+U to clear the query. Ctrl+Backspace also deletes the previous word
-  in terminals that distinguish it from Ctrl+H.
+  and Ctrl+U to clear the query.
 
 ## 0.12.2 - 2026-11-27
 
