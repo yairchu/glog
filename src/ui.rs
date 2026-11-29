@@ -9,6 +9,7 @@ use ratatui::{
     widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap},
     Frame,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     app.images.begin_frame();
@@ -340,19 +341,32 @@ fn draw_search_prompt(frame: &mut Frame, area: Rect, input: &tui_input::Input, r
     }
 
     let width = usize::from(field.width);
-    let cursor = input.visual_cursor();
-    let scroll = cursor.saturating_sub(width - 1);
     let value = input.value();
-    let text = Span::raw(value);
+    let cursor_byte = value
+        .char_indices()
+        .nth(input.cursor())
+        .map_or(value.len(), |(index, _)| index);
+    // Ratatui measures each rendered grapheme separately. Measuring the
+    // entire prefix can give a different width for ligatures such as لا.
+    let graphemes = value
+        .grapheme_indices(true)
+        .filter(|(_, symbol)| !symbol.contains(char::is_control))
+        .map(|(index, symbol)| (index, Span::raw(symbol).width()));
+    let cursor: usize = graphemes
+        .clone()
+        .take_while(|(index, _)| *index < cursor_byte)
+        .map(|(_, width)| width)
+        .sum();
+    let scroll = cursor.saturating_sub(width - 1);
     let mut left = 0;
-    let mut start = 0;
+    let mut start = value.len();
     // Scroll whole graphemes so the viewport never starts inside a wide glyph.
-    for grapheme in text.styled_graphemes(style) {
+    for (index, width) in graphemes {
         if left >= scroll {
+            start = index;
             break;
         }
-        left += Span::raw(grapheme.symbol).width();
-        start += grapheme.symbol.len();
+        left += width;
     }
     frame
         .buffer_mut()
@@ -3680,6 +3694,21 @@ mod tests {
         press(KeyCode::Char('!'), KeyModifiers::NONE, &mut app);
         press(KeyCode::Enter, KeyModifiers::NONE, &mut app);
         assert_eq!(app.search.as_deref(), Some("界xbcde!"));
+    }
+
+    #[test]
+    fn search_prompt_places_the_cursor_after_rendered_arabic_letters() {
+        use ratatui::backend::Backend;
+
+        let mut app = App::new(Vec::new());
+        app.search_input = Some("لاx".into());
+        let mut terminal = Terminal::new(TestBackend::new(8, 4)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(3, 3)].symbol(), "x");
+        assert_eq!(
+            terminal.backend_mut().get_cursor_position().unwrap(),
+            (4, 3).into()
+        );
     }
 
     #[test]

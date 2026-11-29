@@ -359,6 +359,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-python",
  "tui-input",
+ "unicode-segmentation",
 ]
 
 [[package]]
