@@ -1,6 +1,77 @@
 use crate::app::{App, History, LogAction, Mode};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
-use tui_input::{backend::crossterm::EventHandler, InputRequest};
+use tui_input::{backend::crossterm::to_input_request, Input, InputRequest};
+use unicode_segmentation::UnicodeSegmentation;
+
+fn search_cursor_byte(input: &Input) -> usize {
+    input
+        .value()
+        .char_indices()
+        .nth(input.cursor())
+        .map_or(input.value().len(), |(index, _)| index)
+}
+
+fn set_search_cursor(input: &mut Input, byte: usize) {
+    let value = input.value();
+    let boundary = value
+        .grapheme_indices(true)
+        .find(|(start, _)| *start >= byte)
+        .map_or(value.len(), |(start, _)| start);
+    input.handle(InputRequest::SetCursor(value[..boundary].chars().count()));
+}
+
+fn delete_search_range(input: &mut Input, range: std::ops::Range<usize>) {
+    if range.is_empty() {
+        return;
+    }
+    let start = range.start;
+    let mut value = String::from(std::mem::take(input));
+    value.replace_range(range, "");
+    *input = value.into();
+    set_search_cursor(input, start);
+}
+
+fn edit_search(input: &mut Input, request: InputRequest) {
+    use InputRequest::*;
+
+    let cursor = search_cursor_byte(input);
+    let value = input.value();
+    let target = match request {
+        GoToPrevChar | DeletePrevChar => value[..cursor]
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(cursor, |(start, _)| start),
+        GoToNextChar | DeleteNextChar => {
+            cursor + value[cursor..].graphemes(true).next().map_or(0, str::len)
+        }
+        GoToPrevWord | DeletePrevWord => value[..cursor]
+            .grapheme_indices(true)
+            .rev()
+            .skip_while(|(_, text)| !search_word_grapheme(text))
+            .find(|(_, text)| !search_word_grapheme(text))
+            .map_or(0, |(index, text)| index + text.len()),
+        GoToNextWord | DeleteNextWord => value[cursor..]
+            .grapheme_indices(true)
+            .skip_while(|(_, text)| !search_word_grapheme(text))
+            .find(|(_, text)| !search_word_grapheme(text))
+            .map_or(value.len(), |(index, _)| cursor + index),
+        _ => {
+            input.handle(request);
+            // An insertion can merge with the grapheme to its right.
+            set_search_cursor(input, search_cursor_byte(input));
+            return;
+        }
+    };
+    match request {
+        DeletePrevChar | DeletePrevWord => delete_search_range(input, target..cursor),
+        DeleteNextChar | DeleteNextWord => delete_search_range(input, cursor..target),
+        _ => set_search_cursor(input, target),
+    }
+}
+
+fn search_word_grapheme(text: &str) -> bool {
+    text.chars().any(char::is_alphanumeric)
+}
 
 /// Apply the event, returning whether it may have changed what's drawn.
 pub fn handle(event: Event, app: &mut App) -> bool {
@@ -45,23 +116,25 @@ fn apply(event: Event, app: &mut App) {
                         .modifiers
                         .contains(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
                 {
-                    input.handle(InputRequest::InsertChar(c));
-                }
-                // Readline word motions. tui-input expects Meta, which
-                // terminals report as Alt, and maps Meta+D backwards.
-                KeyCode::Char(c) if key.modifiers == KeyModifiers::ALT => {
-                    let request = match c {
-                        'b' => Some(InputRequest::GoToPrevWord),
-                        'f' => Some(InputRequest::GoToNextWord),
-                        'd' => Some(InputRequest::DeleteNextWord),
-                        _ => None,
-                    };
-                    if let Some(request) = request {
-                        input.handle(request);
-                    }
+                    edit_search(input, InputRequest::InsertChar(c));
                 }
                 _ => {
-                    input.handle_event(&event);
+                    // Terminals can report Readline's Meta shortcuts as Alt.
+                    let request = match (key.code, key.modifiers) {
+                        (KeyCode::Char('b'), KeyModifiers::ALT | KeyModifiers::META) => {
+                            Some(InputRequest::GoToPrevWord)
+                        }
+                        (KeyCode::Char('f'), KeyModifiers::ALT | KeyModifiers::META) => {
+                            Some(InputRequest::GoToNextWord)
+                        }
+                        (KeyCode::Char('d'), KeyModifiers::ALT | KeyModifiers::META) => {
+                            Some(InputRequest::DeleteNextWord)
+                        }
+                        _ => to_input_request(&event),
+                    };
+                    if let Some(request) = request {
+                        edit_search(input, request);
+                    }
                 }
             }
             return;
@@ -662,6 +735,53 @@ mod tests {
         );
         assert_eq!(app.search_query(), Some("@{"));
         assert_eq!(app.search_input.as_ref().unwrap().cursor(), 0);
+    }
+
+    #[test]
+    fn search_forward_word_bindings_stop_at_word_ends() {
+        let mut app = App::new(Vec::new());
+        app.begin_search(false);
+        app.search_input = Some("one two three".into());
+        handle(key(KeyCode::Home), &mut app);
+
+        let alt = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT));
+        handle(alt('f'), &mut app);
+        assert_eq!(app.search_input.as_ref().unwrap().cursor(), 3);
+        handle(alt('d'), &mut app);
+        assert_eq!(app.search_query(), Some("one three"));
+        handle(alt('f'), &mut app);
+        assert_eq!(app.search_input.as_ref().unwrap().cursor(), 9);
+    }
+
+    #[test]
+    fn search_moves_and_deletes_whole_graphemes() {
+        let mut app = App::new(Vec::new());
+        app.begin_search(false);
+        app.search_input = Some("e\u{301}👩‍💻x".into());
+
+        handle(key(KeyCode::Left), &mut app);
+        handle(key(KeyCode::Left), &mut app);
+        assert_eq!(app.search_input.as_ref().unwrap().cursor(), 2);
+        handle(key(KeyCode::Right), &mut app);
+        assert_eq!(app.search_input.as_ref().unwrap().cursor(), 5);
+        handle(key(KeyCode::Backspace), &mut app);
+        assert_eq!(app.search_query(), Some("e\u{301}x"));
+        handle(key(KeyCode::Left), &mut app);
+        assert_eq!(app.search_input.as_ref().unwrap().cursor(), 0);
+        handle(key(KeyCode::Delete), &mut app);
+        assert_eq!(app.search_query(), Some("x"));
+    }
+
+    #[test]
+    fn search_word_editing_keeps_combining_marks_with_their_letters() {
+        let mut app = App::new(Vec::new());
+        app.begin_search(false);
+        app.search_input = Some("one e\u{301}te".into());
+        handle(
+            Event::Key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)),
+            &mut app,
+        );
+        assert_eq!(app.search_query(), Some("one "));
     }
 
     #[test]
