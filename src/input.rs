@@ -6,11 +6,7 @@ use tui_input::{backend::crossterm::EventHandler, InputRequest};
 pub fn handle(event: Event, app: &mut App) -> bool {
     // Key releases and mouse motion are ignored, so they need no new frame.
     let ignored = match &event {
-        Event::Key(key) => match key.kind {
-            KeyEventKind::Press => false,
-            KeyEventKind::Repeat => app.search_input.is_none(),
-            KeyEventKind::Release => true,
-        },
+        Event::Key(key) => key.kind != KeyEventKind::Press,
         Event::Mouse(mouse) => matches!(
             mouse.kind,
             MouseEventKind::Moved | MouseEventKind::Drag(_) | MouseEventKind::Up(_)
