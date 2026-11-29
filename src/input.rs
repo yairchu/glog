@@ -654,19 +654,13 @@ mod tests {
         for c in ['@', '{'] {
             handle(Event::Key(KeyEvent::new(KeyCode::Char(c), altgr)), &mut app);
         }
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("@{")
-        );
+        assert_eq!(app.search_query(), Some("@{"));
         // Plain Alt is a readline word motion, not AltGr.
         handle(
             Event::Key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT)),
             &mut app,
         );
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("@{")
-        );
+        assert_eq!(app.search_query(), Some("@{"));
         assert_eq!(app.search_input.as_ref().unwrap().cursor(), 0);
     }
 
@@ -684,10 +678,7 @@ mod tests {
             handle(key(KeyCode::Char(c)), &mut app);
             assert!(app.keyboard_layout_hint.is_none());
         }
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("שלום 界")
-        );
+        assert_eq!(app.search_query(), Some("שלום 界"));
         handle(key(KeyCode::Esc), &mut app);
         handle(key(KeyCode::Char('ש')), &mut app);
         handle(key(KeyCode::Down), &mut app);
@@ -706,10 +697,7 @@ mod tests {
         app.mode = Mode::Log;
         app.begin_search(false);
         handle(key(KeyCode::Char('a')), &mut app);
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("a")
-        );
+        assert_eq!(app.search_query(), Some("a"));
         handle(key(KeyCode::Esc), &mut app);
         handle(key(KeyCode::Char('a')), &mut app);
         assert!(app.log_format.text(&commit).contains(" Alice "));
@@ -773,10 +761,7 @@ mod tests {
         app.mode = Mode::Show;
         handle(key(KeyCode::Char('?')), &mut app);
         handle(key(KeyCode::Up), &mut app);
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("first")
-        );
+        assert_eq!(app.search_query(), Some("first"));
         assert!(app.search_reverse);
         handle(key(KeyCode::Backspace), &mut app);
         handle(key(KeyCode::Char('!')), &mut app);
@@ -786,35 +771,20 @@ mod tests {
         handle(key(KeyCode::Char('d')), &mut app);
         handle(key(KeyCode::Left), &mut app);
         handle(key(KeyCode::Up), &mut app);
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("firs!")
-        );
+        assert_eq!(app.search_query(), Some("firs!"));
         handle(key(KeyCode::Up), &mut app);
         handle(key(KeyCode::Up), &mut app);
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("first")
-        );
+        assert_eq!(app.search_query(), Some("first"));
         handle(key(KeyCode::Down), &mut app);
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("firs!")
-        );
+        assert_eq!(app.search_query(), Some("firs!"));
         handle(key(KeyCode::Down), &mut app);
         handle(key(KeyCode::Down), &mut app);
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("d")
-        );
+        assert_eq!(app.search_query(), Some("d"));
         assert_eq!(app.search_input.as_ref().unwrap().cursor(), 0);
         handle(key(KeyCode::Esc), &mut app);
         handle(key(KeyCode::Char('/')), &mut app);
         handle(key(KeyCode::Up), &mut app);
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("firs!")
-        );
+        assert_eq!(app.search_query(), Some("firs!"));
     }
 
     #[test]
@@ -823,10 +793,7 @@ mod tests {
         handle(key(KeyCode::Char('/')), &mut app);
         handle(key(KeyCode::Up), &mut app);
         handle(key(KeyCode::Down), &mut app);
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("")
-        );
+        assert_eq!(app.search_query(), Some(""));
         handle(key(KeyCode::Enter), &mut app);
         for query in ["older", "newer", "newer"] {
             app.begin_search(false);
@@ -840,25 +807,16 @@ mod tests {
         handle(key(KeyCode::Enter), &mut app);
         app.begin_search(false);
         handle(key(KeyCode::Up), &mut app);
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("newer")
-        );
+        assert_eq!(app.search_query(), Some("newer"));
         handle(key(KeyCode::Up), &mut app);
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("older")
-        );
+        assert_eq!(app.search_query(), Some("older"));
     }
 
     #[test]
     fn question_mark_starts_reverse_search() {
         let mut app = App::new(Vec::new());
         handle(key(KeyCode::Char('?')), &mut app);
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("")
-        );
+        assert_eq!(app.search_query(), Some(""));
         assert!(app.search_reverse);
     }
 
@@ -958,10 +916,7 @@ mod tests {
         handle(click(app.show_tab_start, 0), &mut app);
         assert_eq!(app.selected, 0);
         assert_eq!(app.mode, Mode::Log);
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("")
-        );
+        assert_eq!(app.search_query(), Some(""));
     }
 
     #[test]
@@ -1084,9 +1039,6 @@ mod tests {
             &mut app,
         );
         assert!(app.redraw);
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("")
-        );
+        assert_eq!(app.search_query(), Some(""));
     }
 }

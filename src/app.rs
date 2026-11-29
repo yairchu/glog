@@ -3944,6 +3944,11 @@ impl App {
         self.search_history = crate::search_history::SearchHistory::load();
     }
 
+    #[cfg(test)]
+    pub fn search_query(&self) -> Option<&str> {
+        self.search_input.as_ref().map(Input::value)
+    }
+
     pub fn begin_search(&mut self, reverse: bool) {
         self.search_input = Some(Input::default());
         self.search_history_index = self.search_history.queries.len();

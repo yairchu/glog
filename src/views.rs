@@ -586,10 +586,7 @@ mod tests {
         assert!(!app.quit);
         app.begin_search(false);
         press(&mut app, KeyCode::Char('V'));
-        assert_eq!(
-            app.search_input.as_ref().map(tui_input::Input::value),
-            Some("V")
-        );
+        assert_eq!(app.search_query(), Some("V"));
         assert_eq!(app.view_menu, None);
     }
 
