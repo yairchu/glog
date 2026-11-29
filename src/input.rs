@@ -109,6 +109,12 @@ fn apply(event: Event, app: &mut App) {
                 KeyCode::Enter => app.submit_search(),
                 KeyCode::Up => app.recall_search(true),
                 KeyCode::Down => app.recall_search(false),
+                // Alt+Backspace can arrive as ESC followed by Ctrl+H (0x08).
+                KeyCode::Char('h')
+                    if key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    edit_search(input, InputRequest::DeletePrevWord);
+                }
                 // Windows reports AltGr as Ctrl+Alt, so characters typed
                 // with it carry modifiers tui-input does not insert.
                 KeyCode::Char(c)
@@ -857,6 +863,23 @@ mod tests {
             &mut app,
         );
         assert_eq!(app.search_query(), Some("one caf"));
+    }
+
+    #[test]
+    fn search_alt_backspace_deletes_the_previous_word_with_either_encoding() {
+        let mut app = App::new(Vec::new());
+        for (code, modifiers) in [
+            (KeyCode::Backspace, KeyModifiers::ALT),
+            (
+                KeyCode::Char('h'),
+                KeyModifiers::ALT | KeyModifiers::CONTROL,
+            ),
+        ] {
+            app.begin_search(false);
+            app.search_input = Some("one two".into());
+            handle(Event::Key(KeyEvent::new(code, modifiers)), &mut app);
+            assert_eq!(app.search_query(), Some("one "));
+        }
     }
 
     #[test]
