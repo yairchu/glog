@@ -121,6 +121,9 @@ fn apply(event: Event, app: &mut App) {
                 _ => {
                     // Terminals can report Readline's Meta shortcuts as Alt.
                     let request = match (key.code, key.modifiers) {
+                        (KeyCode::Backspace, KeyModifiers::CONTROL) => {
+                            Some(InputRequest::DeletePrevWord)
+                        }
                         (KeyCode::Char('b'), KeyModifiers::ALT | KeyModifiers::META) => {
                             Some(InputRequest::GoToPrevWord)
                         }
@@ -782,6 +785,23 @@ mod tests {
             &mut app,
         );
         assert_eq!(app.search_query(), Some("one "));
+    }
+
+    #[test]
+    fn search_control_backspace_deletes_the_previous_word_in_place() {
+        let mut app = App::new(Vec::new());
+        app.begin_search(false);
+        app.search_input = Some("one two three".into());
+        handle(key(KeyCode::Home), &mut app);
+        let next_word = Event::Key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::ALT));
+        handle(next_word.clone(), &mut app);
+        handle(next_word, &mut app);
+        handle(
+            Event::Key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::CONTROL)),
+            &mut app,
+        );
+        assert_eq!(app.search_query(), Some("one  three"));
+        assert_eq!(app.search_input.as_ref().unwrap().cursor(), 4);
     }
 
     #[test]
