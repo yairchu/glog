@@ -8,7 +8,7 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 ### Added
 
 - Edit search queries in place with Left/Right, Home/End, Ctrl+A/Ctrl+E,
-  and Delete. Up/Down recall search history.
+  and Delete.
 
 ## 0.12.2 - 2026-11-27
 
