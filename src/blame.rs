@@ -1580,6 +1580,41 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_parent_blame_starts_at_the_top_of_its_line() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("file.txt", format!("{}\n", "old ".repeat(30))).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "old"]);
+        fs::write("file.txt", format!("{}\n", "new ".repeat(30))).unwrap();
+        git(&["commit", "-qam", "new"]);
+        let mut app = load_app(&["file.txt".into()]).unwrap();
+        app.toggle_text_wrap();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 5)).unwrap();
+        let press = |app: &mut App, code| input::handle(Event::Key(KeyEvent::from(code)), app);
+        let first_row = |terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+                         app: &mut App| {
+            terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+            (0..terminal.backend().buffer().area.width)
+                .map(|x| terminal.backend().buffer()[(x, app.log_row_origin)].symbol())
+                .collect::<String>()
+        };
+
+        first_row(&mut terminal, &mut app);
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Down);
+            first_row(&mut terminal, &mut app);
+        }
+        assert!(!first_row(&mut terminal, &mut app).contains(&app.commits[0].short_hash));
+
+        press(&mut app, KeyCode::Char('p'));
+        let row = first_row(&mut terminal, &mut app);
+        assert!(row.contains(&app.commits[0].short_hash), "{row:?}");
+    }
+
+    #[test]
     fn wrapped_blame_click_selects_the_rendered_source_line() {
         use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
