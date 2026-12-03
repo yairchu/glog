@@ -1495,11 +1495,11 @@ mod tests {
         assert!(matches!(app.search_match, Some((Mode::Show, _))));
 
         // Wrapping is a viewing preference shared by followed views.
-        key(&mut app, KeyCode::Char('w'));
+        key(&mut app, KeyCode::Char('S'));
         key(&mut app, KeyCode::Char('B'));
         assert!(app.has_reference_back());
         assert!(!app.show_wrap);
-        key(&mut app, KeyCode::Char('w'));
+        key(&mut app, KeyCode::Char('S'));
         app.reference_back();
         assert!(app.blame_wrap.enabled);
     }

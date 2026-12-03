@@ -260,22 +260,22 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         "h help  q quit  ↑/k ↓/j  Shift-←/→ stash  Enter show  a author  d date  / ? search"
             .to_owned()
     } else if app.mode == Mode::Log && file_view {
-        "h help  q quit  ↑/k ↓/j  ←/→ pan  w wrap  a author  d date  x hash  / ? search".to_owned()
+        "h help  q quit  ↑/k ↓/j  ←/→ pan  S wrap  a author  d date  x hash  / ? search".to_owned()
     } else if app.mode == Mode::Log && app.history == History::Blame {
-        "h help  q quit  ↑/k ↓/j  ←/→ pan  w wrap  Shift-←/→ chunk  Enter show  p blame parent  Esc/Backspace back  a author  d date  x hash  / ? search"
+        "h help  q quit  ↑/k ↓/j  ←/→ pan  S wrap  Shift-←/→ chunk  Enter show  p blame parent  Esc/Backspace back  a author  d date  x hash  / ? search"
             .to_owned()
     } else if app.mode == Mode::Log {
         // Keep the hint short by omitting the row format toggles (x hash,
         // s subject); the help screen lists every key.
         "h help  q quit  ↑/k ↓/j  Shift-←/→ commit  Enter show  t hide type  z fold merge  Z fold all  a author  d date  r refs  / ? search".to_owned()
     } else if !has_log {
-        "h help  q quit  ↑/k ↓/j  ←/→ pan  w wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
+        "h help  q quit  ↑/k ↓/j  ←/→ pan  S wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
             .to_owned()
     } else if app.history == History::Stash {
-        "h help  q quit  ↑/k ↓/j  Shift-←/→ stash  ←/→ pan  w wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  Tab Stash  / ? search"
+        "h help  q quit  ↑/k ↓/j  Shift-←/→ stash  ←/→ pan  S wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  Tab Stash  / ? search"
             .to_owned()
     } else {
-        "h help  q quit  ↑/k ↓/j  Shift-←/→ commit  ←/→ pan  w wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
+        "h help  q quit  ↑/k ↓/j  Shift-←/→ commit  ←/→ pan  S wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
             .to_owned()
     };
     if app.mode != Mode::GithubFile && app.has_reference_back() && app.message().is_none() {
@@ -582,7 +582,7 @@ const HELP_ROWS: &[HelpRow] = &[
         },
     ),
     (
-        "w",
+        "S",
         HelpTexts {
             blame: Some("toggle line wrapping (Blame/Show)"),
             file: Some("toggle line wrapping"),
@@ -4655,7 +4655,7 @@ mod show_wrapping_tests {
         crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Left)), &mut app);
         assert!(!draw_first(&mut terminal, &mut app).contains("needle"));
 
-        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Char('w'))), &mut app);
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Char('S'))), &mut app);
         assert!(draw_first(&mut terminal, &mut app).starts_with("abcde界"));
         assert!(app.show_row_starts[1] > 1);
         assert_eq!(app.show_cursor, 0);

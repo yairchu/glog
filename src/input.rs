@@ -423,9 +423,7 @@ fn apply(event: Event, app: &mut App) {
                     app.move_adjacent(delta)
                 }
             }
-            KeyCode::Char('w') if key.modifiers.is_empty() && app.text_view() => {
-                app.toggle_text_wrap()
-            }
+            KeyCode::Char('S') if app.text_view() => app.toggle_text_wrap(),
             KeyCode::Left | KeyCode::Right if app.mode == Mode::Show && app.on_summary_path() => {
                 app.move_summary_path(key.code == KeyCode::Right)
             }

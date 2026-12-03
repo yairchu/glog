@@ -1471,7 +1471,7 @@ mod tests {
         }
 
         terminal.backend_mut().resize(20, 5);
-        press(&mut app, KeyCode::Char('w'));
+        press(&mut app, KeyCode::Char('S'));
         render(&mut terminal, &mut app);
         assert_eq!(app.visible_log_rows, [Some(0); 3]);
         press(&mut app, KeyCode::Down);
