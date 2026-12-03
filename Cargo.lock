@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "glog-tui"
-version = "0.12.3"
+version = "1.0.0"
 dependencies = [
  "base64",
  "crossterm",
