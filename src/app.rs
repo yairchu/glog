@@ -3506,6 +3506,7 @@ impl App {
         if let Some(loaded) = loaded {
             let loaded = loaded.map(|mut target| {
                 target.search.clone_from(&self.search);
+                target.search_reverse = self.search_reverse;
                 target
             });
             self.enter_followed(loaded);
