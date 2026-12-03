@@ -1506,6 +1506,56 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_blame_click_selects_the_rendered_source_line() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("file.txt", "first\nhello world\nthird\nfourth\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+        let mut app = load_app(&["--date=short".into(), "file.txt".into()]).unwrap();
+        app.selected = 1;
+        app.log_offset = 1;
+        app.center_selection = false;
+        input::handle(Event::Key(KeyEvent::from(KeyCode::Char('S'))), &mut app);
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(10, 9)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let (row, column) = (app.log_row_origin..buffer.area.bottom())
+            .find_map(|row| {
+                let text: String = (0..buffer.area.width)
+                    .map(|column| buffer[(column, row)].symbol())
+                    .collect();
+                text.find("world").map(|column| (row, column as u16))
+            })
+            .expect("the second source line is visible");
+        let click = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+        input::handle(click.clone(), &mut app);
+        assert_eq!(app.selected, 1);
+        assert_eq!(app.mode, Mode::Log);
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        assert_eq!(
+            terminal.backend().buffer()[(column, row)].bg,
+            ratatui::style::Color::DarkGray
+        );
+        input::handle(click, &mut app);
+        assert_eq!(app.mode, Mode::Show);
+    }
+
+    #[test]
     fn search_finds_and_marks_shortened_authors() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
