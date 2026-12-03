@@ -1300,7 +1300,6 @@ fn draw_wrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
                 wrapped_match_rows(&line, query, area.width, height).map_or(0, |rows| rows.start);
         }
     }
-    app.blame_wrap.cursor = cursor;
     let height = area.height as isize;
     let last = app.commits.len() - 1;
     let end = (last, blame_height(app, last) - 1);
@@ -1318,6 +1317,31 @@ fn draw_wrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     .min(max_top);
     app.blame_wrap.top = top;
+    // Moving the viewport can change which gutter shows attribution and
+    // therefore the number of rows in that source line. Fit the cursor using
+    // the same gutters that will actually be drawn.
+    loop {
+        let top = app.blame_wrap.top;
+        let top_height = blame_height(app, top.0);
+        if top.1 >= top_height {
+            if top.0 < cursor.0 {
+                app.blame_wrap.top = (top.0 + 1, 0);
+                continue;
+            }
+            app.blame_wrap.top.1 = top_height - 1;
+            cursor.1 = top_height - 1;
+        } else {
+            cursor.1 = cursor.1.min(blame_height(app, cursor.0) - 1);
+            let min_top = step_blame(app, cursor, 1 - height);
+            if min_top > top {
+                app.blame_wrap.top = min_top;
+                continue;
+            }
+        }
+        break;
+    }
+    app.blame_wrap.cursor = cursor;
+    let top = app.blame_wrap.top;
     app.log_offset = top.0;
     let mut widest = 0;
     let mut y = area.y;
