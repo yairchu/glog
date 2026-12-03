@@ -1497,6 +1497,12 @@ mod tests {
         render(&mut terminal, &mut app);
         assert_eq!(app.selected, 1);
         assert_eq!(app.visible_log_rows.last(), Some(&Some(1)));
+        let top_gutter = app.visible_log_rows.iter().position(|row| row == &Some(1));
+        let y = app.log_row_origin + top_gutter.unwrap() as u16;
+        let row: String = (0..20)
+            .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+            .collect();
+        assert!(row.contains(&app.commits[1].short_hash), "{row:?}");
     }
 
     #[test]

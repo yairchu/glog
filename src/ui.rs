@@ -1302,8 +1302,10 @@ fn draw_wrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
     app.log_offset = top.0;
     let mut widest = 0;
     let mut y = area.y;
+    // The first line whose gutter is on screen names its chunk's commit.
+    let first_gutter = top.0 + usize::from(top.1 > 0);
     for index in top.0..app.commits.len() {
-        let (line, _) = blame_line(app, index, false);
+        let (line, _) = blame_line(app, index, index == first_gutter);
         widest = widest.max(line.width());
         let skip = if index == top.0 { top.1 } else { 0 };
         let row = paragraph(line, true, skip, 0);
