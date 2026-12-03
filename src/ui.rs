@@ -269,13 +269,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         // s subject); the help screen lists every key.
         "h help  q quit  ↑/k ↓/j  Shift-←/→ commit  Enter show  t hide type  z fold merge  Z fold all  a author  d date  r refs  / ? search".to_owned()
     } else if !has_log {
-        "h help  q quit  ↑/k ↓/j  w wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
+        "h help  q quit  ↑/k ↓/j  ←/→ pan  w wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
             .to_owned()
     } else if app.history == History::Stash {
-        "h help  q quit  ↑/k ↓/j  Shift-←/→ stash  w wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  Tab Stash  / ? search"
+        "h help  q quit  ↑/k ↓/j  Shift-←/→ stash  ←/→ pan  w wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  Tab Stash  / ? search"
             .to_owned()
     } else {
-        "h help  q quit  ↑/k ↓/j  Shift-←/→ commit  w wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
+        "h help  q quit  ↑/k ↓/j  Shift-←/→ commit  ←/→ pan  w wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
             .to_owned()
     };
     if app.mode != Mode::GithubFile && app.has_reference_back() && app.message().is_none() {
