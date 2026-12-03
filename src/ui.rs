@@ -1185,6 +1185,11 @@ pub(crate) struct BlameWrap {
 }
 
 impl BlameWrap {
+    /// The first source line whose gutter is visible names its chunk's commit.
+    fn first_gutter(&self) -> usize {
+        self.top.0 + usize::from(self.top.1 > 0)
+    }
+
     pub(crate) fn toggle(&mut self) {
         *self = Self {
             enabled: !self.enabled,
@@ -1216,9 +1221,13 @@ fn blame_line(app: &App, index: usize, first_visible: bool) -> (Line<'static>, u
 }
 
 fn blame_height(app: &App, index: usize) -> usize {
-    paragraph(blame_line(app, index, false).0, true, 0, 0)
+    paragraph(wrapped_blame_line(app, index), true, 0, 0)
         .line_count(app.blame_wrap.width)
         .max(1)
+}
+
+fn wrapped_blame_line(app: &App, index: usize) -> Line<'static> {
+    blame_line(app, index, index == app.blame_wrap.first_gutter()).0
 }
 
 /// Move in screen rows while retaining the source line that owns each row.
@@ -1259,8 +1268,18 @@ pub(crate) fn move_wrapped_blame(app: &mut App, delta: isize) {
     app.blame_wrap.reveal_search = false;
 }
 
-pub(crate) fn focus_wrapped_blame(app: &mut App, row: usize) -> bool {
-    let at = step_blame(app, app.blame_wrap.top, row as isize);
+pub(crate) fn focus_wrapped_blame(app: &mut App, row: usize, index: usize) -> bool {
+    // Use the rendered rows: showing attribution can change where text wraps.
+    let continuation = app.visible_log_rows[..row]
+        .iter()
+        .rev()
+        .take_while(|&&visible| visible == Some(index))
+        .count();
+    let (top_index, skipped) = app.blame_wrap.top;
+    let at = (
+        index,
+        continuation + if index == top_index { skipped } else { 0 },
+    );
     let already_focused = at == blame_cursor(app);
     app.blame_wrap.cursor = at;
     app.selected = at.0;
@@ -1275,7 +1294,7 @@ fn draw_wrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut cursor = blame_cursor(app);
     if std::mem::take(&mut app.blame_wrap.reveal_search) {
         if let Some(query) = &app.search {
-            let (line, _) = blame_line(app, app.selected, false);
+            let line = wrapped_blame_line(app, app.selected);
             let height = blame_height(app, app.selected);
             cursor.1 =
                 wrapped_match_rows(&line, query, area.width, height).map_or(0, |rows| rows.start);
@@ -1302,10 +1321,8 @@ fn draw_wrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
     app.log_offset = top.0;
     let mut widest = 0;
     let mut y = area.y;
-    // The first line whose gutter is on screen names its chunk's commit.
-    let first_gutter = top.0 + usize::from(top.1 > 0);
     for index in top.0..app.commits.len() {
-        let (line, _) = blame_line(app, index, index == first_gutter);
+        let line = wrapped_blame_line(app, index);
         widest = widest.max(line.width());
         let skip = if index == top.0 { top.1 } else { 0 };
         let row = paragraph(line, true, skip, 0);

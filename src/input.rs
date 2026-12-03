@@ -597,7 +597,7 @@ fn apply(event: Event, app: &mut App) {
                         app.selected = selected;
                         app.open_branch();
                     } else if app.history == History::Blame && app.blame_wrap.enabled {
-                        if crate::ui::focus_wrapped_blame(app, row) {
+                        if crate::ui::focus_wrapped_blame(app, row, selected) {
                             app.switch_mode();
                         }
                     } else {
