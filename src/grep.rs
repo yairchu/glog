@@ -1511,11 +1511,13 @@ mod tests {
         select(app.grep_view.as_mut().unwrap(), |kind| {
             matches!(kind, Kind::Match { .. })
         });
+        app.search_reverse = true;
         key(&mut app, KeyCode::Enter);
         assert_eq!(app.history, History::Blame);
         assert_eq!(app.search.as_deref(), Some("needle"));
+        assert!(app.search_reverse);
         assert_eq!(app.selected, 0);
-        key(&mut app, KeyCode::Char('n'));
+        key(&mut app, KeyCode::Char('N'));
         assert_eq!(app.search_match, Some((Mode::Log, 2)));
 
         key(&mut app, KeyCode::Enter);
