@@ -13,6 +13,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 - Use `n` and `N` to find a single inline `glog grep` pattern again after
   opening a result in Blame or Show.
 
+### Fixed
+
+- Page Up/Down and `b`/Space in Blame move by a full screen rather than 20
+  lines.
+
 ## 0.12.3 - 2026-11-29
 
 ### Added

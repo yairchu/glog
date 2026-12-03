@@ -646,8 +646,12 @@ fn apply(event: Event, app: &mut App) {
     }
 }
 
+fn blame(app: &App) -> bool {
+    app.mode == Mode::Log && app.history == History::Blame
+}
+
 fn wrapped_blame(app: &App) -> bool {
-    app.mode == Mode::Log && app.history == History::Blame && app.blame_wrap.enabled
+    blame(app) && app.blame_wrap.enabled
 }
 
 /// Navigation shared by history, patches, and the range-diff text pager.
@@ -663,10 +667,10 @@ fn pager_key(code: KeyCode, app: &mut App) {
         KeyCode::PageDown | KeyCode::Char(' ') | KeyCode::Char('f') if app.mode == Mode::Show => {
             app.scroll_show(app.visible_show_rows.max(1) as isize);
         }
-        KeyCode::PageUp | KeyCode::Char('b') if wrapped_blame(app) => {
+        KeyCode::PageUp | KeyCode::Char('b') if blame(app) => {
             app.move_by(-2, app.blame_wrap.height);
         }
-        KeyCode::PageDown | KeyCode::Char(' ' | 'f') if wrapped_blame(app) => {
+        KeyCode::PageDown | KeyCode::Char(' ' | 'f') if blame(app) => {
             app.move_by(2, app.blame_wrap.height);
         }
         KeyCode::PageUp | KeyCode::Char('b') => app.move_by(-2, 20),
