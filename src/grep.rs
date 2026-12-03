@@ -155,23 +155,43 @@ fn span_offsets(line: &Line) -> Vec<(usize, usize)> {
     offsets
 }
 
+struct Arguments {
+    git: Vec<String>,
+    sources: Vec<Source>,
+    color: bool,
+    query: Option<String>,
+}
+
+enum PatternOption {
+    Expression,
+    File,
+}
+
 /// Keep matching options and patterns intact, but reserve the output layout
 /// for the tree. Pin commit revisions before grep so later ref moves cannot
 /// make a result open a different version of its file.
-fn arguments(args: &[String]) -> Result<(Vec<String>, Vec<Source>, bool), String> {
+fn arguments(args: &[String]) -> Result<Arguments, String> {
     let mut output = Vec::new();
     let mut sources = vec![Source::Worktree];
-    let mut pattern = false;
+    let mut has_pattern = false;
+    let mut query = None;
     let mut color = true;
     let mut index = 0;
     // Like Git, stop reading options at the first non-option argument.
     while let Some(arg) = args.get(index) {
         let mut takes_value = false;
-        let mut adds_pattern = false;
+        let mut pattern = None;
+        let mut attached_value = None;
         if arg.starts_with("--") && arg != "--" {
-            let name = arg.split('=').next().unwrap();
+            let (name, value) = arg
+                .split_once('=')
+                .map_or((arg.as_str(), None), |(name, value)| (name, Some(value)));
             match name {
-                "--regexp" | "--file" => { adds_pattern = true; takes_value = !arg.contains('='); }
+                "--regexp" | "--file" => {
+                    pattern = Some(if name == "--regexp" { PatternOption::Expression } else { PatternOption::File });
+                    attached_value = value;
+                    takes_value = value.is_none();
+                }
                 "--max-depth" | "--max-count" | "--threads" => takes_value = !arg.contains('='),
                 "--cached" => sources[0] = Source::Index,
                 "--untracked" | "--exclude-standard" | "--no-exclude-standard" |
@@ -187,8 +207,14 @@ fn arguments(args: &[String]) -> Result<(Vec<String>, Vec<Source>, bool), String
             for (offset, flag) in arg[1..].char_indices() {
                 match flag {
                     'e' | 'f' | 'm' => {
-                        adds_pattern = flag != 'm';
-                        takes_value = offset + flag.len_utf8() == arg.len() - 1;
+                        pattern = match flag {
+                            'e' => Some(PatternOption::Expression),
+                            'f' => Some(PatternOption::File),
+                            _ => None,
+                        };
+                        let suffix = &arg[1 + offset + flag.len_utf8()..];
+                        takes_value = suffix.is_empty();
+                        attached_value = (!takes_value).then_some(suffix);
                         break;
                     }
                     'i' | 'w' | 'v' | 'E' | 'G' | 'P' | 'F' | 'I' | 'n' | 'H' | 'z' | 'r' => {}
@@ -201,18 +227,28 @@ fn arguments(args: &[String]) -> Result<(Vec<String>, Vec<Source>, bool), String
         }
         output.push(arg.clone());
         index += 1;
-        if takes_value {
-            output.push(
-                args.get(index)
-                    .ok_or_else(|| format!("{arg} requires a value"))?
-                    .clone(),
-            );
+        let value = if takes_value {
+            let value = args
+                .get(index)
+                .ok_or_else(|| format!("{arg} requires a value"))?;
+            output.push(value.clone());
             index += 1;
+            Some(value.as_str())
+        } else {
+            attached_value
+        };
+        if let Some(pattern) = pattern {
+            // The pager accepts a single text query. Git alone interprets
+            // compound expressions and pattern files.
+            query = match pattern {
+                PatternOption::Expression if !has_pattern => value.map(str::to_owned),
+                _ => None,
+            };
+            has_pattern = true;
         }
-        pattern |= adds_pattern;
     }
     let mut rest = &args[index..];
-    if !pattern {
+    if !has_pattern {
         // Before the positional pattern, -- only ends options.
         if let Some((separator, after)) = rest.split_first().filter(|(arg, _)| *arg == "--") {
             output.push(separator.clone());
@@ -220,6 +256,7 @@ fn arguments(args: &[String]) -> Result<(Vec<String>, Vec<Source>, bool), String
         }
         if let Some((pattern, after)) = rest.split_first() {
             output.push(pattern.clone());
+            query = Some(pattern.clone());
             rest = after;
         }
     }
@@ -261,7 +298,12 @@ fn arguments(args: &[String]) -> Result<(Vec<String>, Vec<Source>, bool), String
             });
         }
     }
-    Ok((output, sources, color))
+    Ok(Arguments {
+        git: output,
+        sources,
+        color,
+        query: query.filter(|query| !query.is_empty() && !query.contains('\n')),
+    })
 }
 
 /// Whether `arg` names an existing path as Git checks it before calling a
@@ -285,7 +327,7 @@ fn names_path(arg: &str) -> bool {
 
 pub fn load_app(args: &[String]) -> Result<App, String> {
     let repository = git::Repository::main()?;
-    let (args, sources, color) = arguments(args)?;
+    let args = arguments(args)?;
     let output = git::read_command()
         .args([
             "-c",
@@ -308,15 +350,15 @@ pub fn load_app(args: &[String]) -> Result<App, String> {
             "--no-recurse-submodules",
             "--color=always",
         ])
-        .args(&args)
+        .args(&args.git)
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("could not run git grep: {e}"))?;
     if !matches!(output.status.code(), Some(0 | 1)) {
         return Err(git::stderr_message("git grep failed", &output.stderr));
     }
-    let mut view = View::parse(repository.clone(), sources, &output.stdout)?;
-    if color {
+    let mut view = View::parse(repository.clone(), args.sources, &output.stdout)?;
+    if args.color {
         view.highlighting = Highlighting::start(&view.files);
     }
     let mut app = App::new(Vec::new());
@@ -324,6 +366,7 @@ pub fn load_app(args: &[String]) -> Result<App, String> {
     app.history = History::Grep;
     app.set_repository(Some(repository));
     app.grep_view = Some(view);
+    app.search = args.query;
     Ok(app)
 }
 
@@ -1411,6 +1454,45 @@ mod tests {
     }
     fn has_hit(view: &View, file: usize) -> bool {
         view.rows.iter().any(|row| matches!(view.nodes[row.node].kind, Kind::Match { file: found, .. } if found == file))
+    }
+
+    #[test]
+    fn grep_seeds_the_single_pattern_and_carries_it_into_blame_and_show() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "needle here\nbetween\nneedle again\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        for (options, expected) in [
+            (vec!["needle"], Some("needle")),
+            (vec!["--", "needle", "--", "file.txt"], Some("needle")),
+            (vec!["-i", "-e", "needle"], Some("needle")),
+            (vec!["-ieneedle"], Some("needle")),
+            (vec!["-e", "needle", "-e", "between"], None),
+        ] {
+            assert_eq!(
+                load_app(&args(&options)).unwrap().search.as_deref(),
+                expected
+            );
+        }
+
+        let mut app = load_app(&args(&["needle"])).unwrap();
+        select(app.grep_view.as_mut().unwrap(), |kind| {
+            matches!(kind, Kind::Match { .. })
+        });
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.history, History::Blame);
+        assert_eq!(app.search.as_deref(), Some("needle"));
+        assert_eq!(app.selected, 0);
+        key(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.search_match, Some((Mode::Log, 2)));
+
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Show);
+        key(&mut app, KeyCode::Char('n'));
+        assert!(matches!(app.search_match, Some((Mode::Show, _))));
     }
 
     #[test]

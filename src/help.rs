@@ -291,6 +291,8 @@ Results group by folder and file: Enter opens a match in Blame or toggles a
 group; z folds the current group or a match's file, and Z folds/expands all.
 t hides the selected file extension; T clears filters. Click extension buttons
 to toggle filters. Left/right pan; / and ? search within results and reveal folds.
+A single inline pattern seeds the pager's text search. Use n or N in Grep,
+Blame, or Show to find that text again.
 Grep supplies the output layout; context, count, file-only, textconv, and
 submodule-recursion output modes are not supported.";
 

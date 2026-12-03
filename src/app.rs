@@ -3477,6 +3477,10 @@ impl App {
         }
         let loaded = self.grep_view.as_ref().and_then(crate::grep::View::open);
         if let Some(loaded) = loaded {
+            let loaded = loaded.map(|mut target| {
+                target.search.clone_from(&self.search);
+                target
+            });
             self.enter_followed(loaded);
         } else {
             self.grep_action(crate::grep::Action::Fold);

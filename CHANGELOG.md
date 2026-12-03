@@ -9,6 +9,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - Pan long lines with Left/Right or horizontal mouse scrolling in Show, Diff,
   Blame, and local file views. Press `w` to toggle line wrapping.
+- Use `n` and `N` to find a single inline `glog grep` pattern again after
+  opening a result in Blame or Show.
 
 ## 0.12.3 - 2026-11-29
 
