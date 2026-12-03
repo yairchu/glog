@@ -423,8 +423,14 @@ fn apply(event: Event, app: &mut App) {
                     app.move_adjacent(delta)
                 }
             }
-            KeyCode::Left | KeyCode::Right if app.mode == Mode::Show && app.show_stat => {
+            KeyCode::Char('w') if key.modifiers.is_empty() && app.text_view() => {
+                app.toggle_text_wrap()
+            }
+            KeyCode::Left | KeyCode::Right if app.mode == Mode::Show && app.on_summary_path() => {
                 app.move_summary_path(key.code == KeyCode::Right)
+            }
+            KeyCode::Left | KeyCode::Right if app.text_view() => {
+                app.pan_text(key.code == KeyCode::Right)
             }
             _ => pager_key(key.code, app),
         }
@@ -528,8 +534,13 @@ fn apply(event: Event, app: &mut App) {
             return;
         }
         match mouse.kind {
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight if app.text_view() => {
+                app.pan_text(mouse.kind == MouseEventKind::ScrollRight);
+            }
             MouseEventKind::ScrollUp if app.mode == Mode::Show => app.scroll_show(-3),
             MouseEventKind::ScrollDown if app.mode == Mode::Show => app.scroll_show(3),
+            MouseEventKind::ScrollUp if wrapped_blame(app) => app.move_by(-2, 3),
+            MouseEventKind::ScrollDown if wrapped_blame(app) => app.move_by(2, 3),
             MouseEventKind::ScrollUp => app.move_by(-1, 3),
             MouseEventKind::ScrollDown => app.move_by(1, 3),
             MouseEventKind::Down(MouseButton::Left) if mouse.row == 0 => {
@@ -587,6 +598,10 @@ fn apply(event: Event, app: &mut App) {
                     if app.history == History::Branches {
                         app.selected = selected;
                         app.open_branch();
+                    } else if app.history == History::Blame && app.blame_wrap.enabled {
+                        if crate::ui::focus_wrapped_blame(app, row) {
+                            app.switch_mode();
+                        }
                     } else {
                         let had_gap_focus = app.focused_bisect_gap().is_some();
                         if let Some(graph) = &mut app.bisect_graph {
@@ -631,6 +646,10 @@ fn apply(event: Event, app: &mut App) {
     }
 }
 
+fn wrapped_blame(app: &App) -> bool {
+    app.mode == Mode::Log && app.history == History::Blame && app.blame_wrap.enabled
+}
+
 /// Navigation shared by history, patches, and the range-diff text pager.
 fn pager_key(code: KeyCode, app: &mut App) {
     match code {
@@ -643,6 +662,12 @@ fn pager_key(code: KeyCode, app: &mut App) {
         }
         KeyCode::PageDown | KeyCode::Char(' ') | KeyCode::Char('f') if app.mode == Mode::Show => {
             app.scroll_show(app.visible_show_rows.max(1) as isize);
+        }
+        KeyCode::PageUp | KeyCode::Char('b') if wrapped_blame(app) => {
+            app.move_by(-2, app.blame_wrap.height);
+        }
+        KeyCode::PageDown | KeyCode::Char(' ' | 'f') if wrapped_blame(app) => {
+            app.move_by(2, app.blame_wrap.height);
         }
         KeyCode::PageUp | KeyCode::Char('b') => app.move_by(-2, 20),
         KeyCode::PageDown | KeyCode::Char(' ' | 'f') => app.move_by(2, 20),

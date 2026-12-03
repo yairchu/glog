@@ -356,6 +356,10 @@ pub struct App {
     pub show_row_starts: Vec<usize>,
     // The width show_row_starts wraps rows to.
     pub show_rows_width: u16,
+    pub(crate) show_wrap: bool,
+    pub(crate) show_pan: crate::pager::Pan,
+    pub(crate) blame_pan: crate::pager::Pan,
+    pub(crate) blame_wrap: crate::ui::BlameWrap,
     pub show_scroll: Option<ShowScroll>,
     pub status: Option<String>,
     pub(crate) keyboard_layout_hint: Option<KeyboardLayoutHint>,
@@ -482,6 +486,10 @@ impl App {
             show_rows: Vec::new(),
             show_row_starts: Vec::new(),
             show_rows_width: 0,
+            show_wrap: true,
+            show_pan: Default::default(),
+            blame_pan: Default::default(),
+            blame_wrap: Default::default(),
             show_scroll: None,
             status: None,
             keyboard_layout_hint: None,
@@ -908,6 +916,8 @@ impl App {
                 let amount = if delta.abs() == 1 { 1 } else { page.max(1) };
                 if self.history == History::Bisect && self.bisect_graph.is_some() {
                     self.move_bisect_row(delta, amount);
+                } else if self.history == History::Blame && self.blame_wrap.enabled {
+                    crate::ui::move_wrapped_blame(self, delta.signum() * amount as isize);
                 } else {
                     self.selected = self.log_selection(delta, amount);
                 }
@@ -927,6 +937,49 @@ impl App {
                     });
                 self.set_show_cursor_screen(screen);
             }
+        }
+    }
+
+    pub(crate) fn text_view(&self) -> bool {
+        self.mode == Mode::Show || (self.mode == Mode::Log && self.history == History::Blame)
+    }
+
+    pub(crate) fn toggle_text_wrap(&mut self) {
+        if self.mode == Mode::Show {
+            self.ensure_show_layout();
+            let position = self.show_cursor_screen() as isize - self.show_offset as isize;
+            self.show_wrap = !self.show_wrap;
+            self.show_pan.offset = 0;
+            self.show_row_starts.clear();
+            self.show_scroll = Some(ShowScroll::PreserveCursorPosition(position));
+        } else {
+            self.blame_wrap.toggle();
+            self.blame_pan.offset = 0;
+        }
+    }
+
+    pub(crate) fn pan_text(&mut self, right: bool) {
+        if self.mode == Mode::Show {
+            if self.show_wrap {
+                self.ensure_show_layout();
+                if !right || self.show_pan.max == 0 {
+                    return;
+                }
+                self.toggle_text_wrap();
+            }
+            self.show_pan.step(right);
+            if matches!(self.show_scroll, Some(ShowScroll::Search)) {
+                self.show_scroll = None;
+            }
+        } else {
+            if self.blame_wrap.enabled {
+                if !right || self.blame_pan.max == 0 {
+                    return;
+                }
+                self.toggle_text_wrap();
+            }
+            self.blame_pan.step(right);
+            self.blame_wrap.reveal_search = false;
         }
     }
 
@@ -1852,6 +1905,7 @@ impl App {
                 }
             }
             Mode::Log => {
+                self.blame_wrap.cursor = (0, 0);
                 self.selected = (0..self.commits.len())
                     .find(|&i| self.log_folds.visible(i))
                     .unwrap_or(0)
@@ -1876,7 +1930,8 @@ impl App {
                 self.selected = (0..self.commits.len())
                     .rev()
                     .find(|&i| self.log_folds.visible(i))
-                    .unwrap_or(0)
+                    .unwrap_or(0);
+                self.blame_wrap.cursor = (self.selected, usize::MAX);
             }
             Mode::Show => {
                 self.ensure_show_layout();
@@ -2358,6 +2413,14 @@ impl App {
         }
         self.summary_cursor = crate::path_groups::Cursor::default();
         self.show_scroll = Some(ShowScroll::Cursor);
+    }
+
+    pub(crate) fn on_summary_path(&self) -> bool {
+        self.show_stat
+            && self
+                .show_rows
+                .get(self.show_cursor)
+                .is_some_and(|row| row.path.is_some())
     }
 
     pub fn move_summary_path(&mut self, right: bool) {
@@ -4026,6 +4089,7 @@ impl App {
                         self.log_folds.reveal(i, &self.commits);
                         self.selected = i;
                         self.search_match = Some((Mode::Log, i));
+                        self.blame_wrap.reveal_search = self.history == History::Blame;
                         self.status = None;
                         return;
                     }

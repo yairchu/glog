@@ -260,22 +260,22 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         "h help  q quit  ↑/k ↓/j  Shift-←/→ stash  Enter show  a author  d date  / ? search"
             .to_owned()
     } else if app.mode == Mode::Log && file_view {
-        "h help  q quit  ↑/k ↓/j  a author  d date  x hash  / ? search".to_owned()
+        "h help  q quit  ↑/k ↓/j  ←/→ pan  w wrap  a author  d date  x hash  / ? search".to_owned()
     } else if app.mode == Mode::Log && app.history == History::Blame {
-        "h help  q quit  ↑/k ↓/j  Shift-←/→ chunk  Enter show  p blame parent  Esc/Backspace back  a author  d date  x hash  / ? search"
+        "h help  q quit  ↑/k ↓/j  ←/→ pan  w wrap  Shift-←/→ chunk  Enter show  p blame parent  Esc/Backspace back  a author  d date  x hash  / ? search"
             .to_owned()
     } else if app.mode == Mode::Log {
         // Keep the hint short by omitting the row format toggles (x hash,
         // s subject); the help screen lists every key.
         "h help  q quit  ↑/k ↓/j  Shift-←/→ commit  Enter show  t hide type  z fold merge  Z fold all  a author  d date  r refs  / ? search".to_owned()
     } else if !has_log {
-        "h help  q quit  ↑/k ↓/j  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
+        "h help  q quit  ↑/k ↓/j  w wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
             .to_owned()
     } else if app.history == History::Stash {
-        "h help  q quit  ↑/k ↓/j  Shift-←/→ stash  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  Tab Stash  / ? search"
+        "h help  q quit  ↑/k ↓/j  Shift-←/→ stash  w wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  Tab Stash  / ? search"
             .to_owned()
     } else {
-        "h help  q quit  ↑/k ↓/j  Shift-←/→ commit  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
+        "h help  q quit  ↑/k ↓/j  Shift-←/→ commit  w wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
             .to_owned()
     };
     if app.mode != Mode::GithubFile && app.has_reference_back() && app.message().is_none() {
@@ -573,14 +573,20 @@ const HELP_ROWS: &[HelpRow] = &[
     (
         "←/→",
         HelpTexts {
-            log: Some("choose inline folder or file in summaries (Show); pan (Status)"),
-            bisect: Some("focus a commit gap (Bisect); choose folder or file (Show summaries)"),
+            log: Some("pan (Show/Status); choose folder or file on summary paths"),
+            bisect: Some("focus a commit gap (Bisect); pan or choose a summary path (Show)"),
+            blame: Some("pan; choose folder or file on Show summary paths"),
+            file: Some("pan"),
             grep: Some("select fold target; at last target, → pans and ← pans back"),
-            ..detail(
-                "",
-                "choose inline folder or file in summaries; t hides the focused group",
-            )
-            .1
+            ..detail("", "pan; choose folder or file on summary paths").1
+        },
+    ),
+    (
+        "w",
+        HelpTexts {
+            blame: Some("toggle line wrapping (Blame/Show)"),
+            file: Some("toggle line wrapping"),
+            ..detail("", "toggle line wrapping (Show)").1
         },
     ),
     (
@@ -1168,6 +1174,158 @@ fn draw_bisect_log(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(Paragraph::new(Text::from(lines)), area);
 }
 
+#[derive(Default)]
+pub(crate) struct BlameWrap {
+    pub enabled: bool,
+    pub cursor: (usize, usize),
+    pub reveal_search: bool,
+    top: (usize, usize),
+    width: u16,
+    pub height: usize,
+}
+
+impl BlameWrap {
+    pub(crate) fn toggle(&mut self) {
+        *self = Self {
+            enabled: !self.enabled,
+            reveal_search: self.reveal_search,
+            width: self.width,
+            height: self.height,
+            ..Self::default()
+        };
+    }
+}
+
+fn blame_line(app: &App, index: usize) -> Line<'static> {
+    let commit = &app.commits[index];
+    let blame = commit.blame().expect("Blame history contains file lines");
+    let row = crate::blame::row(commit, blame, blame.starts_chunk, &app.log_format);
+    let mut line = Line::from(row.spans);
+    if let Some(query) = &app.search {
+        let current = app.search_match == Some((Mode::Log, index));
+        line = row.stand_ins.highlight(line, query, current);
+    }
+    line
+}
+
+fn blame_height(app: &App, index: usize) -> usize {
+    paragraph(blame_line(app, index), true, 0, 0)
+        .line_count(app.blame_wrap.width)
+        .max(1)
+}
+
+/// Move in screen rows while retaining the source line that owns each row.
+fn step_blame(app: &App, mut at: (usize, usize), delta: isize) -> (usize, usize) {
+    let mut remaining = delta.unsigned_abs();
+    if delta < 0 {
+        while remaining > at.1 && at.0 > 0 {
+            remaining -= at.1 + 1;
+            at.0 -= 1;
+            at.1 = blame_height(app, at.0) - 1;
+        }
+        at.1 = at.1.saturating_sub(remaining);
+    } else {
+        let mut height = blame_height(app, at.0);
+        while remaining >= height - at.1 && at.0 + 1 < app.commits.len() {
+            remaining -= height - at.1;
+            at = (at.0 + 1, 0);
+            height = blame_height(app, at.0);
+        }
+        at.1 = (at.1 + remaining).min(height - 1);
+    }
+    at
+}
+
+fn blame_cursor(app: &App) -> (usize, usize) {
+    let (index, continuation) = app.blame_wrap.cursor;
+    let continuation = if index == app.selected {
+        continuation.min(blame_height(app, index) - 1)
+    } else {
+        0
+    };
+    (app.selected, continuation)
+}
+
+pub(crate) fn move_wrapped_blame(app: &mut App, delta: isize) {
+    app.blame_wrap.cursor = step_blame(app, blame_cursor(app), delta);
+    app.selected = app.blame_wrap.cursor.0;
+    app.blame_wrap.reveal_search = false;
+}
+
+pub(crate) fn focus_wrapped_blame(app: &mut App, row: usize) -> bool {
+    let at = step_blame(app, app.blame_wrap.top, row as isize);
+    let already_focused = at == blame_cursor(app);
+    app.blame_wrap.cursor = at;
+    app.selected = at.0;
+    app.blame_wrap.reveal_search = false;
+    already_focused
+}
+
+fn draw_wrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
+    let mut cursor = blame_cursor(app);
+    if std::mem::take(&mut app.blame_wrap.reveal_search) {
+        if let Some(query) = &app.search {
+            let line = blame_line(app, app.selected);
+            let height = blame_height(app, app.selected);
+            cursor.1 =
+                wrapped_match_rows(&line, query, area.width, height).map_or(0, |rows| rows.start);
+        }
+    }
+    app.blame_wrap.cursor = cursor;
+    let height = area.height as isize;
+    let last = app.commits.len() - 1;
+    let end = (last, blame_height(app, last) - 1);
+    let max_top = step_blame(app, end, 1 - height);
+    let min_top = step_blame(app, cursor, 1 - height);
+    let top = if std::mem::take(&mut app.center_selection) {
+        step_blame(app, cursor, -(height / 2))
+    } else {
+        let mut top = app.blame_wrap.top;
+        if top.0 != app.log_offset {
+            top = (app.log_offset.min(last), 0);
+        }
+        top.1 = top.1.min(blame_height(app, top.0) - 1);
+        top.clamp(min_top, cursor)
+    }
+    .min(max_top);
+    app.blame_wrap.top = top;
+    app.log_offset = top.0;
+    let mut widest = 0;
+    let mut y = area.y;
+    for index in top.0..app.commits.len() {
+        let line = blame_line(app, index);
+        widest = widest.max(line.width());
+        let skip = if index == top.0 { top.1 } else { 0 };
+        let row = paragraph(line, true, skip, 0);
+        let height = row
+            .line_count(area.width)
+            .max(1)
+            .saturating_sub(skip)
+            .min(usize::from(area.bottom() - y));
+        frame.render_widget(row, Rect::new(area.x, y, area.width, height as u16));
+        if index == cursor.0 && (skip..skip + height).contains(&cursor.1) {
+            let cursor_y = y + (cursor.1 - skip) as u16;
+            for x in area.x..area.right() {
+                let cell = &mut frame.buffer_mut()[(x, cursor_y)];
+                if cell.bg == Color::Reset {
+                    cell.bg = Color::DarkGray;
+                }
+                cell.modifier.insert(Modifier::BOLD);
+            }
+        }
+        app.visible_log_rows
+            .extend(std::iter::repeat_n(Some(index), height));
+        y += height as u16;
+        if y == area.bottom() {
+            break;
+        }
+    }
+    app.blame_pan.measure(widest, area.width);
+}
+
 fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
     if app.history == History::Bisect && app.bisect_graph.is_some() {
         draw_bisect_log(frame, app, area);
@@ -1197,6 +1355,14 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
             area,
         );
         return;
+    }
+    if app.history == History::Blame {
+        app.blame_wrap.width = area.width;
+        app.blame_wrap.height = height;
+        if app.blame_wrap.enabled {
+            draw_wrapped_blame(frame, app, area);
+            return;
+        }
     }
     // Blame rows of uncommitted lines are interleaved with committed ones.
     let separator_before = app
@@ -1473,7 +1639,29 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
             app.visible_log_urls.push((rect, url));
         }
     }
-    frame.render_widget(Paragraph::new(Text::from(lines)), area);
+    let horizontal = if app.history == History::Blame {
+        app.blame_pan
+            .measure(lines.iter().map(Line::width).max().unwrap_or(0), area.width);
+        if std::mem::take(&mut app.blame_wrap.reveal_search) {
+            if let Some(line) = lines
+                .iter()
+                .zip(&app.visible_log_rows)
+                .find_map(|(line, owner)| (*owner == Some(app.selected)).then_some(line))
+            {
+                if let Some(columns) = styled_columns(line, |style| style.bg == Some(Color::Yellow))
+                {
+                    app.blame_pan.reveal(columns, area.width);
+                }
+            }
+        }
+        app.blame_pan.offset
+    } else {
+        0
+    };
+    frame.render_widget(
+        Paragraph::new(Text::from(lines)).scroll((0, horizontal)),
+        area,
+    );
 }
 
 fn log_link_rect(
@@ -1564,6 +1752,39 @@ fn hit_style(id: usize) -> Style {
     Style::default().fg(Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8))
 }
 
+fn paragraph<'a>(
+    text: impl Into<Text<'a>>,
+    wrap: bool,
+    within: usize,
+    horizontal: u16,
+) -> Paragraph<'a> {
+    let paragraph = Paragraph::new(text).scroll((within.min(u16::MAX as usize) as u16, horizontal));
+    if wrap {
+        paragraph.wrap(Wrap { trim: false })
+    } else {
+        paragraph
+    }
+}
+
+/// Display columns covered by the first contiguous run of matching spans.
+fn styled_columns(
+    line: &Line<'_>,
+    matches: impl Fn(Style) -> bool,
+) -> Option<std::ops::Range<usize>> {
+    let mut column = 0;
+    let mut range: Option<std::ops::Range<usize>> = None;
+    for span in &line.spans {
+        let end = column + span.width();
+        if matches(span.style) {
+            range.get_or_insert(column..end).end = end;
+        } else if end > column && range.is_some() {
+            break;
+        }
+        column = end;
+    }
+    range
+}
+
 /// Measure wrapping for both drawing and navigation between frames.
 pub(crate) fn layout_show_rows(app: &mut App, width: u16) {
     app.ensure_show_rows();
@@ -1573,15 +1794,19 @@ pub(crate) fn layout_show_rows(app: &mut App, width: u16) {
         // Use Ratatui's own wrapping rules, including word boundaries and wide glyphs.
         let mut starts = Vec::with_capacity(app.show_rows.len() + 1);
         starts.push(0);
+        let mut widest = 0;
         for row in &app.show_rows {
             let mut line = show_row_line(row, width);
             line.spans = ansi::display_spans(line.spans);
-            let height = Paragraph::new(line)
-                .wrap(Wrap { trim: false })
-                .line_count(width)
-                .max(1);
+            widest = widest.max(line.width());
+            let height = if app.show_wrap {
+                paragraph(line, true, 0, 0).line_count(width).max(1)
+            } else {
+                1
+            };
             starts.push(starts.last().unwrap() + height);
         }
+        app.show_pan.measure(widest, width);
         app.show_row_starts = starts;
         app.show_rows_width = width;
         app.set_show_cursor_screen(app.show_cursor_screen());
@@ -1617,7 +1842,7 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
         .unwrap_or(0)
         .saturating_sub(height);
     let request = app.show_scroll.take();
-    let matched_rows = if matches!(request, Some(ShowScroll::Search)) {
+    let matched_rows = if app.show_wrap && matches!(request, Some(ShowScroll::Search)) {
         cursor_line.as_ref().and_then(|line| {
             app.search.as_deref().and_then(|query| {
                 wrapped_match_rows(line, query, area.width, cursor_end - cursor_start)
@@ -1664,6 +1889,30 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
         _ => {}
     }
     app.show_offset = app.show_offset.min(max);
+    if !app.show_wrap {
+        if let Some(line) = &cursor_line {
+            let columns = match request {
+                Some(ShowScroll::Search) => {
+                    styled_columns(line, |style| style.bg == Some(Color::Yellow))
+                }
+                Some(ShowScroll::Cursor) if app.on_summary_path() => {
+                    styled_columns(line, |style| {
+                        style.bg == Some(Color::Cyan)
+                            && style.add_modifier.contains(Modifier::UNDERLINED)
+                    })
+                }
+                _ => None,
+            };
+            if let Some(columns) = columns {
+                app.show_pan.reveal(columns, area.width);
+            }
+        }
+    }
+    let horizontal = if app.show_wrap {
+        0
+    } else {
+        app.show_pan.offset
+    };
     // Skip complete logical rows first so scrolling is not limited to u16::MAX.
     let first = app
         .show_row_starts
@@ -1715,9 +1964,7 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
             })
             .collect();
         let mut mask = Buffer::empty(area);
-        Paragraph::new(Text::from(marker_lines))
-            .scroll((within.min(u16::MAX as usize) as u16, 0))
-            .wrap(Wrap { trim: false })
+        paragraph(Text::from(marker_lines), app.show_wrap, within, horizontal)
             .render(area, &mut mask);
         for y in area.y..area.bottom() {
             let mut previous = None;
@@ -1765,9 +2012,7 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
         .map(|index| drawn_show_line(app, index, area.width, false).0)
         .collect();
     frame.render_widget(
-        Paragraph::new(Text::from(lines))
-            .scroll((within.min(u16::MAX as usize) as u16, 0))
-            .wrap(Wrap { trim: false }),
+        paragraph(Text::from(lines), app.show_wrap, within, horizontal),
         area,
     );
     // Apply cursor styling only to its visual row, using the same wrapping
@@ -1776,10 +2021,12 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
     if let Some(line) = cursor_line {
         if cursor_screen >= app.show_offset && cursor_screen < app.show_offset + height {
             frame.render_widget(
-                Paragraph::new(line).wrap(Wrap { trim: false }).scroll((
-                    app.show_cursor_continuation().min(u16::MAX as usize) as u16,
-                    0,
-                )),
+                paragraph(
+                    line,
+                    app.show_wrap,
+                    app.show_cursor_continuation(),
+                    horizontal,
+                ),
                 Rect::new(
                     area.x,
                     area.y + (cursor_screen - app.show_offset) as u16,
@@ -1802,7 +2049,7 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
                         area.width,
                         1,
                     ),
-                    0,
+                    horizontal,
                 );
             }
         }
@@ -2303,9 +2550,11 @@ mod tests {
         let file_help = render(&mut app, &mut terminal);
         assert!(file_help.contains("show author/date/hash; enable line history"));
         assert!(file_help.contains("previous / next line"));
+        assert!(file_help.contains("←/→"));
+        assert!(file_help.contains("toggle line wrapping"));
         for unavailable in [
             "Enter",
-            "←/→",
+            "Shift-←/→",
             "Tab",
             "before this commit",
             "(Show)",
@@ -4325,6 +4574,38 @@ mod tests {
 mod show_wrapping_tests {
     use super::*;
     use ratatui::{backend::TestBackend, Terminal};
+    #[test]
+    fn show_pans_and_reveals_search_hits_then_restores_wrapping() {
+        use crossterm::event::{Event, KeyCode, KeyEvent};
+
+        let mut terminal = Terminal::new(TestBackend::new(12, 8)).unwrap();
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Show;
+        app.show_text = "abcde界hijklmnopqrstneedle\nnext".into();
+        let draw_first = |terminal: &mut Terminal<TestBackend>, app: &mut App| {
+            terminal.draw(|frame| draw(frame, app)).unwrap();
+            (0..12)
+                .map(|x| terminal.backend().buffer()[(x, app.show_row_origin)].symbol())
+                .collect::<String>()
+        };
+
+        assert!(draw_first(&mut terminal, &mut app).starts_with("abcde界"));
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Right)), &mut app);
+        assert!(draw_first(&mut terminal, &mut app).starts_with("e界"));
+        assert_eq!(app.show_row_starts, [0, 1, 2]);
+
+        app.search = Some("needle".into());
+        app.next_match(false);
+        assert!(draw_first(&mut terminal, &mut app).ends_with("needle"));
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Left)), &mut app);
+        assert!(!draw_first(&mut terminal, &mut app).contains("needle"));
+
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Char('w'))), &mut app);
+        assert!(draw_first(&mut terminal, &mut app).starts_with("abcde界"));
+        assert!(app.show_row_starts[1] > 1);
+        assert_eq!(app.show_cursor, 0);
+    }
+
     #[test]
     fn wrapped_preceding_line_does_not_get_cursor_background() {
         let mut terminal = Terminal::new(TestBackend::new(10, 8)).unwrap();

@@ -19,6 +19,41 @@ pub trait PagerView {
     fn draw(&mut self, frame: &mut Frame, area: Rect, query: Option<&str>, current: Option<usize>);
 }
 
+/// Horizontal position in an unwrapped text viewport.
+#[derive(Default)]
+pub(crate) struct Pan {
+    pub offset: u16,
+    pub max: u16,
+}
+
+impl Pan {
+    pub fn measure(&mut self, widest: usize, width: u16) {
+        self.max = widest
+            .saturating_sub(usize::from(width))
+            .min(u16::MAX as usize) as u16;
+        self.offset = self.offset.min(self.max);
+    }
+
+    pub fn step(&mut self, right: bool) {
+        self.offset = if right {
+            self.offset.saturating_add(4).min(self.max)
+        } else {
+            self.offset.saturating_sub(4)
+        };
+    }
+
+    pub fn reveal(&mut self, columns: std::ops::Range<usize>, width: u16) {
+        let offset = usize::from(self.offset);
+        let width = usize::from(width);
+        self.offset = offset
+            .clamp(
+                columns.end.saturating_sub(width).min(columns.start),
+                columns.start,
+            )
+            .min(usize::from(self.max)) as u16;
+    }
+}
+
 /// The indices of `n` lines in search order: those after `start`, or before
 /// it in reverse, wrapping around to end with `start` itself.
 pub fn search_order(n: usize, start: usize, reverse: bool) -> impl Iterator<Item = usize> {

@@ -5,6 +5,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ## Unreleased
 
+### Added
+
+- Pan long lines with Left/Right or horizontal mouse scrolling in Show, Diff,
+  Blame, and local file views. Press `w` to toggle line wrapping.
+
 ## 0.12.3 - 2026-11-29
 
 ### Added

@@ -1414,6 +1414,64 @@ mod tests {
     }
 
     #[test]
+    fn blame_pans_and_walks_wrapped_rows_of_the_same_source_line() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("file.txt", format!("{}needle\nend\n", "abcdefgh".repeat(8))).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+        let mut app = load_app(&["file.txt".into()]).unwrap();
+        let press = |app: &mut App, code| input::handle(Event::Key(KeyEvent::from(code)), app);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 5)).unwrap();
+        let render = |terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+                      app: &mut App| {
+            terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+            (0..20)
+                .map(|x| terminal.backend().buffer()[(x, app.log_row_origin)].symbol())
+                .collect::<String>()
+        };
+
+        let initial = render(&mut terminal, &mut app);
+        press(&mut app, KeyCode::Right);
+        assert_ne!(render(&mut terminal, &mut app), initial);
+        press(&mut app, KeyCode::Left);
+        assert_eq!(render(&mut terminal, &mut app), initial);
+
+        app.search = Some("needle".into());
+        app.next_match(false);
+        assert!(render(&mut terminal, &mut app).ends_with("needle"));
+
+        press(&mut app, KeyCode::Char('w'));
+        render(&mut terminal, &mut app);
+        assert_eq!(app.visible_log_rows, [Some(0); 3]);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        render(&mut terminal, &mut app);
+        assert_eq!(app.selected, 0);
+        assert_eq!(app.blame_wrap.cursor, (0, 3));
+        assert_eq!(app.visible_log_rows, [Some(0); 3]);
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, 3)].bg, ratatui::style::Color::DarkGray);
+        assert_eq!(buffer[(0, 2)].bg, ratatui::style::Color::Reset);
+
+        app.next_match(false);
+        render(&mut terminal, &mut app);
+        assert!((1..4).any(|y| {
+            let row: String = (0..20)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect();
+            row.contains("needle")
+        }));
+        press(&mut app, KeyCode::End);
+        render(&mut terminal, &mut app);
+        assert_eq!(app.selected, 1);
+        assert_eq!(app.visible_log_rows.last(), Some(&Some(1)));
+    }
+
+    #[test]
     fn search_finds_and_marks_shortened_authors() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
