@@ -1389,7 +1389,14 @@ fn draw_unwrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
             gutter.style = selection;
             body.style = selection;
             if reveal {
-                matched = styled_columns(&body, |style| style.bg == Some(Color::Yellow));
+                // Blame source text is already expanded for display.
+                let text = line_text(&body);
+                matched = app.search.as_deref().and_then(|query| {
+                    first_match(&text, query).map(|bytes| {
+                        Span::raw(&text[..bytes.start]).width()
+                            ..Span::raw(&text[..bytes.end]).width()
+                    })
+                });
             }
         }
         gutters.push(gutter);
@@ -1822,23 +1829,19 @@ fn paragraph<'a>(
     }
 }
 
-/// Display columns covered by the first contiguous run of matching spans.
-fn styled_columns(
-    line: &Line<'_>,
-    matches: impl Fn(Style) -> bool,
-) -> Option<std::ops::Range<usize>> {
-    let mut column = 0;
-    let mut range: Option<std::ops::Range<usize>> = None;
-    for span in &line.spans {
-        let end = column + span.width();
-        if matches(span.style) {
-            range.get_or_insert(column..end).end = end;
-        } else if end > column && range.is_some() {
-            break;
-        }
-        column = end;
-    }
-    range
+fn line_text(line: &Line<'_>) -> String {
+    line.spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect()
+}
+
+/// Display columns of `bytes` within `text` once its tabs are expanded.
+fn display_columns(text: &str, bytes: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let width = |end: usize| {
+        Line::from(ansi::display_spans(vec![Span::raw(text[..end].to_owned())])).width()
+    };
+    width(bytes.start)..width(bytes.end)
 }
 
 /// Measure wrapping for both drawing and navigation between frames.
@@ -1945,23 +1948,23 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
         _ => {}
     }
     app.show_offset = app.show_offset.min(max);
-    if !app.show_wrap {
-        if let Some(line) = &cursor_line {
-            let columns = match request {
-                Some(ShowScroll::Search) => {
-                    styled_columns(line, |style| style.bg == Some(Color::Yellow))
-                }
-                Some(ShowScroll::Cursor) if app.on_summary_path() => {
-                    styled_columns(line, |style| {
-                        style.bg == Some(Color::Cyan)
-                            && style.add_modifier.contains(Modifier::UNDERLINED)
-                    })
-                }
-                _ => None,
-            };
-            if let Some(columns) = columns {
-                app.show_pan.reveal(columns, area.width);
+    if !app.show_wrap && app.show_cursor < rows {
+        // Reveal the source bytes the request targets, not whatever is styled
+        // like them on screen.
+        let text = line_text(&show_row_line(&app.show_rows[app.show_cursor], area.width));
+        let bytes = match request {
+            Some(ShowScroll::Search) => app
+                .search
+                .as_deref()
+                .and_then(|query| first_match(&text, query)),
+            Some(ShowScroll::Cursor) if app.on_summary_path() => {
+                focused_path_range(app, app.show_cursor)
             }
+            _ => None,
+        };
+        if let Some(bytes) = bytes {
+            app.show_pan
+                .reveal(display_columns(&text, bytes), area.width);
         }
     }
     let horizontal = if app.show_wrap {
@@ -2176,6 +2179,16 @@ fn styled_show_line(app: &App, index: usize, width: u16, selected: bool) -> Line
     line
 }
 
+/// The bytes of the summary path component the cursor focuses on row `index`.
+fn focused_path_range(app: &App, index: usize) -> Option<std::ops::Range<usize>> {
+    if index != app.show_cursor {
+        return None;
+    }
+    let path = app.show_rows.get(index)?.path.as_ref()?;
+    let component = app.summary_cursor.index(path.components.len())?;
+    Some(path.ranges()[component].0.clone())
+}
+
 /// Highlight search matches in a styled Show row, then expand its tabs.
 fn drawn_show_line(app: &App, index: usize, width: u16, selected: bool) -> (Line<'static>, Color) {
     let mut line = styled_show_line(app, index, width, selected);
@@ -2191,22 +2204,17 @@ fn drawn_show_line(app: &App, index: usize, width: u16, selected: bool) -> (Line
     }
     // Path focus belongs to the logical summary row, even when its component
     // wraps beyond the screen row carrying the cursor background.
-    if index == app.show_cursor {
-        if let Some(path) = &app.show_rows[index].path {
-            if let Some(component) = app.summary_cursor.index(path.components.len()) {
-                let (range, _) = &path.ranges()[component];
-                line = ansi::style_ranges(
-                    line,
-                    std::iter::once((
-                        range.clone(),
-                        Style::default()
-                            .fg(Color::Black)
-                            .bg(Color::Cyan)
-                            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-                    )),
-                );
-            }
-        }
+    if let Some(range) = focused_path_range(app, index) {
+        line = ansi::style_ranges(
+            line,
+            std::iter::once((
+                range,
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            )),
+        );
     }
     // Style and search ranges refer to the original bytes; expand only after styling.
     line.spans = ansi::display_spans(std::mem::take(&mut line.spans));
@@ -2303,24 +2311,10 @@ pub(crate) fn wrapped_match_rows(
     if width == 0 {
         return None;
     }
-    let text = line
-        .spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect::<String>();
-    let mut marked = highlight_matches(Line::raw(text), query, true);
-    // Search navigation selects a logical line; reveal its first occurrence.
-    let mut found = false;
-    for span in &mut marked.spans {
-        if span.style.bg == Some(Color::Yellow) && !found {
-            found = true;
-        } else {
-            span.style = Style::default();
-        }
-    }
-    if !found {
-        return None;
-    }
+    let text = line_text(line);
+    let range = first_match(&text, query)?;
+    let marker = Style::default().bg(Color::Yellow);
+    let mut marked = ansi::style_ranges(Line::raw(text), std::iter::once((range, marker)));
     marked.spans = ansi::display_spans(marked.spans);
     let paragraph = Paragraph::new(marked).wrap(Wrap { trim: false });
     let mut rows: Option<std::ops::Range<usize>> = None;
@@ -2460,30 +2454,35 @@ pub(crate) fn highlight_matches(line: Line<'static>, query: &str, current: bool)
     if query.is_empty() {
         return line;
     }
-    let visible = line
-        .spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect::<String>();
-    let folded_visible = visible.to_lowercase();
-    let folded_query = query.to_lowercase();
-    let ranges: Vec<_> =
-        if folded_visible.len() == visible.len() && folded_query.len() == query.len() {
-            folded_visible
-                .match_indices(&folded_query)
-                .map(|(start, matched)| start..start + matched.len())
-                .collect()
-        } else {
-            visible
-                .match_indices(query)
-                .map(|(start, matched)| start..start + matched.len())
-                .collect()
-        };
+    let ranges = match_ranges(&line_text(&line), query);
     if ranges.is_empty() {
         return line;
     }
     let highlight = match_style(current);
     ansi::style_ranges(line, ranges.into_iter().map(|range| (range, highlight)))
+}
+
+/// The byte ranges of `query` in `text`, ignoring case where folding keeps
+/// byte offsets intact.
+fn match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let folded_text = text.to_lowercase();
+    let folded_query = query.to_lowercase();
+    let (text, query) = if folded_text.len() == text.len() && folded_query.len() == query.len() {
+        (folded_text.as_str(), folded_query.as_str())
+    } else {
+        (text, query)
+    };
+    text.match_indices(query)
+        .map(|(start, matched)| start..start + matched.len())
+        .collect()
+}
+
+/// Search navigation selects a logical line; views reveal its first occurrence.
+fn first_match(text: &str, query: &str) -> Option<std::ops::Range<usize>> {
+    match_ranges(text, query).into_iter().next()
 }
 
 fn match_style(current: bool) -> Style {
