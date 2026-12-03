@@ -1144,6 +1144,7 @@ impl App {
                     context: std::mem::replace(&mut self.context, context),
                 });
                 self.log_offset = selected.saturating_sub(screen_row);
+                self.blame_pan.offset = 0;
                 self.search_match = None;
                 self.status = None;
             }
@@ -1170,6 +1171,7 @@ impl App {
         self.commits = frame.commits;
         self.selected = frame.selected;
         self.log_offset = frame.log_offset;
+        self.blame_pan.offset = 0;
         self.context = frame.context;
         self.search_match = None;
         self.status = None;
@@ -1970,6 +1972,7 @@ impl App {
                 let changed = self.show_text != cached.text;
                 self.show_text = cached.text.clone();
                 if changed {
+                    self.show_pan.offset = 0;
                     self.reset_show_folds();
                     self.focus_blamed_file();
                 } else if self.show_rows_stat != self.show_stat {
@@ -1981,6 +1984,7 @@ impl App {
         }
         self.show_offset = 0;
         self.show_cursor = 0;
+        self.show_pan.offset = 0;
         match git::show_at(&commit, &self.show_paths, self.repository.as_ref()) {
             Ok(text) => {
                 self.show_text = text.clone();
