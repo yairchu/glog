@@ -1457,6 +1457,35 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_grep_hit_highlights_unicode_with_shifting_case_offsets() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "kİİK\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        let mut app = load_app(&args(&["-F", "k"])).unwrap();
+        select(app.grep_view.as_mut().unwrap(), |kind| {
+            matches!(kind, Kind::Match { .. })
+        });
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.history, History::Blame);
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 10)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let kelvin = (0..buffer.area.width)
+            .map(|x| &buffer[(x, app.log_row_origin)])
+            .find(|cell| cell.symbol() == "K")
+            .unwrap();
+        assert_eq!(kelvin.fg, ratatui::style::Color::LightYellow);
+    }
+
+    #[test]
     fn grep_seeds_the_single_pattern_and_carries_it_into_blame_and_show() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
