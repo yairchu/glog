@@ -1292,13 +1292,16 @@ fn draw_wrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
     let mut cursor = blame_cursor(app);
-    if std::mem::take(&mut app.blame_wrap.reveal_search) {
-        if let Some(query) = &app.search {
-            let line = wrapped_blame_line(app, app.selected);
-            let height = blame_height(app, app.selected);
-            cursor.1 =
-                wrapped_match_rows(&line, query, area.width, height).map_or(0, |rows| rows.start);
-        }
+    let reveal_search = std::mem::take(&mut app.blame_wrap.reveal_search);
+    let match_row = |app: &App, first_visible| {
+        let query = app.search.as_deref()?;
+        let (line, _) = blame_line(app, app.selected, first_visible);
+        let height = paragraph(line.clone(), true, 0, 0).line_count(area.width);
+        wrapped_match_rows(&line, query, area.width, height).map(|rows| rows.start)
+    };
+    let mut first_visible = app.selected == app.blame_wrap.first_gutter();
+    if reveal_search {
+        cursor.1 = match_row(app, first_visible).unwrap_or(0);
     }
     let height = area.height as isize;
     let last = app.commits.len() - 1;
@@ -1321,6 +1324,21 @@ fn draw_wrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
     // therefore the number of rows in that source line. Fit the cursor using
     // the same gutters that will actually be drawn.
     loop {
+        if reveal_search {
+            let now_first_visible = app.selected == app.blame_wrap.first_gutter();
+            if first_visible != now_first_visible {
+                first_visible = now_first_visible;
+                if let Some(row) = match_row(app, first_visible) {
+                    cursor.1 = row;
+                    // When scrolling into the matching line hides attribution,
+                    // the hit may move earlier within that same continuation.
+                    let top = &mut app.blame_wrap.top;
+                    if top.0 == cursor.0 && row > 0 {
+                        top.1 = top.1.min(row);
+                    }
+                }
+            }
+        }
         let top = app.blame_wrap.top;
         let top_height = blame_height(app, top.0);
         if top.1 >= top_height {
