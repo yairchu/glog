@@ -946,13 +946,30 @@ impl App {
 
     pub(crate) fn toggle_text_wrap(&mut self) {
         if self.mode == Mode::Show {
+            self.set_show_wrap(!self.show_wrap);
+        } else {
+            self.set_blame_wrap(!self.blame_wrap.enabled);
+        }
+    }
+
+    fn set_show_wrap(&mut self, wrap: bool) {
+        if self.show_wrap == wrap {
+            return;
+        }
+        // A view not yet drawn keeps its own initial scroll request.
+        let drawn = self.show_rows_width > 0;
+        if drawn {
             self.ensure_show_layout();
             let position = self.show_cursor_screen() as isize - self.show_offset as isize;
-            self.show_wrap = !self.show_wrap;
-            self.show_pan.offset = 0;
-            self.show_row_starts.clear();
             self.show_scroll = Some(ShowScroll::PreserveCursorPosition(position));
-        } else {
+        }
+        self.show_wrap = wrap;
+        self.show_pan.offset = 0;
+        self.show_row_starts.clear();
+    }
+
+    fn set_blame_wrap(&mut self, wrap: bool) {
+        if self.blame_wrap.enabled != wrap {
             self.blame_wrap.toggle();
             self.blame_pan.offset = 0;
         }
@@ -3852,6 +3869,8 @@ impl App {
             }
             view.rebuild_show_rows_preserving_cursor();
         }
+        view.set_show_wrap(self.show_wrap);
+        view.set_blame_wrap(self.blame_wrap.enabled);
         view.views = std::mem::take(&mut self.views);
         view.images = std::mem::take(&mut self.images);
         view.browser_results = std::mem::take(&mut self.browser_results);
