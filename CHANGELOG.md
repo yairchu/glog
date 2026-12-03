@@ -15,6 +15,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Fixed
 
+- Prevent search highlighting from crashing when lowercasing Unicode shifts
+  character boundaries.
 - Page Up/Down and `b`/Space in Blame move by a full screen rather than 20
   lines.
 

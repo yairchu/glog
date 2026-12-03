@@ -2521,21 +2521,36 @@ pub(crate) fn highlight_matches(line: Line<'static>, query: &str, current: bool)
     ansi::style_ranges(line, ranges.into_iter().map(|range| (range, highlight)))
 }
 
-/// The byte ranges of `query` in `text`, ignoring case where folding keeps
-/// byte offsets intact.
+/// The byte ranges of case-insensitive matches in the original text.
 fn match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
     if query.is_empty() {
         return Vec::new();
     }
     let folded_text = text.to_lowercase();
     let folded_query = query.to_lowercase();
-    let (text, query) = if folded_text.len() == text.len() && folded_query.len() == query.len() {
-        (folded_text.as_str(), folded_query.as_str())
-    } else {
-        (text, query)
-    };
-    text.match_indices(query)
-        .map(|(start, matched)| start..start + matched.len())
+    let mut matches = folded_text.match_indices(&folded_query).peekable();
+    if text.is_ascii() || matches.peek().is_none() {
+        return matches
+            .map(|(start, matched)| start..start + matched.len())
+            .collect();
+    }
+
+    // Lowercasing can expand or shrink individual characters. Map each
+    // lowered boundary back to the source, including matches inside expansions.
+    let mut boundaries = Vec::new();
+    let mut folded_offset = 0;
+    for (offset, ch) in text.char_indices() {
+        boundaries.push((folded_offset, offset));
+        folded_offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+    }
+    boundaries.push((folded_offset, text.len()));
+    matches
+        .map(|(start, matched)| {
+            let end = start + matched.len();
+            let first = boundaries.partition_point(|&(folded, _)| folded <= start) - 1;
+            let after = boundaries.partition_point(|&(folded, _)| folded < end);
+            boundaries[first].1..boundaries[after].1
+        })
         .collect()
 }
 
