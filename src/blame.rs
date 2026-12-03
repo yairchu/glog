@@ -1506,6 +1506,48 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_blame_reveals_the_match_when_top_attribution_changes() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write(
+            "file.txt",
+            "first\nleft alpha beta gamma XYQ right delta epsilon\ny\nz\nlast\n",
+        )
+        .unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+        let mut app = load_app(&["--date=short".into(), "file.txt".into()]).unwrap();
+        app.toggle_text_wrap();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(10, 7)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+
+        app.search = Some("XYQ".into());
+        input::handle(Event::Key(KeyEvent::from(KeyCode::Char('n'))), &mut app);
+        assert_eq!(app.search_match, Some((crate::app::Mode::Log, 1)));
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let rows = app.log_row_origin..app.log_row_origin + app.visible_log_rows.len() as u16;
+        let text: Vec<String> = rows
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect()
+            })
+            .collect();
+        assert!(
+            text.iter().any(|row| row.contains("XYQ")),
+            "match is outside the viewport: {text:?}"
+        );
+    }
+
+    #[test]
     fn wrapped_blame_keeps_the_cursor_visible_when_top_attribution_changes() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
