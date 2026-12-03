@@ -1506,6 +1506,38 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_blame_keeps_the_cursor_visible_when_top_attribution_changes() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write(
+            "file.txt",
+            "first\nhello world\nthird\nfourth\nfifth\nsixth\n",
+        )
+        .unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+        let mut app = load_app(&["--date=short".into(), "file.txt".into()]).unwrap();
+        app.toggle_text_wrap();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(10, 5)).unwrap();
+
+        for step in 0..=11 {
+            terminal
+                .draw(|frame| crate::ui::draw(frame, &mut app))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let rows = app.log_row_origin..app.log_row_origin + app.visible_log_rows.len() as u16;
+            assert!(
+                rows.into_iter().any(|y| (0..buffer.area.width)
+                    .any(|x| buffer[(x, y)].bg == ratatui::style::Color::DarkGray)),
+                "cursor disappeared after {step} Down presses"
+            );
+            input::handle(Event::Key(KeyEvent::from(KeyCode::Down)), &mut app);
+        }
+    }
+
+    #[test]
     fn wrapped_blame_click_selects_the_rendered_source_line() {
         use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
