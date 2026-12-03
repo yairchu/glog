@@ -575,8 +575,8 @@ const HELP_ROWS: &[HelpRow] = &[
         HelpTexts {
             log: Some("pan (Show/Status); choose folder or file on summary paths"),
             bisect: Some("focus a commit gap (Bisect); pan or choose a summary path (Show)"),
-            blame: Some("pan; choose folder or file on Show summary paths"),
-            file: Some("pan"),
+            blame: Some("pan source text; choose folder or file on Show summary paths"),
+            file: Some("pan source text"),
             grep: Some("select fold target; at last target, → pans and ← pans back"),
             ..detail("", "pan; choose folder or file on summary paths").1
         },
@@ -1196,20 +1196,27 @@ impl BlameWrap {
     }
 }
 
-fn blame_line(app: &App, index: usize) -> Line<'static> {
+fn blame_line(app: &App, index: usize, first_visible: bool) -> (Line<'static>, usize) {
     let commit = &app.commits[index];
     let blame = commit.blame().expect("Blame history contains file lines");
-    let row = crate::blame::row(commit, blame, blame.starts_chunk, &app.log_format);
-    let mut line = Line::from(row.spans);
+    let (mut spans, stand_ins) = crate::blame::gutter(
+        commit,
+        blame,
+        blame.starts_chunk || first_visible,
+        &app.log_format,
+    );
+    let gutter_len = spans.iter().map(|span| span.content.len()).sum();
+    spans.extend(blame.code.iter().cloned());
+    let mut line = Line::from(spans);
     if let Some(query) = &app.search {
         let current = app.search_match == Some((Mode::Log, index));
-        line = row.stand_ins.highlight(line, query, current);
+        line = stand_ins.highlight(line, query, current);
     }
-    line
+    (line, gutter_len)
 }
 
 fn blame_height(app: &App, index: usize) -> usize {
-    paragraph(blame_line(app, index), true, 0, 0)
+    paragraph(blame_line(app, index, false).0, true, 0, 0)
         .line_count(app.blame_wrap.width)
         .max(1)
 }
@@ -1268,7 +1275,7 @@ fn draw_wrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut cursor = blame_cursor(app);
     if std::mem::take(&mut app.blame_wrap.reveal_search) {
         if let Some(query) = &app.search {
-            let line = blame_line(app, app.selected);
+            let (line, _) = blame_line(app, app.selected, false);
             let height = blame_height(app, app.selected);
             cursor.1 =
                 wrapped_match_rows(&line, query, area.width, height).map_or(0, |rows| rows.start);
@@ -1296,7 +1303,7 @@ fn draw_wrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut widest = 0;
     let mut y = area.y;
     for index in top.0..app.commits.len() {
-        let line = blame_line(app, index);
+        let (line, _) = blame_line(app, index, false);
         widest = widest.max(line.width());
         let skip = if index == top.0 { top.1 } else { 0 };
         let row = paragraph(line, true, skip, 0);
@@ -1324,6 +1331,89 @@ fn draw_wrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
         }
     }
     app.blame_pan.measure(widest, area.width);
+}
+
+/// Split after the gutter's source bytes, even when search highlighting
+/// has changed the number of styled spans on either side.
+fn split_blame_line(line: Line<'static>, mut gutter_len: usize) -> (Line<'static>, Line<'static>) {
+    let mut gutter = Vec::new();
+    let mut code = Vec::new();
+    for span in line.spans {
+        if gutter_len == 0 {
+            code.push(span);
+        } else if span.content.len() <= gutter_len {
+            gutter_len -= span.content.len();
+            gutter.push(span);
+        } else {
+            let (left, right) = span.content.split_at(gutter_len);
+            gutter.push(Span::styled(left.to_owned(), span.style));
+            code.push(Span::styled(right.to_owned(), span.style));
+            gutter_len = 0;
+        }
+    }
+    (Line::from(gutter), Line::from(code))
+}
+
+fn draw_unwrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
+    let height = usize::from(area.height);
+    let selected = app.selected;
+    if std::mem::take(&mut app.center_selection) {
+        app.log_offset = selected.saturating_sub(height / 2);
+    } else {
+        app.log_offset = app
+            .log_offset
+            .clamp((selected + 1).saturating_sub(height), selected);
+    }
+    app.log_offset = app.log_offset.min(app.commits.len().saturating_sub(height));
+
+    let reveal = std::mem::take(&mut app.blame_wrap.reveal_search);
+    let mut widest = 0;
+    let mut gutter_width = 0;
+    let mut matched = None;
+    let mut gutters = Vec::new();
+    let mut code = Vec::new();
+    for index in app.log_offset..app.commits.len().min(app.log_offset + height) {
+        let (line, gutter_len) = blame_line(app, index, index == app.log_offset);
+        let (mut gutter, mut body) = split_blame_line(line, gutter_len);
+        gutter_width = gutter_width.max(gutter.width());
+        widest = widest.max(body.width());
+        if index == selected {
+            let selection = Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD);
+            gutter.style = selection;
+            body.style = selection;
+            if reveal {
+                matched = styled_columns(&body, |style| style.bg == Some(Color::Yellow));
+            }
+        }
+        gutters.push(gutter);
+        code.push(body);
+        app.visible_log_rows.push(Some(index));
+    }
+    let gutter_width = gutter_width.min(usize::from(area.width)) as u16;
+    let gutter_area = Rect::new(area.x, area.y, gutter_width, area.height);
+    let body_area = Rect::new(
+        gutter_area.right(),
+        area.y,
+        area.width - gutter_width,
+        area.height,
+    );
+    app.blame_pan.measure(
+        if body_area.is_empty() { 0 } else { widest },
+        body_area.width,
+    );
+    if let Some(columns) = matched {
+        app.blame_pan.reveal(columns, body_area.width);
+    }
+    frame.render_widget(Paragraph::new(Text::from(gutters)), gutter_area);
+    frame.render_widget(
+        Paragraph::new(Text::from(code)).scroll((0, app.blame_pan.offset)),
+        body_area,
+    );
 }
 
 fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -1361,10 +1451,11 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
         app.blame_wrap.height = height;
         if app.blame_wrap.enabled {
             draw_wrapped_blame(frame, app, area);
-            return;
+        } else {
+            draw_unwrapped_blame(frame, app, area);
         }
+        return;
     }
-    // Blame rows of uncommitted lines are interleaved with committed ones.
     let separator_before = app
         .commits
         .iter()
@@ -1402,12 +1493,6 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
         app.log_offset = selected_start_row;
     } else if selected_subject_row >= app.log_offset + height.max(1) {
         app.log_offset = selected_subject_row + 1 - height.max(1);
-    }
-    if app.history == History::Blame {
-        // Blame rows are one line each; keep the last line at the bottom.
-        app.log_offset = app
-            .log_offset
-            .min(app.commits.len().saturating_sub(height.max(1)));
     }
     let date_column = app.log_date_column();
     let selection = app.selected;
@@ -1538,21 +1623,12 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
                     deferred_metadata = true;
                 } else {
                     let start: usize = line.spans.iter().map(|span| span.content.len()).sum();
-                    let row = match commit.blame() {
-                        // Name the commit of a chunk that starts above the screen.
-                        Some(blame) => crate::blame::row(
-                            commit,
-                            blame,
-                            blame.starts_chunk || lines.is_empty(),
-                            &app.log_format,
-                        ),
-                        None => app.log_format.row_with_fixup(
-                            commit,
-                            None,
-                            hash_style(index),
-                            label(index).as_ref(),
-                        ),
-                    };
+                    let row = app.log_format.row_with_fixup(
+                        commit,
+                        None,
+                        hash_style(index),
+                        label(index).as_ref(),
+                    );
                     log_links.extend(placed_links(row.links, index, lines.len(), start));
                     log_urls.extend(row.urls.into_iter().map(|(range, url)| {
                         (lines.len(), range.start + start..range.end + start, url)
@@ -1639,29 +1715,7 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
             app.visible_log_urls.push((rect, url));
         }
     }
-    let horizontal = if app.history == History::Blame {
-        app.blame_pan
-            .measure(lines.iter().map(Line::width).max().unwrap_or(0), area.width);
-        if std::mem::take(&mut app.blame_wrap.reveal_search) {
-            if let Some(line) = lines
-                .iter()
-                .zip(&app.visible_log_rows)
-                .find_map(|(line, owner)| (*owner == Some(app.selected)).then_some(line))
-            {
-                if let Some(columns) = styled_columns(line, |style| style.bg == Some(Color::Yellow))
-                {
-                    app.blame_pan.reveal(columns, area.width);
-                }
-            }
-        }
-        app.blame_pan.offset
-    } else {
-        0
-    };
-    frame.render_widget(
-        Paragraph::new(Text::from(lines)).scroll((0, horizontal)),
-        area,
-    );
+    frame.render_widget(Paragraph::new(Text::from(lines)), area);
 }
 
 fn log_link_rect(

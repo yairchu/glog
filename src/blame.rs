@@ -1308,6 +1308,23 @@ pub fn row(
     details: bool,
     format: &LogFormat,
 ) -> crate::log_format::Row {
+    let (mut spans, stand_ins) = gutter(commit, line, details, format);
+    spans.extend(line.code.iter().cloned());
+    crate::log_format::Row {
+        spans,
+        stand_ins,
+        links: Vec::new(),
+        urls: Vec::new(),
+    }
+}
+
+/// The attribution and line number before the source text.
+pub(crate) fn gutter(
+    commit: &Commit,
+    line: &BlameLine,
+    details: bool,
+    format: &LogFormat,
+) -> (Vec<Span<'static>>, crate::ui::StandIns) {
     let file = &line.file;
     let mut spans = Vec::new();
     let mut stand_ins = crate::ui::StandIns::default();
@@ -1379,13 +1396,7 @@ pub fn row(
         format!("{:>width$} ", line.number, width = file.number_width),
         Style::default().fg(Color::DarkGray),
     ));
-    spans.extend(line.code.iter().cloned());
-    crate::log_format::Row {
-        spans,
-        stand_ins,
-        links: Vec::new(),
-        urls: Vec::new(),
-    }
+    (spans, stand_ins)
 }
 
 #[cfg(test)]
@@ -1424,25 +1435,42 @@ mod tests {
         let mut app = load_app(&["file.txt".into()]).unwrap();
         let press = |app: &mut App, code| input::handle(Event::Key(KeyEvent::from(code)), app);
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 5)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 5)).unwrap();
         let render = |terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
                       app: &mut App| {
             terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
-            (0..20)
+            (0..terminal.backend().buffer().area.width)
                 .map(|x| terminal.backend().buffer()[(x, app.log_row_origin)].symbol())
                 .collect::<String>()
         };
 
         let initial = render(&mut terminal, &mut app);
         press(&mut app, KeyCode::Right);
-        assert_ne!(render(&mut terminal, &mut app), initial);
+        let panned = render(&mut terminal, &mut app);
+        let prefix = &initial[..initial.find("abcdefgh").unwrap()];
+        assert!(prefix.contains(&app.commits[0].short_hash));
+        assert!(prefix.contains("Alice"));
+        assert!(prefix.ends_with("1 "));
+        assert!(panned.strip_prefix(prefix).unwrap().starts_with("efgh"));
         press(&mut app, KeyCode::Left);
         assert_eq!(render(&mut terminal, &mut app), initial);
 
         app.search = Some("needle".into());
         app.next_match(false);
-        assert!(render(&mut terminal, &mut app).ends_with("needle"));
+        let found = render(&mut terminal, &mut app);
+        assert!(found.starts_with(prefix) && found.ends_with("needle"));
 
+        for field in crate::log_format::Field::ATTRIBUTION {
+            app.log_format.toggle(field);
+        }
+        assert!(render(&mut terminal, &mut app).starts_with("1 "));
+        press(&mut app, KeyCode::Right);
+        assert!(render(&mut terminal, &mut app).starts_with("1 "));
+        for field in crate::log_format::Field::ATTRIBUTION {
+            app.log_format.toggle(field);
+        }
+
+        terminal.backend_mut().resize(20, 5);
         press(&mut app, KeyCode::Char('w'));
         render(&mut terminal, &mut app);
         assert_eq!(app.visible_log_rows, [Some(0); 3]);
