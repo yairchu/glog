@@ -1191,13 +1191,14 @@ impl BlameWrap {
     }
 
     pub(crate) fn toggle(&mut self) {
-        *self = Self {
-            enabled: !self.enabled,
-            reveal_search: self.reveal_search,
-            width: self.width,
-            height: self.height,
-            ..Self::default()
-        };
+        self.enabled = !self.enabled;
+        self.forget_position();
+    }
+
+    /// Positions refer to the current lines, so drop them when those change.
+    pub(crate) fn forget_position(&mut self) {
+        self.cursor = Default::default();
+        self.top = Default::default();
     }
 }
 

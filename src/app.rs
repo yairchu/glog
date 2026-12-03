@@ -975,6 +975,12 @@ impl App {
         }
     }
 
+    /// Start blame content that replaced the previous one at its own origin.
+    fn replace_blame_viewport(&mut self) {
+        self.blame_pan.offset = 0;
+        self.blame_wrap.forget_position();
+    }
+
     pub(crate) fn pan_text(&mut self, right: bool) {
         if self.mode == Mode::Show {
             if self.show_wrap {
@@ -1161,7 +1167,7 @@ impl App {
                     context: std::mem::replace(&mut self.context, context),
                 });
                 self.log_offset = selected.saturating_sub(screen_row);
-                self.blame_pan.offset = 0;
+                self.replace_blame_viewport();
                 self.search_match = None;
                 self.status = None;
             }
@@ -1188,7 +1194,7 @@ impl App {
         self.commits = frame.commits;
         self.selected = frame.selected;
         self.log_offset = frame.log_offset;
-        self.blame_pan.offset = 0;
+        self.replace_blame_viewport();
         self.context = frame.context;
         self.search_match = None;
         self.status = None;
