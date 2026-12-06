@@ -5,6 +5,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ## Unreleased
 
+### Fixed
+
+- When `e` cannot open a path from an older commit, report a detected
+  rename to its destination in HEAD, a deletion, or a path still in HEAD.
+
 ## 1.0.0 - 2026-12-03
 
 ### Added

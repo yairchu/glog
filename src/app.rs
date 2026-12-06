@@ -235,6 +235,30 @@ struct ShowFile<'a> {
 }
 
 impl ShowFile<'_> {
+    fn patch_sides(&self) -> Result<crate::blame::PatchSides, String> {
+        let app = self.app;
+        Ok(match &app.submodule_patch {
+            Some(patch) => crate::blame::PatchSides::Pair {
+                old: Some(git::Version::Revision(patch.old.clone())),
+                new: git::Version::Revision(patch.new.clone()),
+            },
+            // Only Git's tracked paths can be blamed.
+            None if app.raw_untracked_files.contains(&self.file.key) => {
+                crate::blame::PatchSides::Pair {
+                    old: None,
+                    new: git::Version::Untracked,
+                }
+            }
+            None => match &app.diff_sides {
+                Some(sides) => sides.clone()?,
+                None => crate::blame::PatchSides::of(
+                    app.commits.get(app.selected).ok_or("No commit selected")?,
+                    self.file,
+                )?,
+            },
+        })
+    }
+
     /// Whether the patch converted the file's text. Submodule and untracked
     /// patches are raw, as is a patch from a blame that was.
     fn textconv(&self) -> bool {
@@ -2169,28 +2193,8 @@ impl App {
             Some(repository) => repository.clone(),
             None => git::Repository::main()?,
         };
-        let sides = match &app.submodule_patch {
-            Some(patch) => crate::blame::PatchSides::Pair {
-                old: Some(git::Version::Revision(patch.old.clone())),
-                new: git::Version::Revision(patch.new.clone()),
-            },
-            // Only Git's tracked paths can be blamed.
-            None if app.raw_untracked_files.contains(&selected.file.key) => {
-                crate::blame::PatchSides::Pair {
-                    old: None,
-                    new: git::Version::Untracked,
-                }
-            }
-            None => match &app.diff_sides {
-                Some(sides) => sides.clone()?,
-                None => crate::blame::PatchSides::of(
-                    app.commits.get(app.selected).ok_or("No commit selected")?,
-                    selected.file,
-                )?,
-            },
-        };
         crate::blame::load_patch(
-            sides,
+            selected.patch_sides()?,
             selected.textconv(),
             &selected.patch,
             selected.line,
@@ -2296,7 +2300,13 @@ impl App {
                 crate::editor::Textconv::Disabled
             },
         )
-        .with_column_prefix(prefix))
+        .with_column_prefix(prefix)
+        .with_version(
+            selected
+                .patch_sides()
+                .and_then(|sides| sides.side(None))
+                .ok(),
+        ))
     }
 
     pub fn enable_images(&mut self) {

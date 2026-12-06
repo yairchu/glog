@@ -48,14 +48,7 @@ fn file_blob(repository: &git::Repository, path: &[u8], revision: &str) -> Resul
     };
     let mut spec = revision.as_bytes().to_vec();
     spec.push(b':');
-    let source_path = git::path_bytes(&relative);
-    // Git tree paths always use forward slashes.
-    #[cfg(windows)]
-    let source_path = source_path
-        .iter()
-        .map(|&byte| if byte == b'\\' { b'/' } else { byte })
-        .collect::<Vec<_>>();
-    spec.extend_from_slice(&source_path);
+    append_tree_path(&mut spec, &relative);
     let output = git::read_command_at(Some(repository))
         .args(["rev-parse", "--verify"])
         .arg(git::raw_path(&spec))
@@ -70,6 +63,16 @@ fn file_blob(repository: &git::Repository, path: &[u8], revision: &str) -> Resul
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+fn append_tree_path(spec: &mut Vec<u8>, path: &std::path::Path) {
+    spec.extend(git::path_bytes(path).iter().copied().map(|byte| {
+        if cfg!(windows) && byte == b'\\' {
+            b'/'
+        } else {
+            byte
+        }
+    }));
+}
+
 pub struct Target {
     root: PathBuf,
     path: PathBuf,
@@ -77,6 +80,7 @@ pub struct Target {
     column_prefix: String,
     /// The result-side blob, when the displayed file is not the working tree.
     blob: Option<String>,
+    revision: Option<String>,
     textconv: Textconv,
 }
 
@@ -102,6 +106,10 @@ impl Target {
             line,
             column_prefix: String::new(),
             blob,
+            revision: match source {
+                Source::Revision(revision) => Some(revision.clone()),
+                _ => None,
+            },
             textconv,
         })
     }
@@ -137,6 +145,7 @@ impl Target {
             line,
             column_prefix: String::new(),
             blob,
+            revision: None,
             textconv,
         }
     }
@@ -146,13 +155,92 @@ impl Target {
         self
     }
 
+    pub fn with_version(mut self, version: Option<git::Version>) -> Self {
+        if let Some(git::Version::Revision(revision)) = version {
+            self.revision = Some(revision);
+        }
+        self
+    }
+
+    fn missing_path_reason(&self) -> Option<String> {
+        let revision = self.revision.as_ref()?;
+        let relative = if self.path.is_absolute() {
+            self.path.strip_prefix(&self.root).ok()?
+        } else {
+            &self.path
+        };
+        // Both paths must be visible to Git's rename detection.
+        let output = git::read_command_in(&self.root)
+            .args([
+                "diff",
+                "--name-status",
+                "-z",
+                "--find-renames",
+                "--diff-filter=DR",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-relative",
+                "--no-exit-code",
+                "--no-quiet",
+                revision,
+                "HEAD",
+                "--",
+            ])
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let mut fields = output.stdout.split(|&byte| byte == 0);
+        while let (Some(status), Some(old)) = (fields.next(), fields.next()) {
+            if status.starts_with(b"R") {
+                let new = fields.next()?;
+                if git::raw_path(old) == relative {
+                    return Some(format!(
+                        "Git detects a rename to {} in HEAD.",
+                        git::raw_path(new).display()
+                    ));
+                }
+            } else if status == b"D" && git::raw_path(old) == relative {
+                return Some(
+                    "Git reports a deletion between the selected revision and HEAD.".into(),
+                );
+            }
+        }
+
+        let mut spec = b"HEAD:".to_vec();
+        append_tree_path(&mut spec, relative);
+        let exists_in_head = git::read_command_in(&self.root)
+            .args(["cat-file", "-e"])
+            .arg(git::raw_path(&spec))
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .output()
+            .ok()?
+            .status
+            .success();
+        exists_in_head.then(|| "The path still exists in HEAD.".into())
+    }
+
     fn working_line(&self) -> Result<Option<u32>, String> {
         let path = self.root.join(&self.path);
-        if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
-            return Err(format!(
-                "{} is not a regular working-tree file",
-                path.display()
-            ));
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "{} is not a regular working-tree file",
+                    path.display()
+                ))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let mut message = format!("{} is missing from the working tree.", path.display());
+                if let Some(reason) = self.missing_path_reason() {
+                    message.push(' ');
+                    message.push_str(&reason);
+                }
+                return Err(message);
+            }
+            Err(error) => return Err(format!("Could not inspect {}: {error}", path.display())),
         }
         // Textconv may change the number and meaning of lines. Its displayed
         // positions cannot be translated through a diff of the raw blobs.
@@ -654,7 +742,59 @@ mod tests {
         assert!(target
             .working_line()
             .unwrap_err()
-            .contains("not a regular working-tree file"));
+            .ends_with("is missing from the working tree."));
+    }
+
+    #[test]
+    fn historical_show_editor_explains_missing_paths() {
+        use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("old name.txt", "content unique to this file\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add file"]);
+        let revision = git(&["rev-parse", "HEAD"]);
+        let mut app = crate::git::load_show_app(&[revision.trim().to_owned()]).unwrap();
+        if let Some(folded) = app.show_rows.iter().position(|row| row.folded) {
+            app.show_cursor = folded;
+            app.toggle_show_file();
+        }
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| ansi::plain(&row.text) == "+content unique to this file")
+            .unwrap();
+
+        std::fs::remove_file("old name.txt").unwrap();
+        app.request_editor();
+        assert!(app
+            .status
+            .as_deref()
+            .unwrap()
+            .ends_with("The path still exists in HEAD."));
+        assert!(app.pending_editor.is_none());
+
+        git(&["restore", "old name.txt"]);
+        git(&["mv", "old name.txt", "new name.txt"]);
+        git(&["commit", "-qm", "rename file"]);
+        app.request_editor();
+        assert!(app
+            .status
+            .as_deref()
+            .unwrap()
+            .ends_with("Git detects a rename to new name.txt in HEAD."));
+        assert!(app.pending_editor.is_none());
+
+        git(&["rm", "new name.txt"]);
+        git(&["commit", "-qm", "delete file"]);
+        app.request_editor();
+        assert!(app
+            .status
+            .as_deref()
+            .unwrap()
+            .ends_with("Git reports a deletion between the selected revision and HEAD."));
+        assert!(app.pending_editor.is_none());
     }
 
     #[test]

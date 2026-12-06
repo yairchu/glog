@@ -119,7 +119,7 @@ impl PatchSides {
     }
 
     /// The version shown by a parent column, or by the result for None.
-    fn side(&self, parent: Option<usize>) -> Result<Version, String> {
+    pub(crate) fn side(&self, parent: Option<usize>) -> Result<Version, String> {
         match (self, parent) {
             (Self::Commit(hash), None) => Ok(Version::Revision(hash.clone())),
             (Self::Commit(hash), Some(parent)) => {
