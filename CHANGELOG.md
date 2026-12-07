@@ -7,6 +7,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Added
 
+- Click quoted text in a commit message to search that commit for the phrase.
+  If it has no matches, search the commit's parents.
 - Open Blame at a source line with `glog blame file:LINE` or `-L LINE`.
   Press `:` in Blame or the local file view to jump to a source line.
 - Open a GitHub file at a source line with `glog gh repo read-file PATH:LINE`.

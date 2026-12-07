@@ -1,6 +1,6 @@
-//! Commit references, issue references and URLs in the message portion of
+//! Commit references, issue references, URLs and quotes in the message portion of
 //! Show, before any patch or notes.
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 #[derive(Clone, Debug)]
 pub struct Link {
@@ -13,6 +13,7 @@ pub enum Target {
     Commit(String),
     /// A `base..head` range of full hashes, browsed as a Log.
     Range(String),
+    Quote(Arc<str>),
     Url(String),
 }
 
@@ -148,7 +149,73 @@ pub fn collect_at(
                 .push(Link { range, target });
         }
     }
+    add_quote_links(&lines, message.start, &mut links);
     links
+}
+
+fn add_quote_links(lines: &[String], start: usize, links: &mut HashMap<usize, Vec<Link>>) {
+    let mut quote = Vec::new();
+    let mut closing = None;
+    for (row, line) in lines.iter().enumerate() {
+        if line.trim().is_empty() {
+            quote.clear();
+            closing = None;
+            continue;
+        }
+        let mut from = 0;
+        for (at, ch) in line.char_indices() {
+            if Some(ch) == closing {
+                quote.push((row, from..at));
+                // Show indents every message line, including quote continuations.
+                for (row, range) in &mut quote {
+                    let text = &lines[*row][range.clone()];
+                    let trimmed = text.trim_start();
+                    range.start += text.len() - trimmed.len();
+                    range.end = range.start + trimmed.trim_end().len();
+                }
+                quote.retain(|(_, range)| !range.is_empty());
+                let phrase = quote
+                    .iter()
+                    .map(|(row, range)| &lines[*row][range.clone()])
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !phrase.is_empty() {
+                    let phrase: Arc<str> = phrase.into();
+                    for (row, range) in quote.drain(..) {
+                        let row_links = links.entry(start + row).or_default();
+                        // Existing reference links retain priority inside quotes.
+                        let mut at = range.start;
+                        let mut parts = Vec::new();
+                        for link in row_links.iter().filter(|link| link.range.end > range.start) {
+                            if link.range.start >= range.end {
+                                break;
+                            }
+                            if at < link.range.start {
+                                parts.push(at..link.range.start);
+                            }
+                            at = at.max(link.range.end);
+                        }
+                        if at < range.end {
+                            parts.push(at..range.end);
+                        }
+                        row_links.extend(parts.into_iter().map(|range| Link {
+                            range,
+                            target: Target::Quote(Arc::clone(&phrase)),
+                        }));
+                        row_links.sort_by_key(|link| link.range.start);
+                    }
+                }
+                quote.clear();
+                closing = None;
+            } else if closing.is_none() && matches!(ch, '"' | '“') {
+                closing = Some(if ch == '“' { '”' } else { '"' });
+                from = at + ch.len_utf8();
+            }
+        }
+        if closing.is_some() {
+            quote.push((row, from..line.len()));
+        }
+    }
 }
 
 fn is_hash(token: &str) -> bool {
@@ -340,6 +407,67 @@ mod tests {
         git(&["add", "."]);
         git(&["commit", "--allow-empty", "-qm", message]);
         git(&["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    fn quoted_message_links_search_the_commit_then_its_parents() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("rules.txt", "remove this [rule]\n").unwrap();
+        let parent = commit("add rule");
+        std::fs::write("rules.txt", "keep this [rule]\n").unwrap();
+        let revision =
+            commit("replace rule\n\nReplace “remove this\n[rule]” with \"keep this [rule]\".");
+        // Neither of these phrases should be taken from the live working tree.
+        std::fs::write("rules.txt", "unrelated\n").unwrap();
+        let mut app = git::load_show_app(std::slice::from_ref(&revision)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
+
+        for (phrase, source) in [
+            ("keep this [rule]", &revision),
+            ("remove this [rule]", &parent),
+        ] {
+            terminal
+                .draw(|frame| crate::ui::draw(frame, &mut app))
+                .unwrap();
+            let wrapped_quotes: Vec<_> = app
+                .visible_show_links
+                .iter()
+                .filter_map(|(_, target)| match target {
+                    Target::Quote(quote) if quote.as_ref() == "remove this [rule]" => Some(quote),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(wrapped_quotes.len(), 2);
+            assert!(Arc::ptr_eq(wrapped_quotes[0], wrapped_quotes[1]));
+            for (rect, target) in &app.visible_show_links {
+                if matches!(target, Target::Quote(_)) {
+                    let buffer = terminal.backend().buffer();
+                    assert!(!buffer[(rect.x, rect.y)].symbol().trim().is_empty());
+                }
+            }
+            let (rect, _) = app
+                .visible_show_links
+                .iter()
+                .find(|(_, target)| target == &Target::Quote(phrase.into()))
+                .unwrap();
+            input::handle(
+                Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: rect.x,
+                    row: rect.y,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                &mut app,
+            );
+            assert_eq!(app.mode, Mode::Grep);
+            assert_eq!(app.grep_view.as_ref().unwrap().match_count(), 1);
+            assert_eq!(app.context, format!("grep {source} · \"{phrase}\""));
+            input::handle(Event::Key(KeyEvent::from(KeyCode::Esc)), &mut app);
+            assert_eq!(app.mode, Mode::Show);
+            assert_eq!(app.commits[app.selected].hash, revision);
+        }
     }
 
     #[test]

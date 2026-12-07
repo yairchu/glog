@@ -3652,6 +3652,19 @@ impl App {
         match target {
             Target::Commit(hash) => self.follow_reference(hash),
             Target::Range(range) => self.follow_range(range),
+            Target::Quote(phrase) => {
+                let Some(commit) = self.commits.get(self.selected) else {
+                    return;
+                };
+                let loaded = self
+                    .repository
+                    .clone()
+                    .map_or_else(git::Repository::main, Ok)
+                    .and_then(|repository| {
+                        crate::grep::load_quote(repository, phrase, &commit.hash, &commit.parents)
+                    });
+                self.enter_followed(loaded);
+            }
             Target::Url(url) => match crate::commit_links::open_url(url) {
                 Ok(result) => {
                     self.browser_results.push(result);

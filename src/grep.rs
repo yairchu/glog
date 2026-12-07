@@ -328,7 +328,57 @@ fn names_path(arg: &str) -> bool {
 pub fn load_app(args: &[String]) -> Result<App, String> {
     let repository = git::Repository::main()?;
     let args = arguments(args)?;
-    let output = git::read_command()
+    load(repository, args, git::read_command())
+}
+
+pub(crate) fn load_quote(
+    repository: git::Repository,
+    phrase: &str,
+    revision: &str,
+    parents: &[String],
+) -> Result<App, String> {
+    let search = |revisions: &[String]| {
+        let mut git = vec!["-F".into(), "-e".into(), phrase.into()];
+        git.extend_from_slice(revisions);
+        git.push("--".into());
+        let sources = revisions
+            .iter()
+            .map(|hash| Source::Revision {
+                label: hash.clone(),
+                hash: hash.clone(),
+            })
+            .collect();
+        let mut app = load(
+            repository.clone(),
+            Arguments {
+                git,
+                sources,
+                color: false,
+                query: Some(phrase.into()),
+            },
+            git::read_command_at(Some(&repository)),
+        )?;
+        app.context = format!("grep {} · \"{phrase}\"", revisions.join(", "));
+        Ok::<_, String>(app)
+    };
+    let app = search(&[revision.into()])?;
+    if !parents.is_empty()
+        && app
+            .grep_view
+            .as_ref()
+            .is_some_and(|view| view.match_count() == 0)
+    {
+        return search(parents);
+    }
+    Ok(app)
+}
+
+fn load(
+    repository: git::Repository,
+    args: Arguments,
+    mut command: std::process::Command,
+) -> Result<App, String> {
+    let output = command
         .args([
             "-c",
             "color.grep.filename=",
