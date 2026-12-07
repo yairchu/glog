@@ -697,7 +697,7 @@ fn load(args: &[String]) -> Result<(Vec<Commit>, usize), String> {
     };
     let rows = if let Some((file, number)) = split_path_line(path).filter(|_| !literal_path) {
         match try_blame(revision, path.as_bytes(), None, &date, true, None, true) {
-            Err(BlameError::MissingPath(_)) => {
+            Err(BlameError::UnavailablePath(_)) => {
                 line = Some(positive_line_number(number)?);
                 blame(revision, file.as_bytes(), None, &date)?
             }
@@ -965,20 +965,21 @@ fn blame_with_textconv(
 }
 
 enum BlameError {
-    MissingPath(String),
+    UnavailablePath(String),
     Other(String),
 }
 
 impl BlameError {
-    fn is_missing_path(stderr: &[u8]) -> bool {
-        // Git uses the same exit status for a missing path and other fatal
-        // errors. Match its C-locale diagnostics for absent tree entries and
-        // tracked paths that have disappeared from the working tree.
+    fn is_unavailable_path(stderr: &[u8]) -> bool {
+        // Git uses the same exit status for path lookup and other fatal
+        // errors. Match its C-locale diagnostics, including the error for a
+        // tracked file replaced by a directory in the working tree.
         stderr
             .split(|&byte| byte == b'\n')
             .find(|line| line.starts_with(b"fatal: "))
             .is_some_and(|line| {
                 line.starts_with(b"fatal: no such path ")
+                    || line.starts_with(b"fatal: unsupported file type ")
                     || (line.starts_with(b"fatal: Cannot lstat ")
                         && stderr
                             .trim_ascii_end()
@@ -988,7 +989,7 @@ impl BlameError {
 
     fn message(self) -> String {
         match self {
-            Self::MissingPath(message) | Self::Other(message) => message,
+            Self::UnavailablePath(message) | Self::Other(message) => message,
         }
     }
 }
@@ -1069,10 +1070,10 @@ fn try_blame(
                 .arg(git::raw_path(path))
                 .output()
                 .is_ok_and(|probe| {
-                    !probe.status.success() && BlameError::is_missing_path(&probe.stderr)
+                    !probe.status.success() && BlameError::is_unavailable_path(&probe.stderr)
                 })
         {
-            return Err(BlameError::MissingPath(message));
+            return Err(BlameError::UnavailablePath(message));
         }
         return Err(BlameError::Other(message));
     }
