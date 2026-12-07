@@ -696,7 +696,7 @@ fn load(args: &[String]) -> Result<(Vec<Commit>, usize), String> {
         None => date_at(None)?,
     };
     let rows = if let Some((file, number)) = split_path_line(path).filter(|_| !literal_path) {
-        match try_blame(revision, path.as_bytes(), None, &date, true, None) {
+        match try_blame(revision, path.as_bytes(), None, &date, true, None, true) {
             Err(BlameError::MissingPath(_)) => {
                 line = Some(positive_line_number(number)?);
                 blame(revision, file.as_bytes(), None, &date)?
@@ -960,7 +960,8 @@ fn blame_with_textconv(
     // Blame these file contents in place of the working tree's.
     contents: Option<&[u8]>,
 ) -> Result<Vec<Commit>, String> {
-    try_blame(revision, path, repository, date, textconv, contents).map_err(BlameError::message)
+    try_blame(revision, path, repository, date, textconv, contents, false)
+        .map_err(BlameError::message)
 }
 
 enum BlameError {
@@ -969,12 +970,11 @@ enum BlameError {
 }
 
 impl BlameError {
-    fn from_git(stderr: &[u8]) -> Self {
-        let message = git::stderr_message("git blame failed", stderr);
+    fn is_missing_path(stderr: &[u8]) -> bool {
         // Git uses the same exit status for a missing path and other fatal
         // errors. Match its C-locale diagnostics for absent tree entries and
         // tracked paths that have disappeared from the working tree.
-        let missing = stderr
+        stderr
             .split(|&byte| byte == b'\n')
             .find(|line| line.starts_with(b"fatal: "))
             .is_some_and(|line| {
@@ -983,12 +983,7 @@ impl BlameError {
                         && stderr
                             .trim_ascii_end()
                             .ends_with(b": No such file or directory"))
-            });
-        if missing {
-            Self::MissingPath(message)
-        } else {
-            Self::Other(message)
-        }
+            })
     }
 
     fn message(self) -> String {
@@ -1011,6 +1006,7 @@ fn try_blame(
     date: &str,
     textconv: bool,
     contents: Option<&[u8]>,
+    check_line_suffix: bool,
 ) -> Result<Vec<Commit>, BlameError> {
     let pinned = revision.map(|revision| {
         git::resolve_names([revision], repository)
@@ -1040,7 +1036,6 @@ fn try_blame(
         command.stdin(Stdio::null());
     }
     let mut child = command
-        .env("LC_ALL", "C")
         .args(revision)
         .arg("--")
         .arg(git::raw_path(path))
@@ -1062,7 +1057,24 @@ fn try_blame(
     })
     .map_err(|error| format!("could not run git blame: {error}"))?;
     if !output.status.success() {
-        return Err(BlameError::from_git(&output.stderr));
+        let message = git::stderr_message("git blame failed", &output.stderr);
+        // Only the diagnostic probe needs a fixed locale. Disable textconv
+        // there so converters always run with the caller's environment.
+        if check_line_suffix
+            && git::read_command_at(repository)
+                .env("LC_ALL", "C")
+                .args(["blame", "--porcelain", "--no-textconv"])
+                .args(revision)
+                .arg("--")
+                .arg(git::raw_path(path))
+                .output()
+                .is_ok_and(|probe| {
+                    !probe.status.success() && BlameError::is_missing_path(&probe.stderr)
+                })
+        {
+            return Err(BlameError::MissingPath(message));
+        }
+        return Err(BlameError::Other(message));
     }
     let lines = parse_porcelain(&output.stdout)?;
     let repository = match repository {
