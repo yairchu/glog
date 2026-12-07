@@ -167,7 +167,10 @@ fn add_quote_links(lines: &[String], start: usize, links: &mut HashMap<usize, Ve
         let mut from = usize::from(line.starts_with("    ")) * 4;
         let mut chars = line.char_indices().skip(from).peekable();
         while let Some((at, ch)) = chars.next() {
-            if closing == Some('"') && ch == '\\' && matches!(chars.peek(), Some((_, '"' | '\\'))) {
+            if matches!(closing, None | Some('"'))
+                && ch == '\\'
+                && matches!(chars.peek(), Some((_, '"' | '\\')))
+            {
                 // A paired backslash stays literal and cannot escape a delimiter.
                 chars.next();
                 continue;
