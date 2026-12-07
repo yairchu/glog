@@ -1570,6 +1570,23 @@ mod tests {
         assert_eq!(selected, 1);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn historical_blame_prefers_exact_absolute_paths_with_parent_components() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::create_dir("sub").unwrap();
+        fs::write("file:2", "first\nsecond\n").unwrap();
+        fs::write("file", "other first\nother second\nother third\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        let path = crate::git::repository_root().unwrap().join("sub/../file:2");
+        let (rows, selected) = load(&["HEAD".into(), path.to_str().unwrap().into()]).unwrap();
+        assert_eq!((rows.len(), selected), (2, 0));
+    }
+
     #[test]
     fn blame_pans_and_walks_wrapped_rows_of_the_same_source_line() {
         let directory = TestDirectory::new();
