@@ -162,17 +162,12 @@ fn add_quote_links(lines: &[String], start: usize, links: &mut HashMap<usize, Ve
             closing = None;
             continue;
         }
-        let mut from = 0;
-        for (at, ch) in line.char_indices() {
+        // Show adds four spaces to every message line. Skip that prefix on
+        // continuation lines and keep the whitespace inside the quote.
+        let mut from = usize::from(line.starts_with("    ")) * 4;
+        for (at, ch) in line.char_indices().skip(from) {
             if Some(ch) == closing {
                 quote.push((row, from..at));
-                // Show indents every message line, including quote continuations.
-                for (row, range) in &mut quote {
-                    let text = &lines[*row][range.clone()];
-                    let trimmed = text.trim_start();
-                    range.start += text.len() - trimmed.len();
-                    range.end = range.start + trimmed.trim_end().len();
-                }
                 quote.retain(|(_, range)| !range.is_empty());
                 let phrase = quote
                     .iter()
@@ -414,11 +409,21 @@ mod tests {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
         git(&["init", "-q"]);
-        std::fs::write("rules.txt", "remove this [rule]\n").unwrap();
+        std::fs::write(
+            "rules.txt",
+            "remove this [rule]\nleft suffix tail\nright boundary tail\n",
+        )
+        .unwrap();
         let parent = commit("add rule");
-        std::fs::write("rules.txt", "keep this [rule]\n").unwrap();
-        let revision =
-            commit("replace rule\n\nReplace “remove this\n[rule]” with \"keep this [rule]\".");
+        std::fs::write(
+            "rules.txt",
+            "keep this [rule]\nleftsuffix tail\nright boundaryless\n",
+        )
+        .unwrap();
+        let revision = commit(concat!(
+            "replace rule\n\nReplace “remove this\n[rule]” with \"keep this [rule]\".\n",
+            "Remove \" suffix\" and \"boundary \"."
+        ));
         // Neither of these phrases should be taken from the live working tree.
         std::fs::write("rules.txt", "unrelated\n").unwrap();
         let mut app = git::load_show_app(std::slice::from_ref(&revision)).unwrap();
@@ -427,6 +432,8 @@ mod tests {
         for (phrase, source) in [
             ("keep this [rule]", &revision),
             ("remove this [rule]", &parent),
+            (" suffix", &parent),
+            ("boundary ", &parent),
         ] {
             terminal
                 .draw(|frame| crate::ui::draw(frame, &mut app))
@@ -442,7 +449,8 @@ mod tests {
             assert_eq!(wrapped_quotes.len(), 2);
             assert!(Arc::ptr_eq(wrapped_quotes[0], wrapped_quotes[1]));
             for (rect, target) in &app.visible_show_links {
-                if matches!(target, Target::Quote(_)) {
+                if matches!(target, Target::Quote(quote) if quote.as_ref() == "remove this [rule]")
+                {
                     let buffer = terminal.backend().buffer();
                     assert!(!buffer[(rect.x, rect.y)].symbol().trim().is_empty());
                 }
