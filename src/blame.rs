@@ -4,7 +4,7 @@
 use std::{
     collections::HashMap,
     io::Write,
-    path::{self, Component, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Stdio,
     sync::{Arc, OnceLock},
 };
@@ -714,20 +714,24 @@ fn blame_file_exists(revision: Option<&str>, path: &str) -> Result<bool, String>
         if cfg!(windows) {
             return Ok(false);
         }
-        // Git collapses parent components before looking up the path, even
-        // when the canceled component does not exist on disk.
-        let absolute =
-            path::absolute(path).map_err(|error| format!("could not resolve {path:?}: {error}"))?;
-        let mut normalized = PathBuf::new();
-        for component in absolute.components() {
-            match component {
-                Component::ParentDir => {
-                    normalized.pop();
+        let absolute = if Path::new(path).is_absolute() {
+            // Git collapses parent components even when the canceled
+            // component does not exist on disk.
+            let mut normalized = PathBuf::new();
+            for component in Path::new(path).components() {
+                match component {
+                    Component::ParentDir => {
+                        normalized.pop();
+                    }
+                    _ => normalized.push(component),
                 }
-                _ => normalized.push(component),
             }
-        }
-        return match std::fs::symlink_metadata(normalized) {
+            normalized
+        } else {
+            // The process can be outside Git's worktree.
+            git::repository_root()?.join(git::raw_path(&prefixed_path(path.as_bytes())?))
+        };
+        return match std::fs::symlink_metadata(absolute) {
             Ok(metadata) => Ok(metadata.is_file() || metadata.is_symlink()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(format!("could not inspect {path:?}: {error}")),
