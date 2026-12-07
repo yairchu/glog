@@ -1565,6 +1565,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn working_tree_blame_prefers_exact_paths_after_normalization() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("file", "other first\nother second\n").unwrap();
+        fs::write("file:2", "literal file\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        let (rows, selected) = load(&["nonexistent/../file:2".into()]).unwrap();
+        assert_eq!(code(rows[selected].blame().unwrap()), "literal file");
+        assert_eq!(selected, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn blame_uses_line_suffix_when_exact_path_is_a_directory() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
