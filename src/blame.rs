@@ -1504,6 +1504,40 @@ mod tests {
     }
 
     #[test]
+    fn blame_preserves_textconv_locale() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write(".gitattributes", "*.dat diff=locale\n").unwrap();
+        fs::write("sample.dat", "raw\n").unwrap();
+        git(&[
+            "config",
+            "diff.locale.textconv",
+            r#"printf '%s\n' "$LC_ALL" <"#,
+        ]);
+        git(&["add", "."]);
+        git(&[
+            "commit",
+            "-qm",
+            "add file with locale-sensitive text conversion",
+        ]);
+
+        let original = std::env::var_os("LC_ALL");
+        std::env::set_var("LC_ALL", "POSIX");
+        let ordinary = load(&["HEAD".into(), "sample.dat".into()]);
+        let with_suffix = load(&["HEAD".into(), "sample.dat:1".into()]);
+        match original {
+            Some(value) => std::env::set_var("LC_ALL", value),
+            None => std::env::remove_var("LC_ALL"),
+        }
+
+        for result in [ordinary, with_suffix] {
+            let (rows, _) = result.unwrap();
+            assert_eq!(code(rows[0].blame().unwrap()), "POSIX");
+        }
+    }
+
+    #[test]
     fn blame_opens_at_and_jumps_to_source_lines() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
