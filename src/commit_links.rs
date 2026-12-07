@@ -405,6 +405,34 @@ mod tests {
     }
 
     #[test]
+    fn quoted_message_links_search_the_direct_parent_in_a_path_filtered_log() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("scope.txt", "first\n").unwrap();
+        let older = commit("add scoped file");
+        std::fs::write("rules.txt", "unique rule\n").unwrap();
+        let parent = commit("add rule outside the log path");
+        std::fs::remove_file("rules.txt").unwrap();
+        std::fs::write("scope.txt", "second\n").unwrap();
+        let revision = commit("Remove \"unique rule\"");
+
+        let args = ["--", "scope.txt"].map(str::to_owned);
+        let loaded = git::load_log_at(&args, None).unwrap();
+        assert_eq!(loaded[0].hash, revision);
+        assert_eq!(loaded[0].parents, [older]);
+        let mut app = crate::app::App::new(loaded.commits);
+        app.switch_mode();
+        assert_eq!(app.mode, Mode::Show);
+
+        app.follow_link(&Target::Quote("unique rule".into()));
+
+        assert_eq!(app.mode, Mode::Grep);
+        assert_eq!(app.grep_view.as_ref().unwrap().match_count(), 1);
+        assert_eq!(app.context, format!("grep {parent} · \"unique rule\""));
+    }
+
+    #[test]
     fn quoted_message_links_search_the_commit_then_its_parents() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
