@@ -3661,7 +3661,7 @@ impl App {
                     .clone()
                     .map_or_else(git::Repository::main, Ok)
                     .and_then(|repository| {
-                        crate::grep::load_quote(repository, phrase, &commit.hash, &commit.parents)
+                        crate::grep::load_quote(repository, phrase, &commit.hash)
                     });
                 self.enter_followed(loaded);
             }

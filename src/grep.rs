@@ -335,7 +335,6 @@ pub(crate) fn load_quote(
     repository: git::Repository,
     phrase: &str,
     revision: &str,
-    parents: &[String],
 ) -> Result<App, String> {
     let search = |revisions: &[String]| {
         let mut git = vec!["-F".into(), "-e".into(), phrase.into()];
@@ -362,13 +361,30 @@ pub(crate) fn load_quote(
         Ok::<_, String>(app)
     };
     let app = search(&[revision.into()])?;
-    if !parents.is_empty()
-        && app
-            .grep_view
-            .as_ref()
-            .is_some_and(|view| view.match_count() == 0)
+    if app
+        .grep_view
+        .as_ref()
+        .is_some_and(|view| view.match_count() == 0)
     {
-        return search(parents);
+        // A filtered log can rewrite its graph parents to older visible commits.
+        let output = git::read_command_at(Some(&repository))
+            .args(["rev-list", "--parents", "-n", "1", revision, "--"])
+            .output()
+            .map_err(|error| format!("could not read commit parents: {error}"))?;
+        if !output.status.success() {
+            return Err(git::stderr_message(
+                "could not read commit parents",
+                &output.stderr,
+            ));
+        }
+        let parents: Vec<_> = String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .skip(1)
+            .map(str::to_owned)
+            .collect();
+        if !parents.is_empty() {
+            return search(&parents);
+        }
     }
     Ok(app)
 }
