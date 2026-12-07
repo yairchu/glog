@@ -232,7 +232,12 @@ impl Target {
                     path.display()
                 ))
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
                 let mut message = format!("{} is missing from the working tree.", path.display());
                 if let Some(reason) = self.missing_path_reason() {
                     message.push(' ');
