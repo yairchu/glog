@@ -1749,6 +1749,24 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn blame_uses_line_suffix_when_a_directory_replaces_a_tracked_path() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("notes", "first\nsecond\n").unwrap();
+        fs::write("notes:2", "literal\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add files"]);
+        fs::remove_file("notes:2").unwrap();
+        fs::create_dir("notes:2").unwrap();
+
+        let (rows, selected) = load(&["notes:2".into()]).unwrap();
+        assert_eq!(selected, 1);
+        assert_eq!(code(rows[selected].blame().unwrap()), "second");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn historical_blame_prefers_exact_absolute_paths_with_parent_components() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
