@@ -247,12 +247,10 @@ impl Target {
             Ok(metadata) if metadata.is_dir() => {
                 Some(format!("{} is a directory.", path.display()))
             }
-            Ok(_) => {
-                return Err(format!(
-                    "{} is not a regular working-tree file",
-                    path.display()
-                ));
-            }
+            Ok(_) => Some(format!(
+                "{} is not a regular working-tree file.",
+                path.display()
+            )),
             Err(error)
                 if matches!(
                     error.kind(),
