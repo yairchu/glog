@@ -448,6 +448,27 @@ mod tests {
     }
 
     #[test]
+    fn quoted_message_links_skip_escaped_opening_delimiters() {
+        let line = r#"    Keep \"token\" and search "real phrase" or \\"another phrase"."#;
+        let mut links = HashMap::new();
+        add_quote_links(&[line.to_owned()], 0, &mut links);
+        let quotes: Vec<_> = links[&0]
+            .iter()
+            .filter_map(|link| match &link.target {
+                Target::Quote(phrase) => Some((&line[link.range.clone()], phrase.as_ref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            quotes,
+            [
+                ("real phrase", "real phrase"),
+                ("another phrase", "another phrase"),
+            ]
+        );
+    }
+
+    #[test]
     fn quote_search_activity_clears_when_searching_or_leaving_show() {
         use std::time::{Duration, Instant};
 
