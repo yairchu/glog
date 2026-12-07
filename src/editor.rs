@@ -798,6 +798,35 @@ mod tests {
     }
 
     #[test]
+    fn show_editor_explains_a_file_deleted_by_the_selected_commit() {
+        use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("deleted.txt", "deleted content\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add file"]);
+        git(&["rm", "deleted.txt"]);
+        git(&["commit", "-qm", "delete file"]);
+
+        let mut app = crate::git::load_show_app(&["HEAD".into()]).unwrap();
+        if let Some(folded) = app.show_rows.iter().position(|row| row.folded) {
+            app.show_cursor = folded;
+            app.toggle_show_file();
+        }
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| ansi::plain(&row.text) == "-deleted content")
+            .unwrap();
+        app.request_editor();
+
+        let message = app.status.as_deref().unwrap();
+        assert!(message.contains("Git reports a deletion"), "{message}");
+        assert!(app.pending_editor.is_none());
+    }
+
+    #[test]
     fn expanded_untracked_files_keep_raw_editor_line_positions() {
         use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
         let directory = TestDirectory::new();
