@@ -1599,6 +1599,47 @@ mod tests {
         assert_eq!((rows.len(), selected), (2, 0));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn historical_blame_prefers_exact_colon_paths_in_bare_repositories() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q", "work"]);
+        std::env::set_current_dir("work").unwrap();
+        fs::write("file:2", "exact\n").unwrap();
+        fs::write("file", "first\nsecond\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+        git(&["clone", "--bare", "-q", ".", "../bare.git"]);
+        std::env::set_current_dir("../bare.git").unwrap();
+
+        let (rows, selected) = load(&["HEAD".into(), "file:2".into()]).unwrap();
+        assert_eq!((rows.len(), selected), (1, 0));
+        assert_eq!(code(rows[0].blame().unwrap()), "exact");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn historical_blame_prefers_exact_colon_paths_through_repository_symlinks() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q", "work"]);
+        std::env::set_current_dir("work").unwrap();
+        fs::write("file:2", "exact\n").unwrap();
+        fs::write("file", "first\nsecond\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+        fs::remove_file("file:2").unwrap();
+
+        let root = crate::git::repository_root().unwrap();
+        let alias = root.parent().unwrap().join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let path = alias.join("file:2");
+        let (rows, selected) = load(&["HEAD".into(), path.to_str().unwrap().into()]).unwrap();
+        assert_eq!((rows.len(), selected), (1, 0));
+        assert_eq!(code(rows[0].blame().unwrap()), "exact");
+    }
+
     #[test]
     fn blame_pans_and_walks_wrapped_rows_of_the_same_source_line() {
         let directory = TestDirectory::new();
