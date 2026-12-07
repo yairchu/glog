@@ -224,13 +224,16 @@ impl Target {
 
     fn working_line(&self) -> Result<Option<u32>, String> {
         let path = self.root.join(&self.path);
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_file() => {}
+        let unavailable = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => None,
+            Ok(metadata) if metadata.is_dir() => {
+                Some(format!("{} is a directory.", path.display()))
+            }
             Ok(_) => {
                 return Err(format!(
                     "{} is not a regular working-tree file",
                     path.display()
-                ))
+                ));
             }
             Err(error)
                 if matches!(
@@ -238,14 +241,19 @@ impl Target {
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
                 ) =>
             {
-                let mut message = format!("{} is missing from the working tree.", path.display());
-                if let Some(reason) = self.missing_path_reason() {
-                    message.push(' ');
-                    message.push_str(&reason);
-                }
-                return Err(message);
+                Some(format!(
+                    "{} is missing from the working tree.",
+                    path.display()
+                ))
             }
             Err(error) => return Err(format!("Could not inspect {}: {error}", path.display())),
+        };
+        if let Some(mut message) = unavailable {
+            if let Some(reason) = self.missing_path_reason() {
+                message.push(' ');
+                message.push_str(&reason);
+            }
+            return Err(message);
         }
         // Textconv may change the number and meaning of lines. Its displayed
         // positions cannot be translated through a diff of the raw blobs.
