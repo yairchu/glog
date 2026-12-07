@@ -930,6 +930,24 @@ mod tests {
             .ends_with("Git detects a rename to new name.txt in HEAD."));
         assert!(app.pending_editor.is_none());
 
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("new name.txt", "old name.txt").unwrap();
+            app.request_editor();
+            finish_diagnosis(&mut app);
+            let message = app.message().unwrap();
+            assert!(
+                message.contains("is not a regular working-tree file"),
+                "{message}"
+            );
+            assert!(
+                message.ends_with("Git detects a rename to new name.txt in HEAD."),
+                "{message}"
+            );
+            assert!(app.pending_editor.is_none());
+            std::fs::remove_file("old name.txt").unwrap();
+        }
+
         git(&["rm", "new name.txt"]);
         git(&["commit", "-qm", "delete file"]);
         app.request_editor();
