@@ -156,8 +156,8 @@ fn search_command(args: &[String]) -> Result<Command, String> {
     Ok(command)
 }
 
-fn run(command: &mut Command) -> Result<Vec<u8>, String> {
-    let output = command
+fn gh_output(command: &mut Command) -> Result<std::process::Output, String> {
+    command
         .stdin(Stdio::null())
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_PAGER", "cat")
@@ -166,7 +166,15 @@ fn run(command: &mut Command) -> Result<Vec<u8>, String> {
             format!(
                 "Could not run gh; install GitHub CLI and authenticate with gh auth login: {error}"
             )
-        })?;
+        })
+}
+
+fn run(command: &mut Command) -> Result<Vec<u8>, String> {
+    let output = gh_output(command)?;
+    successful_stdout(output)
+}
+
+fn successful_stdout(output: std::process::Output) -> Result<Vec<u8>, String> {
     if !output.status.success() {
         return Err(git::stderr_message("GitHub request failed", &output.stderr));
     }
@@ -180,7 +188,7 @@ pub fn load_app(args: &[String]) -> Result<App, String> {
 
 struct ReadFile<'a> {
     path: &'a str,
-    line: Option<usize>,
+    literal_path: bool,
     repo: Option<&'a str>,
     reference: Option<&'a str>,
 }
@@ -227,14 +235,9 @@ impl<'a> ReadFile<'a> {
         let (path, allows_line_suffix) = path
             .filter(|(path, _)| !path.is_empty())
             .ok_or("Expected a GitHub file path (see glog gh repo read-file --help)")?;
-        let (path, line) = match crate::blame::split_path_line(path).filter(|_| allows_line_suffix)
-        {
-            Some((file, number)) => (file, Some(crate::blame::positive_line_number(number)?)),
-            None => (path, None),
-        };
         Ok(Self {
             path,
-            line,
+            literal_path: !allows_line_suffix,
             repo,
             reference,
         })
@@ -256,14 +259,8 @@ impl<'a> ReadFile<'a> {
 
     fn context(&self) -> String {
         let mut context = String::from("gh repo read-file");
-        let arguments = match self.line {
-            Some(line) => self.arguments(&format!("{}:{line}", self.path), false),
-            None => self.arguments(
-                self.path,
-                crate::blame::split_path_line(self.path).is_some(),
-            ),
-        };
-        for argument in arguments {
+        let separated = self.literal_path && crate::blame::split_path_line(self.path).is_some();
+        for argument in self.arguments(self.path, separated) {
             let _ = write!(context, " {}", shell_word(&argument));
         }
         context
@@ -298,18 +295,34 @@ pub fn load_file_app(args: &[String]) -> Result<App, String> {
         content: String,
     }
     let request = ReadFile::parse(args)?;
-    let mut command = Command::new("gh");
-    command
-        .args(["repo", "read-file", "--json", "path,htmlUrl,size,content"])
-        .args(request.arguments(request.path, false));
-    let response: Response = serde_json::from_slice(&run(&mut command)?)
+    let fetch = |path| {
+        let mut command = Command::new("gh");
+        command
+            .args(["repo", "read-file", "--json", "path,htmlUrl,size,content"])
+            .args(request.arguments(path, false));
+        gh_output(&mut command)
+    };
+    let mut output = fetch(request.path)?;
+    let mut line = None;
+    // GitHub CLI reports the Contents API status in its first error line.
+    // Retry only a 404 so authentication, rate limits and other errors propagate.
+    if !request.literal_path
+        && !output.status.success()
+        && (output.stderr.starts_with(b"HTTP 404:") || output.stderr.starts_with(b"HTTP 404 ("))
+    {
+        if let Some((path, number)) = crate::blame::split_path_line(request.path) {
+            line = Some(crate::blame::positive_line_number(number)?);
+            output = fetch(path)?;
+        }
+    }
+    let response: Response = serde_json::from_slice(&successful_stdout(output)?)
         .map_err(|error| format!("Could not read GitHub file: {error}"))?;
     if !response.url.starts_with("https://") || response.url.chars().any(char::is_control) {
         return Err("GitHub returned an invalid file URL".into());
     }
     let contents = decode_contents(response.size, &response.content)?;
     Ok(Preview {
-        view: FileView::new(&response.path, &contents, request.line, response.url),
+        view: FileView::new(&response.path, &contents, line, response.url),
         context: request.context(),
     }
     .into_app())
@@ -554,7 +567,7 @@ impl Loaded {
             .filter(|reference| !reference.is_empty());
         let context = ReadFile {
             path: &self.file.path,
-            line: None,
+            literal_path: true,
             repo: Some(&repo),
             reference,
         }
@@ -690,17 +703,12 @@ mod tests {
     }
 
     #[test]
-    fn read_file_preserves_literal_line_suffixes_and_rejects_invalid_numbers() {
+    fn read_file_preserves_explicit_literal_line_suffixes() {
         let args = ["--", "notes:12"].map(str::to_owned);
         let request = ReadFile::parse(&args).unwrap();
         assert_eq!(request.path, "notes:12");
-        assert_eq!(request.line, None);
+        assert!(request.literal_path);
         assert_eq!(request.context(), "gh repo read-file -- notes:12");
-
-        for path in ["notes:0", "notes:999999999999999999999999999999999"] {
-            let error = ReadFile::parse(&[path.to_owned()]).err().unwrap();
-            assert!(error.contains("invalid line number"));
-        }
     }
 
     fn results() -> Vec<u8> {
@@ -956,7 +964,7 @@ awk 'NR == 3 && $0 == "+++ b/file space.rs" { fragment = 1 }
         }
         fs::write("results.json", results()).unwrap();
         fs::write("blob.json", serde_json::to_vec(&json!({"sha": BLOB, "size": CONTENTS.len(), "encoding": "base64", "content": STANDARD.encode(CONTENTS)})).unwrap()).unwrap();
-        executable(&root.join("gh"), "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$GLOG_TEST_SEARCH_CALLS\"\ncase \"$1\" in\nsearch) cat \"$GLOG_TEST_SEARCH_RESULTS\";;\nrepo) cat \"$GLOG_TEST_READ_FILE\";;\napi) if test -f \"$GLOG_TEST_SEARCH_FAIL\"; then echo 'fixture request denied' >&2; exit 1; fi; cat \"$GLOG_TEST_SEARCH_BLOB\";;\n*) exit 2;;\nesac\n");
+        executable(&root.join("gh"), "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$GLOG_TEST_SEARCH_CALLS\"\ncase \"$1\" in\nsearch) cat \"$GLOG_TEST_SEARCH_RESULTS\";;\nrepo)\n  case \"$5\" in\n    *:3) echo 'HTTP 404: Not Found (https://api.github.com/)' >&2; exit 1;;\n    *:4) echo 'HTTP 403: Forbidden (https://api.github.com/)' >&2; exit 1;;\n  esac\n  cat \"$GLOG_TEST_READ_FILE\";;\napi) if test -f \"$GLOG_TEST_SEARCH_FAIL\"; then echo 'fixture request denied' >&2; exit 1; fi; cat \"$GLOG_TEST_SEARCH_BLOB\";;\n*) exit 2;;\nesac\n");
         executable(
             &root.join(if cfg!(target_os = "macos") {
                 "open"
@@ -1172,6 +1180,46 @@ awk 'NR == 3 && $0 == "+++ b/file space.rs" { fragment = 1 }
         assert!(fs::read_to_string("calls").unwrap().ends_with(&format!(
             "repo\nread-file\n--json\npath,htmlUrl,size,content\nsrc/file space.rs\n--repo=owner/one\n--ref={COMMIT}\n"
         )));
+        assert!(fs::read_to_string("calls").unwrap().contains(&format!(
+            "repo\nread-file\n--json\npath,htmlUrl,size,content\nsrc/file space.rs:3\n--repo=owner/one\n--ref={COMMIT}\n"
+        )));
+
+        fs::write("calls", "").unwrap();
+        let denied = ["src/file space.rs:4", "-R", "owner/one"].map(str::to_owned);
+        let error = load_file_app(&denied).err().unwrap();
+        assert!(error.contains("HTTP 403"), "{error}");
+        assert_eq!(
+            fs::read_to_string("calls")
+                .unwrap()
+                .matches("read-file")
+                .count(),
+            1
+        );
+
+        fs::write("calls", "").unwrap();
+        let exact = ["src/file space.rs:5", "-R", "owner/one"].map(str::to_owned);
+        let exact_url = format!("{url}:5");
+        fs::write(
+            "read-file.json",
+            serde_json::to_vec(&json!({
+                "path": "src/file space.rs:5", "htmlUrl": exact_url, "size": CONTENTS.len(),
+                "content": STANDARD.encode(CONTENTS),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let direct = load_file_app(&exact).unwrap();
+        assert_eq!(
+            direct.github_file_view.as_ref().unwrap().url(),
+            format!("{exact_url}#L1")
+        );
+        assert_eq!(
+            fs::read_to_string("calls")
+                .unwrap()
+                .matches("read-file")
+                .count(),
+            1
+        );
         assert!(!root.join(".git").exists());
     }
 }

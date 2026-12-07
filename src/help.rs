@@ -170,7 +170,7 @@ fn page(command: Command, topic: Option<&str>) -> Page {
         (GithubReadFile, _) => Page {
             usage: "glog gh repo read-file PATH[:LINE] [--repo [HOST/]OWNER/REPO] [--ref REF]",
             options: &["-R, --repo    Select a GitHub repository (defaults to the current repository)", "--ref REF     Read a branch, tag, or commit (defaults to the default branch)"],
-            sections: &[("GitHub files", "Uses GitHub CLI's gh repo read-file command (gh 2.95.0 or later). Use PATH:LINE to start at a line or -- before a literal filename ending in :LINE. Press : to jump to a source line and e to open it in your browser.")],
+            sections: &[("GitHub files", "Uses GitHub CLI's gh repo read-file command (gh 2.95.0 or later). If the exact path is absent, PATH:LINE starts at a line. Use -- to request only the literal path. Press : to jump to a source line and e to open it in your browser.")],
         },
         (Status, _) => Page {
             usage: "glog status",
@@ -274,8 +274,8 @@ including saved untracked files.";
 
 const BLAME: &str = "Blame shows which commit last changed each line; Enter opens it, p blames
 the file before that commit (at HEAD for uncommitted lines), and Backspace returns.
-Use file:LINE or -L LINE to start at a line. Use -- before a literal filename
-ending in :LINE. In Blame or File, press : and enter a source line number.";
+Use -L LINE to start at a line, or file:LINE if that exact path is absent.
+Use -- to request only the literal path. In Blame or File, press : and enter a source line number.";
 
 const GITHUB: &str =
     "GitHub code search uses gh authentication and accepts gh search code query options,

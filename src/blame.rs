@@ -693,8 +693,10 @@ fn load(args: &[String]) -> Result<(Vec<Commit>, usize), String> {
     };
     let mut path = path.as_str();
     if let Some((file, number)) = split_path_line(path).filter(|_| !literal_path) {
-        line = Some(positive_line_number(number)?);
-        path = file;
+        if !blame_path_exists(revision, path)? {
+            line = Some(positive_line_number(number)?);
+            path = file;
+        }
     }
     let date = match date {
         Some(date) => date,
@@ -703,6 +705,46 @@ fn load(args: &[String]) -> Result<(Vec<Commit>, usize), String> {
     let rows = blame(revision, path.as_bytes(), None, &date)?;
     let selected = line_index(line.unwrap_or(1), rows.len());
     Ok((rows, selected))
+}
+
+fn blame_path_exists(revision: Option<&str>, path: &str) -> Result<bool, String> {
+    let Some(revision) = revision else {
+        // Windows reserves colons in filenames. The suffix can only be a line there.
+        if cfg!(windows) {
+            return Ok(false);
+        }
+        return match std::fs::symlink_metadata(path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(format!("could not inspect {path:?}: {error}")),
+        };
+    };
+
+    let path = std::path::Path::new(path);
+    let spec = if path.is_absolute() {
+        let root = git::repository_root()?;
+        let Ok(relative) = path.strip_prefix(root) else {
+            return Ok(false);
+        };
+        let relative = relative
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        blob_spec(revision, relative.as_bytes())
+    } else {
+        // An explicit ./ makes Git resolve the path from the caller's directory.
+        let relative = format!(
+            "./{}",
+            path.to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/")
+        );
+        blob_spec(revision, relative.as_bytes())
+    };
+    git::read_command()
+        .args(["cat-file", "-e", "--"])
+        .arg(spec)
+        .output()
+        .map(|output| output.status.success())
+        .map_err(|error| format!("could not inspect {}: {error}", path.display()))
 }
 
 pub(crate) fn split_path_line(path: &str) -> Option<(&str, &str)> {
@@ -1501,14 +1543,26 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn blame_accepts_literal_colon_number_paths_after_separator() {
+    fn blame_prefers_exact_colon_number_paths() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
         git(&["init", "-q"]);
         fs::write("file:2", "first\nsecond\n").unwrap();
+        fs::write("file", "other first\nother second\nother third\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "add"]);
+        fs::remove_file("file:2").unwrap();
 
+        let (rows, selected) = load(&["file:2".into()]).unwrap();
+        assert_eq!((rows.len(), selected), (3, 1));
+        let (rows, selected) = load(&["HEAD".into(), "file:2".into()]).unwrap();
+        assert_eq!((rows.len(), selected), (2, 0));
+        let (rows, selected) = load(&["HEAD".into(), "file:3".into()]).unwrap();
+        assert_eq!((rows.len(), selected), (3, 2));
+
+        git(&["restore", "file:2"]);
+        let (rows, selected) = load(&["file:2".into()]).unwrap();
+        assert_eq!((rows.len(), selected), (2, 0));
         let (rows, selected) = load(&["--".into(), "file:2".into()]).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(selected, 0);
