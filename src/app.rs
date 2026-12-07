@@ -389,6 +389,7 @@ pub struct App {
     pub(crate) keyboard_layout_hint: Option<KeyboardLayoutHint>,
     pub search: Option<String>,
     pub search_input: Option<Input>,
+    pub line_input: Option<Input>,
     pub search_reverse: bool,
     pub search_match: Option<(Mode, usize)>,
     // Several hidden gitlink lines share one visible summary row.
@@ -519,6 +520,7 @@ impl App {
             keyboard_layout_hint: None,
             search: None,
             search_input: None,
+            line_input: None,
             search_reverse: false,
             search_match: None,
             show_search_location: None,
@@ -4054,6 +4056,27 @@ impl App {
     #[cfg(test)]
     pub fn search_query(&self) -> Option<&str> {
         self.search_input.as_ref().map(Input::value)
+    }
+
+    pub fn submit_line_jump(&mut self) {
+        let Some(input) = self.line_input.take() else {
+            return;
+        };
+        let value = input.value().trim();
+        if value.is_empty() {
+            return;
+        }
+        match value.parse::<usize>() {
+            Ok(line) if line > 0 => {
+                self.selected = crate::blame::line_index(line, self.commits.len());
+                self.blame_wrap.cursor = (self.selected, 0);
+                self.blame_wrap.reveal_search = false;
+                self.center_selection = true;
+                self.search_match = None;
+                self.status = None;
+            }
+            _ => self.status = Some("Enter a positive line number".to_owned()),
+        }
     }
 
     pub fn begin_search(&mut self, reverse: bool) {

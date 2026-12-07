@@ -31,7 +31,7 @@ fn delete_search_range(input: &mut Input, range: std::ops::Range<usize>) {
     set_search_cursor(input, start);
 }
 
-fn edit_search(input: &mut Input, request: InputRequest) {
+fn edit_input(input: &mut Input, request: InputRequest) {
     use InputRequest::*;
 
     let cursor = search_cursor_byte(input);
@@ -103,17 +103,20 @@ fn apply(event: Event, app: &mut App) {
             app.redraw = true;
             return;
         }
-        if let Some(input) = &mut app.search_input {
+        let jumping = app.line_input.is_some();
+        if let Some(input) = app.line_input.as_mut().or(app.search_input.as_mut()) {
             match key.code {
+                KeyCode::Esc if jumping => app.line_input = None,
+                KeyCode::Enter if jumping => app.submit_line_jump(),
                 KeyCode::Esc => app.search_input = None,
                 KeyCode::Enter => app.submit_search(),
-                KeyCode::Up => app.recall_search(true),
-                KeyCode::Down => app.recall_search(false),
+                KeyCode::Up if !jumping => app.recall_search(true),
+                KeyCode::Down if !jumping => app.recall_search(false),
                 // Alt+Backspace can arrive as ESC followed by Ctrl+H (0x08).
                 KeyCode::Char('h')
                     if key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::ALT) =>
                 {
-                    edit_search(input, InputRequest::DeletePrevWord);
+                    edit_input(input, InputRequest::DeletePrevWord);
                 }
                 // Windows reports AltGr as Ctrl+Alt, so characters typed
                 // with it carry modifiers tui-input does not insert.
@@ -122,7 +125,7 @@ fn apply(event: Event, app: &mut App) {
                         .modifiers
                         .contains(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
                 {
-                    edit_search(input, InputRequest::InsertChar(c));
+                    edit_input(input, InputRequest::InsertChar(c));
                 }
                 _ => {
                     // Windows reports Shift on editing keys, which other
@@ -154,7 +157,7 @@ fn apply(event: Event, app: &mut App) {
                         _ => to_input_request(&Event::Key(key)),
                     };
                     if let Some(request) = request {
-                        edit_search(input, request);
+                        edit_input(input, request);
                     }
                 }
             }
@@ -433,7 +436,7 @@ fn apply(event: Event, app: &mut App) {
             _ => pager_key(key.code, app),
         }
     } else if let Event::Mouse(mouse) = event {
-        if app.view_menu.is_some() {
+        if app.view_menu.is_some() || app.line_input.is_some() {
             return;
         }
         // The views behind the help overlay and search prompt ignore the
@@ -675,6 +678,7 @@ fn pager_key(code: KeyCode, app: &mut App) {
         KeyCode::PageDown | KeyCode::Char(' ' | 'f') => app.move_by(2, 20),
         KeyCode::Char('g' | '<') | KeyCode::Home => app.top(),
         KeyCode::Char('G' | '>') | KeyCode::End => app.bottom(),
+        KeyCode::Char(':') if blame(app) => app.line_input = Some(Default::default()),
         KeyCode::Char('/') => app.begin_search(false),
         KeyCode::Char('?') => app.begin_search(true),
         KeyCode::Char('n') => app.repeat_search(false),

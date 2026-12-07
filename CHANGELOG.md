@@ -5,6 +5,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ## Unreleased
 
+### Added
+
+- Open Blame at a source line with `glog blame file:LINE` or `-L LINE`.
+  Press `:` in Blame or the local file view to jump to a source line.
+
 ### Fixed
 
 - When `e` cannot open a path from an older commit, report a detected

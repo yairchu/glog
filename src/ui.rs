@@ -203,8 +203,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Log => draw_log(frame, app, chunks[1]),
         Mode::Show => draw_show(frame, app, chunks[1]),
     }
-    if let Some(input) = &app.search_input {
-        draw_search_prompt(frame, chunks[2], input, app.search_reverse);
+    if let Some((input, prefix)) = app
+        .line_input
+        .as_ref()
+        .map(|input| (input, "Go to line: "))
+        .or_else(|| {
+            let prefix = if app.search_reverse { "?" } else { "/" };
+            app.search_input.as_ref().map(|input| (input, prefix))
+        })
+    {
+        draw_input_prompt(frame, chunks[2], input, prefix);
         return;
     }
     let status_error = (app.mode == Mode::Status)
@@ -260,9 +268,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         "h help  q quit  ↑/k ↓/j  Shift-←/→ stash  Enter show  a author  d date  / ? search"
             .to_owned()
     } else if app.mode == Mode::Log && file_view {
-        "h help  q quit  ↑/k ↓/j  ←/→ pan  S wrap  a author  d date  x hash  / ? search".to_owned()
+        "h help  q quit  ↑/k ↓/j  ←/→ pan  S wrap  : line  a author  d date  x hash  / ? search"
+            .to_owned()
     } else if app.mode == Mode::Log && app.history == History::Blame {
-        "h help  q quit  ↑/k ↓/j  ←/→ pan  S wrap  Shift-←/→ chunk  Enter show  p blame parent  Esc/Backspace back  a author  d date  x hash  / ? search"
+        "h help  q quit  ↑/k ↓/j  ←/→ pan  S wrap  : line  Shift-←/→ chunk  Enter show  p blame parent  Esc/Backspace back  a author  d date  x hash  / ? search"
             .to_owned()
     } else if app.mode == Mode::Log {
         // Keep the hint short by omitting the row format toggles (x hash,
@@ -328,14 +337,20 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 }
 
-fn draw_search_prompt(frame: &mut Frame, area: Rect, input: &tui_input::Input, reverse: bool) {
+fn draw_input_prompt(frame: &mut Frame, area: Rect, input: &tui_input::Input, prefix: &str) {
     if area.is_empty() {
         return;
     }
     let style = Style::default().fg(Color::Gray);
-    let prefix = if reverse { "?" } else { "/" };
-    frame.render_widget(Span::styled(prefix, style), Rect { width: 1, ..area });
-    let field = Rect::new(area.x + 1, area.y, area.width - 1, 1);
+    let prefix_width = (prefix.len() as u16).min(area.width);
+    frame.render_widget(
+        Span::styled(prefix, style),
+        Rect {
+            width: prefix_width,
+            ..area
+        },
+    );
+    let field = Rect::new(area.x + prefix_width, area.y, area.width - prefix_width, 1);
     if field.is_empty() {
         return;
     }
@@ -570,6 +585,14 @@ const HELP_ROWS: &[HelpRow] = &[
     ),
     pager("Page Up/b", "page up"),
     pager("Page Down/Space/f", "page down"),
+    (
+        ":",
+        HelpTexts {
+            blame: Some("jump to a source line in Blame"),
+            file: Some("jump to a source line"),
+            ..NO_HELP
+        },
+    ),
     (
         "←/→",
         HelpTexts {

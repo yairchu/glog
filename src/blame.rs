@@ -681,6 +681,7 @@ fn load(args: &[String]) -> Result<(Vec<Commit>, usize), String> {
             _ => positional.push(arg.clone()),
         }
     }
+    let literal_path = separated.is_some() || line.is_some();
     if let Some(path) = separated {
         positional.push(path);
     }
@@ -690,15 +691,27 @@ fn load(args: &[String]) -> Result<(Vec<Commit>, usize), String> {
         [] => return Err(format!("missing file; {USAGE}")),
         _ => return Err(format!("too many arguments; {USAGE}")),
     };
+    let mut path = path.as_str();
+    if let Some((file, suffix)) = path.rsplit_once(':').filter(|(file, suffix)| {
+        !literal_path
+            && !file.is_empty()
+            && !suffix.is_empty()
+            && suffix.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        line = Some(parse_line(suffix).map_err(|_| format!("invalid line number {suffix:?}"))?);
+        path = file;
+    }
     let date = match date {
         Some(date) => date,
         None => date_at(None)?,
     };
     let rows = blame(revision, path.as_bytes(), None, &date)?;
-    let selected = line
-        .map_or(0, |line| line.saturating_sub(1))
-        .min(rows.len().saturating_sub(1));
+    let selected = line_index(line.unwrap_or(1), rows.len());
     Ok((rows, selected))
+}
+
+pub(crate) fn line_index(line: usize, len: usize) -> usize {
+    line.saturating_sub(1).min(len.saturating_sub(1))
 }
 
 /// Accept Git's `-L START,END` form, but only to choose where to start.
@@ -1422,6 +1435,76 @@ mod tests {
                 .env("GIT_COMMITTER_NAME", "Alice")
                 .env("GIT_COMMITTER_EMAIL", "alice@example.com"),
         );
+    }
+
+    #[test]
+    fn blame_opens_at_and_jumps_to_source_lines() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write(
+            "source file.txt",
+            format!("{}\nsecond\nthird\n", "long ".repeat(40)),
+        )
+        .unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        let mut app = load_app(&["HEAD".into(), "source file.txt:2".into()]).unwrap();
+        assert_eq!(app.selected, 1);
+        assert_eq!(app.commits.len(), 3);
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(30, 6)).unwrap();
+        let press = |app: &mut App, code| input::handle(Event::Key(KeyEvent::from(code)), app);
+        let jump = |app: &mut App, value: char, finish| {
+            press(app, KeyCode::Char(':'));
+            press(app, KeyCode::Char(value));
+            press(app, finish);
+        };
+
+        press(&mut app, KeyCode::Char('S'));
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        jump(&mut app, '1', KeyCode::Enter);
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.blame_wrap.cursor, (0, 1));
+        jump(&mut app, '1', KeyCode::Enter);
+        assert_eq!(app.blame_wrap.cursor, (0, 0));
+        jump(&mut app, '3', KeyCode::Esc);
+        assert_eq!(app.selected, 0);
+        jump(&mut app, '0', KeyCode::Enter);
+        assert_eq!(app.selected, 0);
+        assert_eq!(app.message(), Some("Enter a positive line number"));
+
+        for field in crate::log_format::Field::ATTRIBUTION {
+            app.log_format.toggle(field);
+        }
+        assert!(app.file_view());
+        jump(&mut app, '9', KeyCode::Enter);
+        assert_eq!(app.selected, 2);
+        assert_eq!(app.message(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn blame_accepts_literal_colon_number_paths_after_separator() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("file:2", "first\nsecond\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        let (rows, selected) = load(&["--".into(), "file:2".into()]).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(selected, 0);
+        let (_, selected) = load(&["-L2".into(), "--".into(), "file:2".into()]).unwrap();
+        assert_eq!(selected, 1);
     }
 
     #[test]
