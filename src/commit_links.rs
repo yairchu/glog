@@ -162,10 +162,19 @@ fn add_quote_links(lines: &[String], start: usize, links: &mut HashMap<usize, Ve
             closing = None;
             continue;
         }
-        // Show adds four spaces to every message line. Skip that prefix on
-        // continuation lines and keep the whitespace inside the quote.
-        let mut from = usize::from(line.starts_with("    ")) * 4;
-        let mut chars = line.char_indices().skip(from).peekable();
+        // Show adds four spaces to every message line, and a quote continuing
+        // onto the next line may be indented further, as inside a bullet.
+        // Skip that indentation but keep the whitespace inside the quote.
+        let mut from = if closing.is_some() {
+            line.len() - line.trim_start().len()
+        } else {
+            usize::from(line.starts_with("    ")) * 4
+        };
+        let skip = from;
+        let mut chars = line[skip..]
+            .char_indices()
+            .map(|(at, ch)| (skip + at, ch))
+            .peekable();
         while let Some((at, ch)) = chars.next() {
             if matches!(closing, None | Some('"'))
                 && ch == '\\'
