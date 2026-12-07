@@ -2290,6 +2290,10 @@ impl App {
             )
         });
         let prefix = crate::ui::show_editor_prefix(self, cursor, &selected.patch, selected.line);
+        // A deleted file only exists on the old side of its patch.
+        let parent = crate::hunk::file_headers(&selected.patch)
+            .any(|line| line.starts_with("deleted file mode "))
+            .then_some(0);
         Ok(crate::editor::Target::from_patch(
             root,
             git::raw_path(&file.path_bytes),
@@ -2306,7 +2310,7 @@ impl App {
         .with_version(
             selected
                 .patch_sides()
-                .and_then(|sides| sides.side(None))
+                .and_then(|sides| sides.side(parent))
                 .ok(),
         ))
     }

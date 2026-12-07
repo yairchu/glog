@@ -204,7 +204,7 @@ impl Target {
                 }
             } else if status == b"D" && git::raw_path(old) == relative {
                 return Some(
-                    "Git reports a deletion between the selected revision and HEAD.".into(),
+                    "Git reports a deletion between the historical version and HEAD.".into(),
                 );
             }
         }
@@ -793,7 +793,7 @@ mod tests {
             .status
             .as_deref()
             .unwrap()
-            .ends_with("Git reports a deletion between the selected revision and HEAD."));
+            .ends_with("Git reports a deletion between the historical version and HEAD."));
         assert!(app.pending_editor.is_none());
     }
 
