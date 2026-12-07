@@ -472,6 +472,25 @@ mod tests {
     }
 
     #[test]
+    fn quoted_message_links_skip_indentation_of_continuation_lines() {
+        let lines = [
+            r#"    - Replace "remove this"#.to_owned(),
+            r#"      [rule]" with "keep it"."#.to_owned(),
+        ];
+        let mut links = HashMap::new();
+        add_quote_links(&lines, 0, &mut links);
+        let phrases: Vec<_> = links
+            .values()
+            .flatten()
+            .filter_map(|link| match &link.target {
+                Target::Quote(phrase) => Some(phrase.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert!(phrases.contains(&"remove this [rule]"), "{phrases:?}");
+    }
+
+    #[test]
     fn quote_search_activity_clears_when_searching_or_leaving_show() {
         use std::time::{Duration, Instant};
 
