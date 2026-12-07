@@ -285,6 +285,17 @@ fn shell_word(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 
+// GitHub CLI reports a directory as a successful Contents API lookup followed
+// by a read-file error. Other failures, including authentication, propagate.
+fn gh_path_is_missing_or_directory(stderr: &[u8]) -> bool {
+    let stderr = String::from_utf8_lossy(stderr);
+    let first_line = stderr.lines().next().unwrap_or_default();
+    first_line.starts_with("HTTP 404:")
+        || first_line.starts_with("HTTP 404 (")
+        || (first_line.starts_with("path \"")
+            && first_line.ends_with("\" is a directory; use `gh repo read-dir` instead"))
+}
+
 pub fn load_file_app(args: &[String]) -> Result<App, String> {
     #[derive(Deserialize)]
     struct Response {
@@ -304,11 +315,9 @@ pub fn load_file_app(args: &[String]) -> Result<App, String> {
     };
     let mut output = fetch(request.path)?;
     let mut line = None;
-    // GitHub CLI reports the Contents API status in its first error line.
-    // Retry only a 404 so authentication, rate limits and other errors propagate.
     if !request.literal_path
         && !output.status.success()
-        && (output.stderr.starts_with(b"HTTP 404:") || output.stderr.starts_with(b"HTTP 404 ("))
+        && gh_path_is_missing_or_directory(&output.stderr)
     {
         if let Some((path, number)) = crate::blame::split_path_line(request.path) {
             line = Some(crate::blame::positive_line_number(number)?);
@@ -964,7 +973,30 @@ awk 'NR == 3 && $0 == "+++ b/file space.rs" { fragment = 1 }
         }
         fs::write("results.json", results()).unwrap();
         fs::write("blob.json", serde_json::to_vec(&json!({"sha": BLOB, "size": CONTENTS.len(), "encoding": "base64", "content": STANDARD.encode(CONTENTS)})).unwrap()).unwrap();
-        executable(&root.join("gh"), "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$GLOG_TEST_SEARCH_CALLS\"\ncase \"$1\" in\nsearch) cat \"$GLOG_TEST_SEARCH_RESULTS\";;\nrepo)\n  case \"$5\" in\n    *:3) echo 'HTTP 404: Not Found (https://api.github.com/)' >&2; exit 1;;\n    *:4) echo 'HTTP 403: Forbidden (https://api.github.com/)' >&2; exit 1;;\n  esac\n  cat \"$GLOG_TEST_READ_FILE\";;\napi) if test -f \"$GLOG_TEST_SEARCH_FAIL\"; then echo 'fixture request denied' >&2; exit 1; fi; cat \"$GLOG_TEST_SEARCH_BLOB\";;\n*) exit 2;;\nesac\n");
+        executable(
+            &root.join("gh"),
+            r#"#!/bin/sh
+printf '%s\n' "$@" >> "$GLOG_TEST_SEARCH_CALLS"
+case "$1" in
+search) cat "$GLOG_TEST_SEARCH_RESULTS";;
+repo)
+  case "$5" in
+    --repo=*) path="$7";;
+    *) path="$5";;
+  esac
+  case "$path" in
+    *:2) printf 'path "%s" is a directory; use `gh repo read-dir` instead\n' "$path" >&2; exit 1;;
+    *:3) echo 'HTTP 404: Not Found (https://api.github.com/)' >&2; exit 1;;
+    *:4) echo 'HTTP 403: Forbidden (https://api.github.com/)' >&2; exit 1;;
+  esac
+  cat "$GLOG_TEST_READ_FILE";;
+api)
+  if test -f "$GLOG_TEST_SEARCH_FAIL"; then echo 'fixture request denied' >&2; exit 1; fi
+  cat "$GLOG_TEST_SEARCH_BLOB";;
+*) exit 2;;
+esac
+"#,
+        );
         executable(
             &root.join(if cfg!(target_os = "macos") {
                 "open"
@@ -1183,6 +1215,26 @@ awk 'NR == 3 && $0 == "+++ b/file space.rs" { fragment = 1 }
         assert!(fs::read_to_string("calls").unwrap().contains(&format!(
             "repo\nread-file\n--json\npath,htmlUrl,size,content\nsrc/file space.rs:3\n--repo=owner/one\n--ref={COMMIT}\n"
         )));
+
+        fs::write("calls", "").unwrap();
+        let directory = ["src/file space.rs:2", "-R", "owner/one"].map(str::to_owned);
+        let direct = load_file_app(&directory).unwrap();
+        assert_eq!(
+            direct.github_file_view.as_ref().unwrap().url(),
+            format!("{url}#L2")
+        );
+
+        fs::write("calls", "").unwrap();
+        let literal = ["-R", "owner/one", "--", "src/file space.rs:2"].map(str::to_owned);
+        let error = load_file_app(&literal).err().unwrap();
+        assert!(error.contains("is a directory"), "{error}");
+        assert_eq!(
+            fs::read_to_string("calls")
+                .unwrap()
+                .matches("read-file")
+                .count(),
+            1
+        );
 
         fs::write("calls", "").unwrap();
         let denied = ["src/file space.rs:4", "-R", "owner/one"].map(str::to_owned);
