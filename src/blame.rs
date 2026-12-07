@@ -750,8 +750,9 @@ fn blame_file_exists(revision: Option<&str>, path: &str) -> Result<bool, String>
     };
     let inspect_error = |error| format!("could not inspect {path:?}: {error}");
     let mut output = lookup(revision).map_err(inspect_error)?;
-    if !output.status.success() && revision.contains("..") {
-        // Blame accepts revision ranges, while ls-tree needs a single snapshot.
+    if !output.status.success() {
+        // Blame accepts revision sets, while ls-tree needs a single snapshot.
+        // Let Git expand the expression, including shorthand like HEAD^!.
         let range = git::read_command()
             .args([
                 "rev-parse",
