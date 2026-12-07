@@ -320,6 +320,7 @@ pub struct App {
     pub range_diff_view: Option<crate::range_diff::View>,
     pub github_file_view: Option<crate::github_search::FileView>,
     pending_github_file: Option<crate::github_search::Pending>,
+    pending_quote: Option<crate::grep::PendingQuote>,
     pub(crate) branch_pull_requests: crate::branches::pull_requests::State,
     pub(crate) branch_similarity: crate::branches::similarity::State,
     pending_branch_diff: Option<crate::branches::remote_diff::Pending>,
@@ -453,6 +454,7 @@ impl App {
             range_diff_view: None,
             github_file_view: None,
             pending_github_file: None,
+            pending_quote: None,
             branch_pull_requests: Default::default(),
             branch_similarity: Default::default(),
             pending_branch_diff: None,
@@ -1429,6 +1431,9 @@ impl App {
         let mut tasks = Vec::new();
         if self.pending_github_file.is_some() {
             tasks.push(Task::GithubFile);
+        }
+        if self.searching_quote() {
+            tasks.push(Task::QuoteSearch);
         }
         if self.pending_branch_diff.is_some() {
             tasks.push(Task::RangeDiff);
@@ -3653,17 +3658,19 @@ impl App {
             Target::Commit(hash) => self.follow_reference(hash),
             Target::Range(range) => self.follow_range(range),
             Target::Quote(phrase) => {
-                let Some(commit) = self.commits.get(self.selected) else {
+                let Some(revision) = self
+                    .commits
+                    .get(self.selected)
+                    .map(|commit| commit.hash.clone())
+                else {
                     return;
                 };
-                let loaded = self
-                    .repository
-                    .clone()
-                    .map_or_else(git::Repository::main, Ok)
-                    .and_then(|repository| {
-                        crate::grep::load_quote(repository, phrase, &commit.hash)
-                    });
-                self.enter_followed(loaded);
+                self.cancel_quote_search();
+                self.pending_quote = Some(crate::grep::PendingQuote::start(
+                    self.repository.clone(),
+                    phrase.clone(),
+                    revision,
+                ));
             }
             Target::Url(url) => match crate::commit_links::open_url(url) {
                 Ok(result) => {
@@ -3673,6 +3680,43 @@ impl App {
                 Err(error) => self.status = Some(error),
             },
         }
+    }
+
+    pub fn cancel_quote_search(&mut self) -> bool {
+        self.pending_quote.take().is_some()
+    }
+
+    pub fn searching_quote(&self) -> bool {
+        self.pending_quote.is_some()
+    }
+
+    pub(crate) fn cancel_stale_quote_search(&mut self) -> bool {
+        let stale = self.pending_quote.as_ref().is_some_and(|pending| {
+            self.mode != Mode::Show
+                || self
+                    .commits
+                    .get(self.selected)
+                    .is_none_or(|commit| commit.hash != pending.revision)
+        });
+        stale && self.cancel_quote_search()
+    }
+
+    pub fn poll_quote_search(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        if self.cancel_stale_quote_search() {
+            return true;
+        }
+        let Some(pending) = &self.pending_quote else {
+            return false;
+        };
+        let result = match pending.receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Could not search for quoted text".into()),
+        };
+        self.pending_quote = None;
+        self.enter_followed(result.map(crate::grep::LoadedQuote::into_app));
+        true
     }
 
     pub fn open_github_commit(&mut self) {
@@ -3892,6 +3936,7 @@ impl App {
     fn suspend(&mut self) {
         self.cancel_branch_diff();
         self.cancel_github_file();
+        self.cancel_quote_search();
     }
 
     /// Move state that belongs to the session, rather than to a view, into the
@@ -3918,6 +3963,7 @@ impl App {
     }
 
     pub fn open_view_menu(&mut self) {
+        self.cancel_quote_search();
         self.show_help = false;
         self.view_menu = self
             .views
@@ -3927,6 +3973,7 @@ impl App {
     }
 
     pub fn open_help(&mut self) {
+        self.cancel_quote_search();
         self.help_scroll = crate::ui::HelpScroll::default();
         self.show_help = true;
     }
@@ -4103,6 +4150,7 @@ impl App {
     }
 
     pub fn begin_search(&mut self, reverse: bool) {
+        self.cancel_quote_search();
         self.search_input = Some(Input::default());
         self.search_history_index = self.search_history.queries.len();
         self.search_draft.reset();
@@ -4146,6 +4194,7 @@ impl App {
         self.next_match(self.search_reverse ^ opposite);
     }
     pub fn next_match(&mut self, reverse: bool) {
+        self.cancel_quote_search();
         let Some(query) = self.search.as_ref().map(|s| s.to_lowercase()) else {
             return;
         };

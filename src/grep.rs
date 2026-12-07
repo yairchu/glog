@@ -15,8 +15,7 @@ use ratatui::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    process::Stdio,
-    sync::mpsc,
+    sync::{mpsc, Arc},
 };
 
 #[derive(Clone, Debug)]
@@ -327,15 +326,71 @@ fn names_path(arg: &str) -> bool {
 
 pub fn load_app(args: &[String]) -> Result<App, String> {
     let repository = git::Repository::main()?;
-    let args = arguments(args)?;
-    load(repository, args, git::read_command())
+    let mut args = arguments(args)?;
+    let query = args.query.take();
+    let view = load(
+        repository,
+        args,
+        git::read_command(),
+        &git::Cancel::default(),
+    )?;
+    Ok(grep_app(view, query))
 }
 
-pub(crate) fn load_quote(
+pub(crate) struct PendingQuote {
+    pub revision: String,
+    pub receiver: mpsc::Receiver<Result<LoadedQuote, String>>,
+    cancel: git::Cancel,
+}
+
+impl PendingQuote {
+    pub fn start(repository: Option<git::Repository>, phrase: Arc<str>, revision: String) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let cancel = git::Cancel::default();
+        let worker_cancel = cancel.clone();
+        let worker_revision = revision.clone();
+        std::thread::spawn(move || {
+            let loaded = repository
+                .map_or_else(git::Repository::main, Ok)
+                .and_then(|repository| {
+                    load_quote(repository, &phrase, &worker_revision, &worker_cancel)
+                });
+            let _ = sender.send(loaded);
+        });
+        Self {
+            revision,
+            receiver,
+            cancel,
+        }
+    }
+}
+
+impl Drop for PendingQuote {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+pub(crate) struct LoadedQuote {
+    view: View,
+    phrase: String,
+    context: String,
+}
+
+impl LoadedQuote {
+    pub fn into_app(self) -> App {
+        let mut app = grep_app(self.view, Some(self.phrase));
+        app.context = self.context;
+        app
+    }
+}
+
+fn load_quote(
     repository: git::Repository,
     phrase: &str,
     revision: &str,
-) -> Result<App, String> {
+    cancel: &git::Cancel,
+) -> Result<LoadedQuote, String> {
     let search = |revisions: &[String]| {
         let mut git = vec!["-F".into(), "-e".into(), phrase.into()];
         git.extend_from_slice(revisions);
@@ -347,30 +402,38 @@ pub(crate) fn load_quote(
                 hash: hash.clone(),
             })
             .collect();
-        let mut app = load(
+        let view = load(
             repository.clone(),
             Arguments {
                 git,
                 sources,
                 color: false,
-                query: Some(phrase.into()),
+                query: None,
             },
             git::read_command_at(Some(&repository)),
+            cancel,
         )?;
-        app.context = format!("grep {} · \"{phrase}\"", revisions.join(", "));
-        Ok::<_, String>(app)
+        Ok::<_, String>(LoadedQuote {
+            view,
+            phrase: phrase.into(),
+            context: format!("grep {} · \"{phrase}\"", revisions.join(", ")),
+        })
     };
-    let app = search(&[revision.into()])?;
-    if app
-        .grep_view
-        .as_ref()
-        .is_some_and(|view| view.match_count() == 0)
-    {
+    let result = search(&[revision.into()])?;
+    if result.view.match_count() == 0 {
         // A filtered log can rewrite its graph parents to older visible commits.
-        let output = git::read_command_at(Some(&repository))
-            .args(["rev-list", "--parents", "-n", "1", revision, "--"])
-            .output()
-            .map_err(|error| format!("could not read commit parents: {error}"))?;
+        let output = git::output_cancellable(
+            git::read_command_at(Some(&repository)).args([
+                "rev-list",
+                "--parents",
+                "-n",
+                "1",
+                revision,
+                "--",
+            ]),
+            cancel,
+        )
+        .map_err(|error| format!("could not read commit parents: {error}"))?;
         if !output.status.success() {
             return Err(git::stderr_message(
                 "could not read commit parents",
@@ -386,15 +449,16 @@ pub(crate) fn load_quote(
             return search(&parents);
         }
     }
-    Ok(app)
+    Ok(result)
 }
 
 fn load(
     repository: git::Repository,
     args: Arguments,
     mut command: std::process::Command,
-) -> Result<App, String> {
-    let output = command
+    cancel: &git::Cancel,
+) -> Result<View, String> {
+    command
         .args([
             "-c",
             "color.grep.filename=",
@@ -416,24 +480,27 @@ fn load(
             "--no-recurse-submodules",
             "--color=always",
         ])
-        .args(&args.git)
-        .stdin(Stdio::null())
-        .output()
+        .args(&args.git);
+    let output = git::output_cancellable(&mut command, cancel)
         .map_err(|e| format!("could not run git grep: {e}"))?;
     if !matches!(output.status.code(), Some(0 | 1)) {
         return Err(git::stderr_message("git grep failed", &output.stderr));
     }
-    let mut view = View::parse(repository.clone(), args.sources, &output.stdout)?;
+    let mut view = View::parse(repository, args.sources, &output.stdout)?;
     if args.color {
         view.highlighting = Highlighting::start(&view.files);
     }
+    Ok(view)
+}
+
+fn grep_app(view: View, query: Option<String>) -> App {
     let mut app = App::new(Vec::new());
     app.mode = Mode::Grep;
     app.history = History::Grep;
-    app.set_repository(Some(repository));
+    app.set_repository(view.repository.clone());
     app.grep_view = Some(view);
-    app.search = args.query;
-    Ok(app)
+    app.search = query;
+    app
 }
 
 /// Capture stage-zero blobs together so cached matches do not spawn a Git

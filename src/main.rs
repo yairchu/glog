@@ -401,6 +401,7 @@ fn run<B: ratatui::backend::Backend>(
         }
         changed |= app.images.poll();
         changed |= app.poll_github_file();
+        changed |= app.poll_quote_search();
         changed |= app
             .grep_view
             .as_mut()
@@ -434,13 +435,14 @@ fn run<B: ratatui::backend::Backend>(
             changed = false;
         }
         app.start_interchanges();
-        // Show the first reflog rows and restore a visual bell promptly.
-        let timeout =
-            if app.opening_reflog() || app.keyboard_layout_hint.is_some_and(|hint| hint.flashing) {
-                Duration::from_millis(25)
-            } else {
-                Duration::from_millis(250)
-            };
+        let timeout = if app.opening_reflog()
+            || app.searching_quote()
+            || app.keyboard_layout_hint.is_some_and(|hint| hint.flashing)
+        {
+            Duration::from_millis(25)
+        } else {
+            Duration::from_millis(250)
+        };
         let first = match deferred.take() {
             Some(click) => Some(click),
             None if event::poll(timeout)? => Some(event::read()?),
