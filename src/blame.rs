@@ -693,7 +693,7 @@ fn load(args: &[String]) -> Result<(Vec<Commit>, usize), String> {
     };
     let mut path = path.as_str();
     if let Some((file, number)) = split_path_line(path).filter(|_| !literal_path) {
-        if !blame_path_exists(revision, path)? {
+        if !blame_file_exists(revision, path)? {
             line = Some(positive_line_number(number)?);
             path = file;
         }
@@ -707,14 +707,14 @@ fn load(args: &[String]) -> Result<(Vec<Commit>, usize), String> {
     Ok((rows, selected))
 }
 
-fn blame_path_exists(revision: Option<&str>, path: &str) -> Result<bool, String> {
+fn blame_file_exists(revision: Option<&str>, path: &str) -> Result<bool, String> {
     let Some(revision) = revision else {
         // Windows reserves colons in filenames. The suffix can only be a line there.
         if cfg!(windows) {
             return Ok(false);
         }
         return match std::fs::symlink_metadata(path) {
-            Ok(_) => Ok(true),
+            Ok(metadata) => Ok(metadata.is_file() || metadata.is_symlink()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(format!("could not inspect {path:?}: {error}")),
         };
@@ -732,7 +732,11 @@ fn blame_path_exists(revision: Option<&str>, path: &str) -> Result<bool, String>
             path,
         ])
         .output()
-        .map(|output| output.status.success() && !output.stdout.is_empty())
+        .map(|output| {
+            // ls-tree records start with the mode and object type.
+            output.status.success()
+                && output.stdout.split(|&byte| byte == b' ').nth(1) == Some(b"blob")
+        })
         .map_err(|error| format!("could not inspect {path:?}: {error}"))
 }
 
