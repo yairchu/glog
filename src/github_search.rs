@@ -180,6 +180,7 @@ pub fn load_app(args: &[String]) -> Result<App, String> {
 
 struct ReadFile<'a> {
     path: &'a str,
+    line: Option<usize>,
     repo: Option<&'a str>,
     reference: Option<&'a str>,
 }
@@ -219,36 +220,50 @@ impl<'a> ReadFile<'a> {
                         .filter(|value| !value.is_empty())
                         .ok_or_else(|| format!("{flag} requires a value"))?,
                 );
-            } else if path.replace(arg).is_some() {
+            } else if path.replace((arg, options)).is_some() {
                 return Err("Expected a single GitHub file path".into());
             }
         }
-        let path = path
-            .filter(|path| !path.is_empty())
+        let (path, allows_line_suffix) = path
+            .filter(|(path, _)| !path.is_empty())
             .ok_or("Expected a GitHub file path (see glog gh repo read-file --help)")?;
+        let (path, line) = match crate::blame::split_path_line(path).filter(|_| allows_line_suffix)
+        {
+            Some((file, number)) => (file, Some(crate::blame::positive_line_number(number)?)),
+            None => (path, None),
+        };
         Ok(Self {
             path,
+            line,
             repo,
             reference,
         })
     }
 
-    fn arguments(&self) -> Vec<String> {
+    fn arguments(&self, path: &str, separated: bool) -> Vec<String> {
+        let separated = separated || path.starts_with('-');
         let mut args = Vec::new();
-        if !self.path.starts_with('-') {
-            args.push(self.path.to_owned());
+        if !separated {
+            args.push(path.to_owned());
         }
         args.extend(self.repo.map(|repo| format!("--repo={repo}")));
         args.extend(self.reference.map(|reference| format!("--ref={reference}")));
-        if self.path.starts_with('-') {
-            args.extend(["--".into(), self.path.into()]);
+        if separated {
+            args.extend(["--".into(), path.into()]);
         }
         args
     }
 
     fn context(&self) -> String {
         let mut context = String::from("gh repo read-file");
-        for argument in self.arguments() {
+        let arguments = match self.line {
+            Some(line) => self.arguments(&format!("{}:{line}", self.path), false),
+            None => self.arguments(
+                self.path,
+                crate::blame::split_path_line(self.path).is_some(),
+            ),
+        };
+        for argument in arguments {
             let _ = write!(context, " {}", shell_word(&argument));
         }
         context
@@ -286,7 +301,7 @@ pub fn load_file_app(args: &[String]) -> Result<App, String> {
     let mut command = Command::new("gh");
     command
         .args(["repo", "read-file", "--json", "path,htmlUrl,size,content"])
-        .args(request.arguments());
+        .args(request.arguments(request.path, false));
     let response: Response = serde_json::from_slice(&run(&mut command)?)
         .map_err(|error| format!("Could not read GitHub file: {error}"))?;
     if !response.url.starts_with("https://") || response.url.chars().any(char::is_control) {
@@ -294,7 +309,7 @@ pub fn load_file_app(args: &[String]) -> Result<App, String> {
     }
     let contents = decode_contents(response.size, &response.content)?;
     Ok(Preview {
-        view: FileView::new(&response.path, &contents, None, response.url),
+        view: FileView::new(&response.path, &contents, request.line, response.url),
         context: request.context(),
     }
     .into_app())
@@ -539,6 +554,7 @@ impl Loaded {
             .filter(|reference| !reference.is_empty());
         let context = ReadFile {
             path: &self.file.path,
+            line: None,
             repo: Some(&repo),
             reference,
         }
@@ -566,11 +582,12 @@ impl FileView {
                 let _ = writeln!(numbered, "{number:>width$}  {line}");
             }
         }
-        let mut pager = View::new(&numbered);
-        // Request a reveal after the first frame has measured wrapping.
-        pager.cursor = line.unwrap_or(1).saturating_sub(1);
-        pager.move_by(0);
-        Self { url, pager }
+        let mut view = Self {
+            url,
+            pager: View::new(&numbered),
+        };
+        view.select_line(line.unwrap_or(1));
+        view
     }
 }
 
@@ -596,6 +613,11 @@ pub struct FileView {
 }
 
 impl FileView {
+    pub fn select_line(&mut self, line: usize) {
+        self.pager.cursor = line.saturating_sub(1);
+        self.pager.move_by(0);
+    }
+
     pub fn url(&self) -> String {
         let base = self.url.split('#').next().unwrap_or(&self.url);
         format!("{base}#L{}", self.pager.cursor + 1)
@@ -665,6 +687,20 @@ mod tests {
         assert_eq!(request.repo, Some("cli/cli"));
         assert_eq!(request.reference, Some("main"));
         assert_eq!(request.path, "README.md");
+    }
+
+    #[test]
+    fn read_file_preserves_literal_line_suffixes_and_rejects_invalid_numbers() {
+        let args = ["--", "notes:12"].map(str::to_owned);
+        let request = ReadFile::parse(&args).unwrap();
+        assert_eq!(request.path, "notes:12");
+        assert_eq!(request.line, None);
+        assert_eq!(request.context(), "gh repo read-file -- notes:12");
+
+        for path in ["notes:0", "notes:999999999999999999999999999999999"] {
+            let error = ReadFile::parse(&[path.to_owned()]).err().unwrap();
+            assert!(error.contains("invalid line number"));
+        }
     }
 
     fn results() -> Vec<u8> {
@@ -1022,6 +1058,17 @@ awk 'NR == 3 && $0 == "+++ b/file space.rs" { fragment = 1 }
             fs::read_to_string("browser").is_ok_and(|url| url.ends_with("#L4"))
         });
         assert!(app.pending_editor.is_none());
+        press(&mut app, KeyCode::Char(':'));
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::GithubFile);
+        assert_eq!(app.github_file_view.as_ref().unwrap().pager.cursor, 3);
+
+        press(&mut app, KeyCode::Char(':'));
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.github_file_view.as_ref().unwrap().pager.cursor, 1);
+
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.mode, Mode::Grep);
         assert_eq!(app.grep_view.as_ref().unwrap().cursor, selected);
@@ -1101,13 +1148,16 @@ awk 'NR == 3 && $0 == "+++ b/file space.rs" { fragment = 1 }
             .unwrap(),
         )
         .unwrap();
-        let args = ["src/file space.rs", "-R", "owner/one", "--ref", COMMIT].map(str::to_owned);
+        let args = ["src/file space.rs:3", "-R", "owner/one", "--ref", COMMIT].map(str::to_owned);
         let mut direct = load_file_app(&args).unwrap();
-        assert_eq!(direct.context, preview_command);
+        assert_eq!(
+            direct.context,
+            format!("gh repo read-file 'src/file space.rs:3' --repo=owner/one --ref={COMMIT}")
+        );
         assert_eq!(direct.mode, Mode::GithubFile);
         assert_eq!(
             direct.github_file_view.as_ref().unwrap().url(),
-            format!("{url}#L1")
+            format!("{url}#L3")
         );
         terminal.draw(|frame| ui::draw(frame, &mut direct)).unwrap();
         let screen: String = terminal

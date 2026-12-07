@@ -168,9 +168,9 @@ fn page(command: Command, topic: Option<&str>) -> Page {
             sections: &[("GitHub code search", GITHUB)],
         },
         (GithubReadFile, _) => Page {
-            usage: "glog gh repo read-file PATH [--repo [HOST/]OWNER/REPO] [--ref REF]",
+            usage: "glog gh repo read-file PATH[:LINE] [--repo [HOST/]OWNER/REPO] [--ref REF]",
             options: &["-R, --repo    Select a GitHub repository (defaults to the current repository)", "--ref REF     Read a branch, tag, or commit (defaults to the default branch)"],
-            sections: &[("GitHub files", "Uses GitHub CLI's gh repo read-file command (gh 2.95.0 or later). Press e to open the selected line in your browser.")],
+            sections: &[("GitHub files", "Uses GitHub CLI's gh repo read-file command (gh 2.95.0 or later). Use PATH:LINE to start at a line or -- before a literal filename ending in :LINE. Press : to jump to a source line and e to open it in your browser.")],
         },
         (Status, _) => Page {
             usage: "glog status",

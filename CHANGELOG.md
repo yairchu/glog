@@ -9,6 +9,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - Open Blame at a source line with `glog blame file:LINE` or `-L LINE`.
   Press `:` in Blame or the local file view to jump to a source line.
+- Open a GitHub file at a source line with `glog gh repo read-file PATH:LINE`.
+  Press `:` in any GitHub file view to jump to a source line.
 
 ### Fixed
 

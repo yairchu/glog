@@ -692,13 +692,8 @@ fn load(args: &[String]) -> Result<(Vec<Commit>, usize), String> {
         _ => return Err(format!("too many arguments; {USAGE}")),
     };
     let mut path = path.as_str();
-    if let Some((file, suffix)) = path.rsplit_once(':').filter(|(file, suffix)| {
-        !literal_path
-            && !file.is_empty()
-            && !suffix.is_empty()
-            && suffix.bytes().all(|byte| byte.is_ascii_digit())
-    }) {
-        line = Some(parse_line(suffix).map_err(|_| format!("invalid line number {suffix:?}"))?);
+    if let Some((file, number)) = split_path_line(path).filter(|_| !literal_path) {
+        line = Some(positive_line_number(number)?);
         path = file;
     }
     let date = match date {
@@ -708,6 +703,20 @@ fn load(args: &[String]) -> Result<(Vec<Commit>, usize), String> {
     let rows = blame(revision, path.as_bytes(), None, &date)?;
     let selected = line_index(line.unwrap_or(1), rows.len());
     Ok((rows, selected))
+}
+
+pub(crate) fn split_path_line(path: &str) -> Option<(&str, &str)> {
+    path.rsplit_once(':').filter(|(file, suffix)| {
+        !file.is_empty() && !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+pub(crate) fn positive_line_number(number: &str) -> Result<usize, String> {
+    number
+        .parse()
+        .ok()
+        .filter(|&line| line > 0)
+        .ok_or_else(|| format!("invalid line number {number:?}"))
 }
 
 pub(crate) fn line_index(line: usize, len: usize) -> usize {

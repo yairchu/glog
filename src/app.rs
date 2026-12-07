@@ -4068,10 +4068,16 @@ impl App {
         }
         match value.parse::<usize>() {
             Ok(line) if line > 0 => {
-                self.selected = crate::blame::line_index(line, self.commits.len());
-                self.blame_wrap.cursor = (self.selected, 0);
-                self.blame_wrap.reveal_search = false;
-                self.center_selection = true;
+                if self.mode == Mode::GithubFile {
+                    if let Some(view) = &mut self.github_file_view {
+                        view.select_line(line);
+                    }
+                } else {
+                    self.selected = crate::blame::line_index(line, self.commits.len());
+                    self.blame_wrap.cursor = (self.selected, 0);
+                    self.blame_wrap.reveal_search = false;
+                    self.center_selection = true;
+                }
                 self.search_match = None;
                 self.status = None;
             }

@@ -678,7 +678,9 @@ fn pager_key(code: KeyCode, app: &mut App) {
         KeyCode::PageDown | KeyCode::Char(' ' | 'f') => app.move_by(2, 20),
         KeyCode::Char('g' | '<') | KeyCode::Home => app.top(),
         KeyCode::Char('G' | '>') | KeyCode::End => app.bottom(),
-        KeyCode::Char(':') if blame(app) => app.line_input = Some(Default::default()),
+        KeyCode::Char(':') if blame(app) || app.mode == Mode::GithubFile => {
+            app.line_input = Some(Default::default())
+        }
         KeyCode::Char('/') => app.begin_search(false),
         KeyCode::Char('?') => app.begin_search(true),
         KeyCode::Char('n') => app.repeat_search(false),

@@ -240,7 +240,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         } else {
             ""
         };
-        format!("h help  q quit  ↑/k ↓/j  e GitHub{back}  / ? search")
+        format!("h help  q quit  ↑/k ↓/j  e GitHub{back}  : line  / ? search")
     } else if app.mode == Mode::Grep && app.history == History::GithubSearch {
         "h help  q quit  ←/→ path/pan  Enter file/fold  e GitHub  z fold  Z fold all  t hide extension  T reset  / ? search".to_owned()
     } else if app.mode == Mode::Grep {
@@ -590,6 +590,7 @@ const HELP_ROWS: &[HelpRow] = &[
         HelpTexts {
             blame: Some("jump to a source line in Blame"),
             file: Some("jump to a source line"),
+            github_file: Some("jump to a source line"),
             ..NO_HELP
         },
     ),
