@@ -481,6 +481,25 @@ mod tests {
     }
 
     #[test]
+    fn quoted_message_links_skip_inch_marks() {
+        let lines = [
+            r#"    Support 3.5" floppies"#.to_owned(),
+            r#"    Add "foo" option."#.to_owned(),
+        ];
+        let mut links = HashMap::new();
+        add_quote_links(&lines, 0, &mut links);
+        let phrases: Vec<_> = links
+            .values()
+            .flatten()
+            .filter_map(|link| match &link.target {
+                Target::Quote(phrase) => Some(phrase.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(phrases, ["foo"]);
+    }
+
+    #[test]
     fn quoted_message_links_skip_indentation_of_continuation_lines() {
         let lines = [
             r#"    - Replace "remove this"#.to_owned(),
