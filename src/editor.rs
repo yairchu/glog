@@ -784,6 +784,38 @@ mod tests {
     }
 
     #[test]
+    fn historical_editor_explains_renames_when_a_directory_replaces_the_file() {
+        use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("old", "content unique to this file\n").unwrap();
+        git(&["add", "old"]);
+        git(&["commit", "-qm", "add file"]);
+        let revision = git(&["rev-parse", "HEAD"]);
+        let target = Target::from_file(
+            &git::Repository::main().unwrap(),
+            b"old",
+            Some(1),
+            &Source::Revision(revision.trim().to_owned()),
+            Textconv::Allowed,
+        )
+        .unwrap();
+
+        git(&["mv", "old", "new.txt"]);
+        std::fs::create_dir("old").unwrap();
+        std::fs::write("old/child.txt", "replacement directory entry\n").unwrap();
+        git(&["add", "old"]);
+        git(&["commit", "-qm", "replace old path with a directory"]);
+
+        let error = target.working_line().unwrap_err();
+        assert!(
+            error.ends_with("Git detects a rename to new.txt in HEAD."),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn historical_show_editor_explains_missing_paths() {
         use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
         let directory = TestDirectory::new();
