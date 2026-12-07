@@ -339,35 +339,18 @@ pub fn load_app(args: &[String]) -> Result<App, String> {
 
 pub(crate) struct PendingQuote {
     pub revision: String,
-    pub receiver: mpsc::Receiver<Result<LoadedQuote, String>>,
-    cancel: git::Cancel,
+    pub read: git::BackgroundRead<Result<LoadedQuote, String>>,
 }
 
 impl PendingQuote {
     pub fn start(repository: Option<git::Repository>, phrase: Arc<str>, revision: String) -> Self {
-        let (sender, receiver) = mpsc::channel();
-        let cancel = git::Cancel::default();
-        let worker_cancel = cancel.clone();
         let worker_revision = revision.clone();
-        std::thread::spawn(move || {
-            let loaded = repository
+        let read = git::BackgroundRead::start(move |cancel| {
+            repository
                 .map_or_else(git::Repository::main, Ok)
-                .and_then(|repository| {
-                    load_quote(repository, &phrase, &worker_revision, &worker_cancel)
-                });
-            let _ = sender.send(loaded);
+                .and_then(|repository| load_quote(repository, &phrase, &worker_revision, cancel))
         });
-        Self {
-            revision,
-            receiver,
-            cancel,
-        }
-    }
-}
-
-impl Drop for PendingQuote {
-    fn drop(&mut self) {
-        self.cancel.cancel();
+        Self { revision, read }
     }
 }
 

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 pub enum Task {
     GithubFile,
     QuoteSearch,
+    EditorDiagnosis,
     RangeDiff,
     PullRequests,
     PatchMatches,
@@ -20,6 +21,7 @@ impl Task {
     fn label(self) -> &'static str {
         match self {
             Self::GithubFile => "Loading GitHub file…",
+            Self::EditorDiagnosis => "Checking historical path… Esc cancels",
             Self::QuoteSearch => "Searching quoted text… Esc cancels",
             Self::RangeDiff => "Loading range-diff…",
             Self::PullRequests => "Loading PRs…",

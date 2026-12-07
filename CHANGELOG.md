@@ -18,6 +18,7 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - When `e` cannot open a path from an older commit, report a detected
   rename to its destination in HEAD, a deletion, or a path still in HEAD.
+  The lookup runs in the background and can be canceled with Esc.
 
 ## 1.0.0 - 2026-12-03
 

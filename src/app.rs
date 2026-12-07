@@ -310,6 +310,27 @@ impl KeyboardLayoutHint {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct EditorSelection {
+    mode: Mode,
+    history: History,
+    revision: Option<String>,
+    row: EditorRow,
+}
+
+#[derive(PartialEq, Eq)]
+enum EditorRow {
+    Show(Vec<Vec<u8>>, usize),
+    Status(Option<crate::status::RowKey>),
+    Cursor(usize),
+}
+
+struct EditorDiagnosis {
+    selection: EditorSelection,
+    message: String,
+    read: git::BackgroundRead<Option<String>>,
+}
+
 pub struct App {
     pub activity: crate::activity::Indicator,
     pub(crate) views: crate::views::Session,
@@ -323,7 +344,8 @@ pub struct App {
     pending_quote: Option<crate::grep::PendingQuote>,
     pub(crate) branch_pull_requests: crate::branches::pull_requests::State,
     pub(crate) branch_similarity: crate::branches::similarity::State,
-    pending_branch_diff: Option<crate::branches::remote_diff::Pending>,
+    pending_branch_diff:
+        Option<git::BackgroundRead<Result<crate::branches::remote_diff::Loaded, String>>>,
     pub branch_diff_button: Option<ratatui::layout::Rect>,
     pub commits: Vec<Commit>,
     pub(crate) pending_reflog: Option<git::PendingReflog>,
@@ -421,6 +443,7 @@ pub struct App {
     pub pending_history: Option<Vec<String>>,
     pub show_paths: Vec<String>,
     pub redraw: bool,
+    editor_diagnosis: Option<EditorDiagnosis>,
     pub pending_editor: Option<std::process::Command>,
     search_history: crate::search_history::SearchHistory,
     search_history_index: usize,
@@ -551,6 +574,7 @@ impl App {
             pending_history: None,
             show_paths: Vec::new(),
             redraw: false,
+            editor_diagnosis: None,
             pending_editor: None,
             search_history: crate::search_history::SearchHistory::default(),
             search_history_index: 0,
@@ -1432,6 +1456,9 @@ impl App {
         if self.pending_github_file.is_some() {
             tasks.push(Task::GithubFile);
         }
+        if self.editor_diagnosis.is_some() {
+            tasks.push(Task::EditorDiagnosis);
+        }
         if self.searching_quote() {
             tasks.push(Task::QuoteSearch);
         }
@@ -2123,6 +2150,7 @@ impl App {
     }
 
     pub fn request_editor(&mut self) {
+        self.cancel_editor_diagnosis();
         if self.history == History::Branches {
             if let Some(url) = self
                 .commits
@@ -2163,13 +2191,86 @@ impl App {
         } else {
             self.show_editor_target(self.show_cursor)
         };
-        match target.and_then(crate::editor::Target::command) {
+        match target
+            .map_err(crate::editor::Failure::from)
+            .and_then(crate::editor::Target::command)
+        {
             Ok(command) => {
                 self.set_external_error(None);
                 self.pending_editor = Some(command);
             }
-            Err(error) => self.set_external_error(Some(error)),
+            Err(crate::editor::Failure { message, diagnosis }) => {
+                self.editor_diagnosis = diagnosis.map(|read| EditorDiagnosis {
+                    selection: self.editor_selection(),
+                    message: message.clone(),
+                    read,
+                });
+                self.set_external_error(Some(message));
+            }
         }
+    }
+
+    fn editor_selection(&self) -> EditorSelection {
+        EditorSelection {
+            mode: self.mode,
+            history: self.history,
+            revision: self
+                .commits
+                .get(self.selected)
+                .map(|commit| commit.hash.clone()),
+            row: match self.mode {
+                Mode::Show => {
+                    let (route, source) = self.show_location(self.show_cursor);
+                    EditorRow::Show(route, source)
+                }
+                Mode::Status => EditorRow::Status(
+                    self.status_view
+                        .as_ref()
+                        .and_then(|view| view.selected_row_key())
+                        .cloned(),
+                ),
+                Mode::Grep => {
+                    EditorRow::Cursor(self.grep_view.as_ref().map_or(0, |view| view.cursor))
+                }
+                _ => EditorRow::Cursor(self.selected),
+            },
+        }
+    }
+
+    pub(crate) fn cancel_editor_diagnosis(&mut self) -> bool {
+        self.editor_diagnosis.take().is_some()
+    }
+
+    pub(crate) fn cancel_stale_editor_diagnosis(&mut self) -> bool {
+        let stale = self.editor_diagnosis.as_ref().is_some_and(|pending| {
+            let current_message = if self.mode == Mode::Status {
+                self.status_view
+                    .as_ref()
+                    .and_then(|view| view.error.as_deref())
+            } else {
+                self.status.as_deref()
+            };
+            pending.selection != self.editor_selection()
+                || current_message != Some(pending.message.as_str())
+        });
+        stale && self.cancel_editor_diagnosis()
+    }
+
+    pub(crate) fn poll_editor_diagnosis(&mut self) -> bool {
+        if self.cancel_stale_editor_diagnosis() {
+            return true;
+        }
+        let Some(pending) = &self.editor_diagnosis else {
+            return false;
+        };
+        match pending.read.try_recv() {
+            Ok(Some(reason)) => {
+                self.set_external_error(Some(format!("{} {reason}", pending.message)));
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            _ => {}
+        }
+        self.cancel_editor_diagnosis()
     }
 
     pub fn blame_show_line(&mut self) {
@@ -3457,7 +3558,7 @@ impl App {
             .map(Ok)
             .unwrap_or_else(git::Repository::main);
         let pending = repository.and_then(|repository| {
-            crate::branches::remote_diff::Pending::start(
+            crate::branches::remote_diff::start(
                 &self.commits[self.selected],
                 &branch,
                 &self.commits,
@@ -3487,7 +3588,7 @@ impl App {
         let Some(pending) = &self.pending_branch_diff else {
             return false;
         };
-        let result = match pending.receiver.try_recv() {
+        let result = match pending.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => Err("Could not load range-diff".into()),
@@ -3709,7 +3810,7 @@ impl App {
         let Some(pending) = &self.pending_quote else {
             return false;
         };
-        let result = match pending.receiver.try_recv() {
+        let result = match pending.read.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => Err("Could not search for quoted text".into()),
@@ -3934,6 +4035,7 @@ impl App {
     /// Saved views are not polled, so a request they started would otherwise
     /// complete unseen and take over the view when the user returns to it.
     fn suspend(&mut self) {
+        self.cancel_editor_diagnosis();
         self.cancel_branch_diff();
         self.cancel_github_file();
         self.cancel_quote_search();
@@ -3963,6 +4065,7 @@ impl App {
     }
 
     pub fn open_view_menu(&mut self) {
+        self.cancel_editor_diagnosis();
         self.cancel_quote_search();
         self.show_help = false;
         self.view_menu = self
@@ -3973,6 +4076,7 @@ impl App {
     }
 
     pub fn open_help(&mut self) {
+        self.cancel_editor_diagnosis();
         self.cancel_quote_search();
         self.help_scroll = crate::ui::HelpScroll::default();
         self.show_help = true;
@@ -4150,6 +4254,7 @@ impl App {
     }
 
     pub fn begin_search(&mut self, reverse: bool) {
+        self.cancel_editor_diagnosis();
         self.cancel_quote_search();
         self.search_input = Some(Input::default());
         self.search_history_index = self.search_history.queries.len();

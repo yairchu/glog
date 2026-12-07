@@ -731,6 +731,34 @@ impl Cancel {
     }
 }
 
+/// A background Git read that stops when its result is no longer needed.
+pub(crate) struct BackgroundRead<T> {
+    receiver: std::sync::mpsc::Receiver<T>,
+    cancel: Cancel,
+}
+
+impl<T: Send + 'static> BackgroundRead<T> {
+    pub(crate) fn start(read: impl FnOnce(&Cancel) -> T + Send + 'static) -> Self {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let cancel = Cancel::default();
+        let worker_cancel = cancel.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(read(&worker_cancel));
+        });
+        Self { receiver, cancel }
+    }
+
+    pub(crate) fn try_recv(&self) -> Result<T, std::sync::mpsc::TryRecvError> {
+        self.receiver.try_recv()
+    }
+}
+
+impl<T> Drop for BackgroundRead<T> {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 /// Parent links through commits omitted by log filters, for merge folding,
 /// around all but the `known` oldest revisions, whose links were read. Stop
 /// below the oldest displayed commit: its ancestors cannot be displayed

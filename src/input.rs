@@ -91,6 +91,7 @@ pub fn handle(event: Event, app: &mut App) -> bool {
         apply(event, app);
         // Input bursts can leave a commit or view and return before the next poll.
         app.cancel_stale_quote_search();
+        app.cancel_stale_editor_diagnosis();
     }
     !ignored
 }
@@ -201,7 +202,11 @@ fn apply(event: Event, app: &mut App) {
             }
             return;
         }
-        if key.code == KeyCode::Esc && (app.cancel_quote_search() || app.cancel_branch_diff()) {
+        if key.code == KeyCode::Esc
+            && (app.cancel_editor_diagnosis()
+                || app.cancel_quote_search()
+                || app.cancel_branch_diff())
+        {
             return;
         }
         if app.mode == Mode::Grep {

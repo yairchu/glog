@@ -402,6 +402,7 @@ fn run<B: ratatui::backend::Backend>(
         changed |= app.images.poll();
         changed |= app.poll_github_file();
         changed |= app.poll_quote_search();
+        changed |= app.poll_editor_diagnosis();
         changed |= app
             .grep_view
             .as_mut()
