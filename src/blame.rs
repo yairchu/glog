@@ -736,22 +736,60 @@ fn blame_file_exists(revision: Option<&str>, path: &str) -> Result<bool, String>
 
     // Let Git resolve the literal path as it does for blame, including
     // repository symlinks, caller-relative paths and bare repositories.
-    git::read_command()
-        .args([
-            "--literal-pathspecs",
-            "ls-tree",
-            "--end-of-options",
-            revision,
-            "--",
-            path,
-        ])
-        .output()
-        .map(|output| {
-            // ls-tree records start with the mode and object type.
-            output.status.success()
-                && output.stdout.split(|&byte| byte == b' ').nth(1) == Some(b"blob")
-        })
-        .map_err(|error| format!("could not inspect {path:?}: {error}"))
+    let lookup = |revision: &str| {
+        git::read_command()
+            .args([
+                "--literal-pathspecs",
+                "ls-tree",
+                "--end-of-options",
+                revision,
+                "--",
+                path,
+            ])
+            .output()
+    };
+    let inspect_error = |error| format!("could not inspect {path:?}: {error}");
+    let mut output = lookup(revision).map_err(inspect_error)?;
+    if !output.status.success() && revision.contains("..") {
+        // Blame accepts revision ranges, while ls-tree needs a single snapshot.
+        let range = git::read_command()
+            .args([
+                "rev-parse",
+                "--revs-only",
+                "--end-of-options",
+                revision,
+                "--",
+            ])
+            .output()
+            .map_err(inspect_error)?;
+        if range.status.success() {
+            let revisions = String::from_utf8_lossy(&range.stdout);
+            let mut positive = revisions.lines().filter(|hash| !hash.starts_with('^'));
+            if let Some(first) = positive.next() {
+                let snapshot = if positive.clone().all(|hash| hash == first) {
+                    Some(first)
+                } else {
+                    // A symmetric range can name a merge base on both sides.
+                    let mut endpoints = std::iter::once(first).chain(positive).filter(|hash| {
+                        !revisions
+                            .lines()
+                            .any(|entry| entry.strip_prefix('^') == Some(hash))
+                    });
+                    endpoints
+                        .next()
+                        .filter(|first| endpoints.all(|hash| hash == *first))
+                };
+                if let Some(snapshot) = snapshot {
+                    output = lookup(snapshot).map_err(inspect_error)?;
+                }
+            }
+        }
+    }
+    // ls-tree records start with the mode and object type.
+    Ok(
+        output.status.success()
+            && output.stdout.split(|&byte| byte == b' ').nth(1) == Some(b"blob"),
+    )
 }
 
 pub(crate) fn split_path_line(path: &str) -> Option<(&str, &str)> {
