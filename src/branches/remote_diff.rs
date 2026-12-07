@@ -1,8 +1,5 @@
 //! Compare independently resolved local and tracking-branch commit series.
-use std::{
-    collections::HashMap,
-    sync::mpsc::{self, Receiver},
-};
+use std::collections::HashMap;
 
 use super::{Branch, BranchKind};
 use crate::{
@@ -209,33 +206,16 @@ pub(crate) struct Loaded {
     pub context: String,
 }
 
-pub(crate) struct Pending {
-    pub receiver: Receiver<Result<Loaded, String>>,
-    cancel: git::Cancel,
-}
-
-impl Pending {
-    pub(crate) fn start(
-        node: &Commit,
-        branch: &Branch,
-        rows: &[Commit],
-        repository: Repository,
-    ) -> Result<Self, String> {
-        let request = Request::new(node, branch, rows)?;
-        let (sender, receiver) = mpsc::channel();
-        let cancel = git::Cancel::default();
-        let worker_cancel = cancel.clone();
-        std::thread::spawn(move || {
-            let _ = sender.send(request.load(&repository, &worker_cancel));
-        });
-        Ok(Self { receiver, cancel })
-    }
-}
-
-impl Drop for Pending {
-    fn drop(&mut self) {
-        self.cancel.cancel();
-    }
+pub(crate) fn start(
+    node: &Commit,
+    branch: &Branch,
+    rows: &[Commit],
+    repository: Repository,
+) -> Result<git::BackgroundRead<Result<Loaded, String>>, String> {
+    let request = Request::new(node, branch, rows)?;
+    Ok(git::BackgroundRead::start(move |cancel| {
+        request.load(&repository, cancel)
+    }))
 }
 
 #[cfg(test)]

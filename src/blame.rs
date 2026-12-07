@@ -691,16 +691,21 @@ fn load(args: &[String]) -> Result<(Vec<Commit>, usize), String> {
         [] => return Err(format!("missing file; {USAGE}")),
         _ => return Err(format!("too many arguments; {USAGE}")),
     };
-    let mut path = path.as_str();
-    if let Some((file, number)) = split_path_line(path).filter(|_| !literal_path) {
-        line = Some(positive_line_number(number)?);
-        path = file;
-    }
     let date = match date {
         Some(date) => date,
         None => date_at(None)?,
     };
-    let rows = blame(revision, path.as_bytes(), None, &date)?;
+    let rows = if let Some((file, number)) = split_path_line(path).filter(|_| !literal_path) {
+        match try_blame(revision, path.as_bytes(), None, &date, true, None, true) {
+            Err(BlameError::UnavailablePath(_)) => {
+                line = Some(positive_line_number(number)?);
+                blame(revision, file.as_bytes(), None, &date)?
+            }
+            result => result.map_err(BlameError::message)?,
+        }
+    } else {
+        blame(revision, path.as_bytes(), None, &date)?
+    };
     let selected = line_index(line.unwrap_or(1), rows.len());
     Ok((rows, selected))
 }
@@ -955,6 +960,55 @@ fn blame_with_textconv(
     // Blame these file contents in place of the working tree's.
     contents: Option<&[u8]>,
 ) -> Result<Vec<Commit>, String> {
+    try_blame(revision, path, repository, date, textconv, contents, false)
+        .map_err(BlameError::message)
+}
+
+enum BlameError {
+    UnavailablePath(String),
+    Other(String),
+}
+
+impl BlameError {
+    fn is_unavailable_path(stderr: &[u8]) -> bool {
+        // Git uses the same exit status for path lookup and other fatal
+        // errors. Match its C-locale diagnostics, including the error for a
+        // tracked file replaced by a directory in the working tree.
+        stderr
+            .split(|&byte| byte == b'\n')
+            .find(|line| line.starts_with(b"fatal: "))
+            .is_some_and(|line| {
+                line.starts_with(b"fatal: no such path ")
+                    || line.starts_with(b"fatal: unsupported file type ")
+                    || (line.starts_with(b"fatal: Cannot lstat ")
+                        && stderr
+                            .trim_ascii_end()
+                            .ends_with(b": No such file or directory"))
+            })
+    }
+
+    fn message(self) -> String {
+        match self {
+            Self::UnavailablePath(message) | Self::Other(message) => message,
+        }
+    }
+}
+
+impl From<String> for BlameError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+fn try_blame(
+    revision: Option<&str>,
+    path: &[u8],
+    repository: Option<&git::Repository>,
+    date: &str,
+    textconv: bool,
+    contents: Option<&[u8]>,
+    check_line_suffix: bool,
+) -> Result<Vec<Commit>, BlameError> {
     let pinned = revision.map(|revision| {
         git::resolve_names([revision], repository)
             .remove(revision)
@@ -983,7 +1037,6 @@ fn blame_with_textconv(
         command.stdin(Stdio::null());
     }
     let mut child = command
-        .env("LC_ALL", "C")
         .args(revision)
         .arg("--")
         .arg(git::raw_path(path))
@@ -1005,7 +1058,24 @@ fn blame_with_textconv(
     })
     .map_err(|error| format!("could not run git blame: {error}"))?;
     if !output.status.success() {
-        return Err(git::stderr_message("git blame failed", &output.stderr));
+        let message = git::stderr_message("git blame failed", &output.stderr);
+        // Only the diagnostic probe needs a fixed locale. Disable textconv
+        // there so converters always run with the caller's environment.
+        if check_line_suffix
+            && git::read_command_at(repository)
+                .env("LC_ALL", "C")
+                .args(["blame", "--porcelain", "--no-textconv"])
+                .args(revision)
+                .arg("--")
+                .arg(git::raw_path(path))
+                .output()
+                .is_ok_and(|probe| {
+                    !probe.status.success() && BlameError::is_unavailable_path(&probe.stderr)
+                })
+        {
+            return Err(BlameError::UnavailablePath(message));
+        }
+        return Err(BlameError::Other(message));
     }
     let lines = parse_porcelain(&output.stdout)?;
     let repository = match repository {
@@ -1447,6 +1517,40 @@ mod tests {
     }
 
     #[test]
+    fn blame_preserves_textconv_locale() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write(".gitattributes", "*.dat diff=locale\n").unwrap();
+        fs::write("sample.dat", "raw\n").unwrap();
+        git(&[
+            "config",
+            "diff.locale.textconv",
+            r#"printf '%s\n' "$LC_ALL" <"#,
+        ]);
+        git(&["add", "."]);
+        git(&[
+            "commit",
+            "-qm",
+            "add file with locale-sensitive text conversion",
+        ]);
+
+        let original = std::env::var_os("LC_ALL");
+        std::env::set_var("LC_ALL", "POSIX");
+        let ordinary = load(&["HEAD".into(), "sample.dat".into()]);
+        let with_suffix = load(&["HEAD".into(), "sample.dat:1".into()]);
+        match original {
+            Some(value) => std::env::set_var("LC_ALL", value),
+            None => std::env::remove_var("LC_ALL"),
+        }
+
+        for result in [ordinary, with_suffix] {
+            let (rows, _) = result.unwrap();
+            assert_eq!(code(rows[0].blame().unwrap()), "POSIX");
+        }
+    }
+
+    #[test]
     fn blame_opens_at_and_jumps_to_source_lines() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
@@ -1501,19 +1605,223 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn blame_accepts_literal_colon_number_paths_after_separator() {
+    fn blame_prefers_exact_colon_number_paths() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
         git(&["init", "-q"]);
         fs::write("file:2", "first\nsecond\n").unwrap();
+        fs::write("file", "other first\nother second\nother third\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "add"]);
+        fs::remove_file("file:2").unwrap();
 
+        let (rows, selected) = load(&["file:2".into()]).unwrap();
+        assert_eq!((rows.len(), selected), (3, 1));
+        let (rows, selected) = load(&["HEAD".into(), "file:2".into()]).unwrap();
+        assert_eq!((rows.len(), selected), (2, 0));
+        let (rows, selected) = load(&["HEAD".into(), "file:3".into()]).unwrap();
+        assert_eq!((rows.len(), selected), (3, 2));
+
+        git(&["restore", "file:2"]);
+        let (rows, selected) = load(&["^HEAD".into(), "file:2".into()]).unwrap();
+        assert_eq!((rows.len(), selected), (2, 0));
+        let Err(error) = load(&["invalid-revision".into(), "file:0".into()]) else {
+            panic!("expected Git to reject the revision");
+        };
+        assert!(error.contains("bad revision"), "{error}");
+        let (rows, selected) = load(&["file:2".into()]).unwrap();
+        assert_eq!((rows.len(), selected), (2, 0));
         let (rows, selected) = load(&["--".into(), "file:2".into()]).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(selected, 0);
         let (_, selected) = load(&["-L2".into(), "--".into(), "file:2".into()]).unwrap();
         assert_eq!(selected, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn blame_prefers_exact_colon_paths_with_revision_expressions() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("file", "first\nsecond\nthird\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add base file"]);
+        fs::write("file:2", "literal file\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add literal path"]);
+        git(&["commit", "-qm", "advance HEAD", "--allow-empty"]);
+
+        for revision in [
+            "HEAD~2..HEAD~1",
+            "HEAD~2...HEAD~1",
+            "HEAD~1..",
+            "HEAD~1^!",
+            "HEAD^@",
+            "HEAD~1^-",
+        ] {
+            let (rows, selected) = load(&[revision.into(), "file:2".into()]).unwrap();
+            assert_eq!(
+                code(rows[selected].blame().unwrap()),
+                "literal file",
+                "{revision}"
+            );
+            assert_eq!(selected, 0, "{revision}");
+
+            let (rows, selected) = load(&[revision.into(), "file:3".into()]).unwrap();
+            assert_eq!(code(rows[selected].blame().unwrap()), "third", "{revision}");
+            assert_eq!(selected, 2, "{revision}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn working_tree_blame_prefers_exact_paths_after_normalization() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("file", "other first\nother second\n").unwrap();
+        fs::write("file:2", "literal file\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        let (rows, selected) = load(&["nonexistent/../file:2".into()]).unwrap();
+        assert_eq!(code(rows[selected].blame().unwrap()), "literal file");
+        assert_eq!(selected, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn working_tree_blame_prefers_exact_paths_in_an_explicit_worktree() {
+        // Isolate repository environment variables from concurrent tests.
+        const CHILD: &str = "GLOG_TEST_BLAME_EXPLICIT_WORKTREE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let (rows, selected) = load(&["file:2".into()]).unwrap();
+            assert_eq!(code(rows[selected].blame().unwrap()), "literal file");
+            let (rows, selected) = load(&["file:3".into()]).unwrap();
+            assert_eq!(code(rows[selected].blame().unwrap()), "third");
+            return;
+        }
+
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q", "work"]);
+        std::env::set_current_dir("work").unwrap();
+        fs::write("file:2", "literal file\n").unwrap();
+        fs::write("file", "first\nsecond\nthird\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add files"]);
+
+        fs::create_dir("../caller").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "blame::tests::working_tree_blame_prefers_exact_paths_in_an_explicit_worktree",
+            ])
+            .current_dir(directory.path().join("caller"))
+            .env(CHILD, "1")
+            .env("GIT_DIR", "../work/.git")
+            .env("GIT_WORK_TREE", "../work")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("1 passed"), "{stdout}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn blame_uses_line_suffix_when_exact_path_is_a_directory() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("file", "first\nsecond\n").unwrap();
+        fs::create_dir("file:2").unwrap();
+        fs::write("file:2/child", "child\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        for args in [vec!["file:2".into()], vec!["HEAD".into(), "file:2".into()]] {
+            let (rows, selected) = load(&args).unwrap();
+            assert_eq!(selected, 1);
+            assert_eq!(code(rows[selected].blame().unwrap()), "second");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn blame_uses_line_suffix_when_a_directory_replaces_a_tracked_path() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("notes", "first\nsecond\n").unwrap();
+        fs::write("notes:2", "literal\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add files"]);
+        fs::remove_file("notes:2").unwrap();
+        fs::create_dir("notes:2").unwrap();
+
+        let (rows, selected) = load(&["notes:2".into()]).unwrap();
+        assert_eq!(selected, 1);
+        assert_eq!(code(rows[selected].blame().unwrap()), "second");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn historical_blame_prefers_exact_absolute_paths_with_parent_components() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::create_dir("sub").unwrap();
+        fs::write("file:2", "first\nsecond\n").unwrap();
+        fs::write("file", "other first\nother second\nother third\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        let path = crate::git::repository_root().unwrap().join("sub/../file:2");
+        let (rows, selected) = load(&["HEAD".into(), path.to_str().unwrap().into()]).unwrap();
+        assert_eq!((rows.len(), selected), (2, 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn historical_blame_prefers_exact_colon_paths_in_bare_repositories() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q", "work"]);
+        std::env::set_current_dir("work").unwrap();
+        fs::write("file:2", "exact\n").unwrap();
+        fs::write("file", "first\nsecond\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+        git(&["clone", "--bare", "-q", ".", "../bare.git"]);
+        std::env::set_current_dir("../bare.git").unwrap();
+
+        let (rows, selected) = load(&["HEAD".into(), "file:2".into()]).unwrap();
+        assert_eq!((rows.len(), selected), (1, 0));
+        assert_eq!(code(rows[0].blame().unwrap()), "exact");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn historical_blame_prefers_exact_colon_paths_through_repository_symlinks() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q", "work"]);
+        std::env::set_current_dir("work").unwrap();
+        fs::write("file:2", "exact\n").unwrap();
+        fs::write("file", "first\nsecond\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+        fs::remove_file("file:2").unwrap();
+
+        let root = crate::git::repository_root().unwrap();
+        let alias = root.parent().unwrap().join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let path = alias.join("file:2");
+        let (rows, selected) = load(&["HEAD".into(), path.to_str().unwrap().into()]).unwrap();
+        assert_eq!((rows.len(), selected), (1, 0));
+        assert_eq!(code(rows[0].blame().unwrap()), "exact");
     }
 
     #[test]

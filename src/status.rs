@@ -33,7 +33,7 @@ impl Group {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Key {
+pub(crate) struct Key {
     group: Group,
     path: PathBuf,
 }
@@ -373,7 +373,7 @@ fn untracked_stream_stats(mut reader: impl Read) -> io::Result<String> {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-enum RowKey {
+pub(crate) enum RowKey {
     /// The section holding the commits an operation in progress is applying.
     Commits,
     /// A commit an operation in progress is applying, opened with Enter.
@@ -546,9 +546,12 @@ pub struct StatusView {
     operations: Option<crate::operation::Reader>,
 }
 impl StatusView {
+    pub(crate) fn selected_row_key(&self) -> Option<&RowKey> {
+        self.rows.get(self.cursor).map(|row| &row.key)
+    }
+
     pub fn editor_target(&self) -> Result<crate::editor::Target, String> {
-        let row = self.rows.get(self.cursor).ok_or("No file selected")?;
-        self.editor_target_for(&row.key)
+        self.editor_target_for(self.selected_row_key().ok_or("No file selected")?)
     }
 
     fn editor_target_for(&self, row: &RowKey) -> Result<crate::editor::Target, String> {

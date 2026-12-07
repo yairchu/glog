@@ -84,6 +84,20 @@ pub struct Target {
     textconv: Textconv,
 }
 
+pub(crate) struct Failure {
+    pub message: String,
+    pub diagnosis: Option<git::BackgroundRead<Option<String>>>,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            diagnosis: None,
+        }
+    }
+}
+
 impl Target {
     /// A selected line in a file snapshot. All views share the same mapping
     /// from this snapshot to the working file.
@@ -162,7 +176,7 @@ impl Target {
         self
     }
 
-    fn missing_path_reason(&self) -> Option<String> {
+    fn missing_path_reason(&self, cancel: &git::Cancel) -> Option<String> {
         let revision = self.revision.as_ref()?;
         let relative = if self.path.is_absolute() {
             self.path.strip_prefix(&self.root).ok()?
@@ -170,25 +184,27 @@ impl Target {
             &self.path
         };
         // Both paths must be visible to Git's rename detection.
-        let output = git::read_command_in(&self.root)
-            .args([
-                "diff",
-                "--name-status",
-                "-z",
-                "--find-renames",
-                "--diff-filter=DR",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-relative",
-                "--no-exit-code",
-                "--no-quiet",
-                revision,
-                "HEAD",
-                "--",
-            ])
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .output()
-            .ok()?;
+        let output = git::output_cancellable(
+            git::read_command_in(&self.root)
+                .args([
+                    "diff",
+                    "--name-status",
+                    "-z",
+                    "--find-renames",
+                    "--diff-filter=DR",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-relative",
+                    "--no-exit-code",
+                    "--no-quiet",
+                    revision,
+                    "HEAD",
+                    "--",
+                ])
+                .env("GIT_NO_LAZY_FETCH", "1"),
+            cancel,
+        )
+        .ok()?;
         if !output.status.success() {
             return None;
         }
@@ -211,37 +227,47 @@ impl Target {
 
         let mut spec = b"HEAD:".to_vec();
         append_tree_path(&mut spec, relative);
-        let exists_in_head = git::read_command_in(&self.root)
-            .args(["cat-file", "-e"])
-            .arg(git::raw_path(&spec))
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .output()
-            .ok()?
-            .status
-            .success();
+        let exists_in_head = git::output_cancellable(
+            git::read_command_in(&self.root)
+                .args(["cat-file", "-e"])
+                .arg(git::raw_path(&spec))
+                .env("GIT_NO_LAZY_FETCH", "1"),
+            cancel,
+        )
+        .ok()?
+        .status
+        .success();
         exists_in_head.then(|| "The path still exists in HEAD.".into())
     }
 
-    fn working_line(&self) -> Result<Option<u32>, String> {
+    fn unavailable_path(&self) -> Result<Option<String>, String> {
         let path = self.root.join(&self.path);
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_file() => {}
-            Ok(_) => {
-                return Err(format!(
-                    "{} is not a regular working-tree file",
+        let unavailable = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => None,
+            Ok(metadata) if metadata.is_dir() => {
+                Some(format!("{} is a directory.", path.display()))
+            }
+            Ok(_) => Some(format!(
+                "{} is not a regular working-tree file.",
+                path.display()
+            )),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Some(format!(
+                    "{} is missing from the working tree.",
                     path.display()
                 ))
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let mut message = format!("{} is missing from the working tree.", path.display());
-                if let Some(reason) = self.missing_path_reason() {
-                    message.push(' ');
-                    message.push_str(&reason);
-                }
-                return Err(message);
-            }
             Err(error) => return Err(format!("Could not inspect {}: {error}", path.display())),
-        }
+        };
+        Ok(unavailable)
+    }
+
+    fn working_line(&self) -> Result<Option<u32>, String> {
         // Textconv may change the number and meaning of lines. Its displayed
         // positions cannot be translated through a diff of the raw blobs.
         if self.line.is_some() && self.textconv == Textconv::Allowed && self.uses_textconv()? {
@@ -328,7 +354,13 @@ impl Target {
         }
     }
 
-    pub fn command(self) -> Result<Command, String> {
+    pub(crate) fn command(self) -> Result<Command, Failure> {
+        if let Some(message) = self.unavailable_path()? {
+            let diagnosis = self.revision.is_some().then(|| {
+                git::BackgroundRead::start(move |cancel| self.missing_path_reason(cancel))
+            });
+            return Err(Failure { message, diagnosis });
+        }
         let line = self.working_line()?;
         let editor = editor_command::Editor::new()
             .map_err(|error| format!("Could not load editor; set VISUAL or EDITOR: {error}"))?;
@@ -740,9 +772,86 @@ mod tests {
         assert_eq!(target.working_line().unwrap(), Some(3));
         std::fs::remove_file("file space").unwrap();
         assert!(target
-            .working_line()
-            .unwrap_err()
+            .unavailable_path()
+            .unwrap()
+            .unwrap()
             .ends_with("is missing from the working tree."));
+    }
+
+    #[test]
+    fn historical_editor_explains_renames_through_replaced_directories() {
+        use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::create_dir("old").unwrap();
+        std::fs::write("old/source.txt", "content unique to this file\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add file"]);
+        let revision = git(&["rev-parse", "HEAD"]);
+        let target = Target::from_file(
+            &git::Repository::main().unwrap(),
+            b"old/source.txt",
+            Some(1),
+            &Source::Revision(revision.trim().to_owned()),
+            Textconv::Allowed,
+        )
+        .unwrap();
+
+        git(&["mv", "old/source.txt", "new.txt"]);
+        std::fs::remove_dir("old").unwrap();
+        std::fs::write("old", "replaces the old directory\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "rename file and replace directory"]);
+
+        let error = target.missing_path_reason(&git::Cancel::default()).unwrap();
+        assert!(
+            error.ends_with("Git detects a rename to new.txt in HEAD."),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn historical_editor_explains_renames_when_a_directory_replaces_the_file() {
+        use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("old", "content unique to this file\n").unwrap();
+        git(&["add", "old"]);
+        git(&["commit", "-qm", "add file"]);
+        let revision = git(&["rev-parse", "HEAD"]);
+        let target = Target::from_file(
+            &git::Repository::main().unwrap(),
+            b"old",
+            Some(1),
+            &Source::Revision(revision.trim().to_owned()),
+            Textconv::Allowed,
+        )
+        .unwrap();
+
+        git(&["mv", "old", "new.txt"]);
+        std::fs::create_dir("old").unwrap();
+        std::fs::write("old/child.txt", "replacement directory entry\n").unwrap();
+        git(&["add", "old"]);
+        git(&["commit", "-qm", "replace old path with a directory"]);
+
+        let error = target.missing_path_reason(&git::Cancel::default()).unwrap();
+        assert!(
+            error.ends_with("Git detects a rename to new.txt in HEAD."),
+            "{error}"
+        );
+    }
+
+    fn finish_diagnosis(app: &mut crate::app::App) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.poll_editor_diagnosis() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "editor diagnosis timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -769,6 +878,38 @@ mod tests {
         std::fs::remove_file("old name.txt").unwrap();
         app.request_editor();
         assert!(app
+            .message()
+            .unwrap()
+            .ends_with("is missing from the working tree."));
+        let now = std::time::Instant::now();
+        assert!(!app.poll_activity(now));
+        assert!(app.poll_activity(now + std::time::Duration::from_millis(200)));
+        assert!(app
+            .activity
+            .text()
+            .unwrap()
+            .contains("Checking historical path"));
+
+        use crossterm::event::{Event, KeyCode, KeyEvent};
+        let press = |app: &mut crate::app::App, code| {
+            crate::input::handle(Event::Key(KeyEvent::from(code)), app);
+        };
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, crate::app::Mode::Show);
+        assert!(!app.poll_editor_diagnosis());
+        assert!(app.poll_activity(now + std::time::Duration::from_millis(250)));
+        assert!(app.activity.text().is_none());
+
+        app.request_editor();
+        let cursor = app.show_cursor;
+        press(&mut app, KeyCode::Up);
+        assert_ne!(app.show_cursor, cursor);
+        assert!(!app.poll_editor_diagnosis());
+        app.show_cursor = cursor;
+
+        app.request_editor();
+        finish_diagnosis(&mut app);
+        assert!(app
             .status
             .as_deref()
             .unwrap()
@@ -779,6 +920,7 @@ mod tests {
         git(&["mv", "old name.txt", "new name.txt"]);
         git(&["commit", "-qm", "rename file"]);
         app.request_editor();
+        finish_diagnosis(&mut app);
         assert!(app
             .status
             .as_deref()
@@ -786,9 +928,28 @@ mod tests {
             .ends_with("Git detects a rename to new name.txt in HEAD."));
         assert!(app.pending_editor.is_none());
 
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("new name.txt", "old name.txt").unwrap();
+            app.request_editor();
+            finish_diagnosis(&mut app);
+            let message = app.message().unwrap();
+            assert!(
+                message.contains("is not a regular working-tree file"),
+                "{message}"
+            );
+            assert!(
+                message.ends_with("Git detects a rename to new name.txt in HEAD."),
+                "{message}"
+            );
+            assert!(app.pending_editor.is_none());
+            std::fs::remove_file("old name.txt").unwrap();
+        }
+
         git(&["rm", "new name.txt"]);
         git(&["commit", "-qm", "delete file"]);
         app.request_editor();
+        finish_diagnosis(&mut app);
         assert!(app
             .status
             .as_deref()
@@ -820,6 +981,7 @@ mod tests {
             .position(|row| ansi::plain(&row.text) == "-deleted content")
             .unwrap();
         app.request_editor();
+        finish_diagnosis(&mut app);
 
         let message = app.status.as_deref().unwrap();
         assert!(message.contains("Git reports a deletion"), "{message}");

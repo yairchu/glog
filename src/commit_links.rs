@@ -162,23 +162,32 @@ fn add_quote_links(lines: &[String], start: usize, links: &mut HashMap<usize, Ve
             closing = None;
             continue;
         }
-        let mut from = 0;
-        for (at, ch) in line.char_indices() {
+        // Show adds four spaces to every message line. Skip that prefix on
+        // continuation lines and keep the whitespace inside the quote.
+        let mut from = usize::from(line.starts_with("    ")) * 4;
+        let mut chars = line.char_indices().skip(from).peekable();
+        while let Some((at, ch)) = chars.next() {
+            if matches!(closing, None | Some('"'))
+                && ch == '\\'
+                && matches!(chars.peek(), Some((_, '"' | '\\')))
+            {
+                // A paired backslash stays literal and cannot escape a delimiter.
+                chars.next();
+                continue;
+            }
             if Some(ch) == closing {
                 quote.push((row, from..at));
-                // Show indents every message line, including quote continuations.
-                for (row, range) in &mut quote {
-                    let text = &lines[*row][range.clone()];
-                    let trimmed = text.trim_start();
-                    range.start += text.len() - trimmed.len();
-                    range.end = range.start + trimmed.trim_end().len();
-                }
                 quote.retain(|(_, range)| !range.is_empty());
                 let phrase = quote
                     .iter()
                     .map(|(row, range)| &lines[*row][range.clone()])
                     .collect::<Vec<_>>()
                     .join(" ");
+                let phrase = if ch == '"' {
+                    phrase.replace("\\\"", "\"")
+                } else {
+                    phrase
+                };
                 if !phrase.is_empty() {
                     let phrase: Arc<str> = phrase.into();
                     for (row, range) in quote.drain(..) {
@@ -409,24 +418,188 @@ mod tests {
         git(&["rev-parse", "HEAD"])
     }
 
+    fn finish_quote_search(app: &mut crate::app::App) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.poll_quote_search() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "quote search timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn quoted_message_links_search_through_escaped_double_quotes() {
+        let line = r#"    Find "return \"ok\";" or "C:\\dir\\"."#;
+        let mut links = HashMap::new();
+        add_quote_links(&[line.to_owned()], 0, &mut links);
+        let quotes: Vec<_> = links[&0]
+            .iter()
+            .filter_map(|link| match &link.target {
+                Target::Quote(phrase) => Some((&line[link.range.clone()], phrase.as_ref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            quotes,
+            [
+                (r#"return \"ok\";"#, r#"return "ok";"#),
+                (r"C:\\dir\\", r"C:\\dir\\"),
+            ]
+        );
+    }
+
+    #[test]
+    fn quoted_message_links_skip_escaped_opening_delimiters() {
+        let line = r#"    Keep \"token\" and search "real phrase" or \\"another phrase"."#;
+        let mut links = HashMap::new();
+        add_quote_links(&[line.to_owned()], 0, &mut links);
+        let quotes: Vec<_> = links[&0]
+            .iter()
+            .filter_map(|link| match &link.target {
+                Target::Quote(phrase) => Some((&line[link.range.clone()], phrase.as_ref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            quotes,
+            [
+                ("real phrase", "real phrase"),
+                ("another phrase", "another phrase"),
+            ]
+        );
+    }
+
+    #[test]
+    fn quote_search_activity_clears_when_searching_or_leaving_show() {
+        use std::time::{Duration, Instant};
+
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("rules.txt", "unique rule\n").unwrap();
+        let older = commit("add rule");
+        let revision = commit("Keep \"unique rule\"");
+        let loaded = git::load_log_at(&[], None).unwrap();
+        let mut app = crate::app::App::new(loaded.commits);
+        app.set_repository(Some(git::Repository::main().unwrap()));
+        app.switch_mode();
+        assert_eq!(app.mode, Mode::Show);
+
+        let quote = Target::Quote("unique rule".into());
+        let key = |code| Event::Key(KeyEvent::from(code));
+        for code in [KeyCode::Char('/'), KeyCode::Char('?'), KeyCode::Char('n')] {
+            app.follow_link(&quote);
+            let now = Instant::now();
+            app.poll_activity(now);
+            app.poll_activity(now + Duration::from_millis(200));
+            assert!(app
+                .activity
+                .text()
+                .unwrap()
+                .contains("Searching quoted text"));
+
+            input::handle(key(code), &mut app);
+            assert!(!app.searching_quote());
+            assert!(!app.poll_quote_search());
+            app.poll_activity(now + Duration::from_millis(201));
+            assert!(app.activity.text().is_none());
+            if code != KeyCode::Char('n') {
+                assert!(app.search_input.is_some());
+                input::handle(key(KeyCode::Esc), &mut app);
+            }
+        }
+
+        app.follow_link(&quote);
+        input::handle(
+            Event::Key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT)),
+            &mut app,
+        );
+        assert_eq!(app.commits[app.selected].hash, older);
+        assert!(!app.searching_quote());
+        input::handle(
+            Event::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT)),
+            &mut app,
+        );
+        assert_eq!(app.commits[app.selected].hash, revision);
+        assert!(!app.poll_quote_search());
+
+        app.follow_link(&quote);
+        input::handle(key(KeyCode::Tab), &mut app);
+        assert_eq!(app.mode, Mode::Log);
+        assert!(!app.searching_quote());
+        input::handle(key(KeyCode::Tab), &mut app);
+        assert_eq!(app.mode, Mode::Show);
+        assert!(!app.poll_quote_search());
+    }
+
+    #[test]
+    fn quoted_message_links_search_the_direct_parent_in_a_path_filtered_log() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("scope.txt", "first\n").unwrap();
+        let older = commit("add scoped file");
+        std::fs::write("rules.txt", "unique rule\n").unwrap();
+        let parent = commit("add rule outside the log path");
+        std::fs::remove_file("rules.txt").unwrap();
+        std::fs::write("scope.txt", "second\n").unwrap();
+        let revision = commit("Remove \"unique rule\"");
+
+        let args = ["--", "scope.txt"].map(str::to_owned);
+        let loaded = git::load_log_at(&args, None).unwrap();
+        assert_eq!(loaded[0].hash, revision);
+        assert_eq!(loaded[0].parents, [older]);
+        let mut app = crate::app::App::new(loaded.commits);
+        app.switch_mode();
+        assert_eq!(app.mode, Mode::Show);
+
+        app.follow_link(&Target::Quote("unique rule".into()));
+        finish_quote_search(&mut app);
+
+        assert_eq!(app.mode, Mode::Grep);
+        assert_eq!(app.grep_view.as_ref().unwrap().match_count(), 1);
+        assert_eq!(app.context, format!("grep {parent} · \"unique rule\""));
+    }
+
     #[test]
     fn quoted_message_links_search_the_commit_then_its_parents() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
         git(&["init", "-q"]);
-        std::fs::write("rules.txt", "remove this [rule]\n").unwrap();
+        std::fs::write(
+            "rules.txt",
+            "remove this [rule]\nleft suffix tail\nright boundary tail\n",
+        )
+        .unwrap();
         let parent = commit("add rule");
-        std::fs::write("rules.txt", "keep this [rule]\n").unwrap();
-        let revision =
-            commit("replace rule\n\nReplace “remove this\n[rule]” with \"keep this [rule]\".");
+        std::fs::write(
+            "rules.txt",
+            "keep this [rule]\nleftsuffix tail\nright boundaryless\n",
+        )
+        .unwrap();
+        let revision = commit(concat!(
+            "replace rule\n\nReplace “remove this\n[rule]” with \"keep this [rule]\".\n",
+            "Remove \" suffix\" and \"boundary \"."
+        ));
         // Neither of these phrases should be taken from the live working tree.
         std::fs::write("rules.txt", "unrelated\n").unwrap();
         let mut app = git::load_show_app(std::slice::from_ref(&revision)).unwrap();
         let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
 
+        app.follow_link(&Target::Quote("keep this [rule]".into()));
+        assert!(app.searching_quote());
+        input::handle(Event::Key(KeyEvent::from(KeyCode::Esc)), &mut app);
+        assert!(!app.searching_quote());
+        assert!(!app.poll_quote_search());
+        assert_eq!(app.mode, Mode::Show);
+
         for (phrase, source) in [
             ("keep this [rule]", &revision),
             ("remove this [rule]", &parent),
+            (" suffix", &parent),
+            ("boundary ", &parent),
         ] {
             terminal
                 .draw(|frame| crate::ui::draw(frame, &mut app))
@@ -442,7 +615,8 @@ mod tests {
             assert_eq!(wrapped_quotes.len(), 2);
             assert!(Arc::ptr_eq(wrapped_quotes[0], wrapped_quotes[1]));
             for (rect, target) in &app.visible_show_links {
-                if matches!(target, Target::Quote(_)) {
+                if matches!(target, Target::Quote(quote) if quote.as_ref() == "remove this [rule]")
+                {
                     let buffer = terminal.backend().buffer();
                     assert!(!buffer[(rect.x, rect.y)].symbol().trim().is_empty());
                 }
@@ -461,6 +635,8 @@ mod tests {
                 }),
                 &mut app,
             );
+            assert_eq!(app.mode, Mode::Show);
+            finish_quote_search(&mut app);
             assert_eq!(app.mode, Mode::Grep);
             assert_eq!(app.grep_view.as_ref().unwrap().match_count(), 1);
             assert_eq!(app.context, format!("grep {source} · \"{phrase}\""));
