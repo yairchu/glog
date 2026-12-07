@@ -720,43 +720,20 @@ fn blame_path_exists(revision: Option<&str>, path: &str) -> Result<bool, String>
         };
     };
 
-    let path = std::path::Path::new(path);
-    let spec = if path.is_absolute() {
-        let root = git::repository_root()?;
-        // Match Git's lexical path handling without requiring the historical
-        // file to exist in the working tree.
-        let mut normalized = std::path::PathBuf::new();
-        for component in path.components() {
-            if component == std::path::Component::ParentDir {
-                if !normalized.pop() {
-                    return Ok(false);
-                }
-            } else {
-                normalized.push(component);
-            }
-        }
-        let Ok(relative) = normalized.strip_prefix(root) else {
-            return Ok(false);
-        };
-        let relative = relative
-            .to_string_lossy()
-            .replace(std::path::MAIN_SEPARATOR, "/");
-        blob_spec(revision, relative.as_bytes())
-    } else {
-        // An explicit ./ makes Git resolve the path from the caller's directory.
-        let relative = format!(
-            "./{}",
-            path.to_string_lossy()
-                .replace(std::path::MAIN_SEPARATOR, "/")
-        );
-        blob_spec(revision, relative.as_bytes())
-    };
+    // Let Git resolve the literal path as it does for blame, including
+    // repository symlinks, caller-relative paths and bare repositories.
     git::read_command()
-        .args(["cat-file", "-e", "--"])
-        .arg(spec)
+        .args([
+            "--literal-pathspecs",
+            "ls-tree",
+            "--end-of-options",
+            revision,
+            "--",
+            path,
+        ])
         .output()
-        .map(|output| output.status.success())
-        .map_err(|error| format!("could not inspect {}: {error}", path.display()))
+        .map(|output| output.status.success() && !output.stdout.is_empty())
+        .map_err(|error| format!("could not inspect {path:?}: {error}"))
 }
 
 pub(crate) fn split_path_line(path: &str) -> Option<(&str, &str)> {
