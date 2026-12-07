@@ -1670,6 +1670,45 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn working_tree_blame_prefers_exact_paths_in_an_explicit_worktree() {
+        // Isolate repository environment variables from concurrent tests.
+        const CHILD: &str = "GLOG_TEST_BLAME_EXPLICIT_WORKTREE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let (rows, selected) = load(&["file:2".into()]).unwrap();
+            assert_eq!(code(rows[selected].blame().unwrap()), "literal file");
+            let (rows, selected) = load(&["file:3".into()]).unwrap();
+            assert_eq!(code(rows[selected].blame().unwrap()), "third");
+            return;
+        }
+
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q", "work"]);
+        std::env::set_current_dir("work").unwrap();
+        fs::write("file:2", "literal file\n").unwrap();
+        fs::write("file", "first\nsecond\nthird\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add files"]);
+
+        fs::create_dir("../caller").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "blame::tests::working_tree_blame_prefers_exact_paths_in_an_explicit_worktree",
+            ])
+            .current_dir(directory.path().join("caller"))
+            .env(CHILD, "1")
+            .env("GIT_DIR", "../work/.git")
+            .env("GIT_WORK_TREE", "../work")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("1 passed"), "{stdout}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn blame_uses_line_suffix_when_exact_path_is_a_directory() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
