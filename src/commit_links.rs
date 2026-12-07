@@ -225,7 +225,16 @@ fn add_quote_links(lines: &[String], start: usize, links: &mut HashMap<usize, Ve
                 }
                 quote.clear();
                 closing = None;
-            } else if closing.is_none() && matches!(ch, '"' | '“') {
+            } else if closing.is_none()
+                && (ch == '“'
+                    // A straight quote right after a letter or digit is more
+                    // likely an inch mark, as in 3.5", than an opening quote.
+                    || ch == '"'
+                        && !line[..at]
+                            .chars()
+                            .next_back()
+                            .is_some_and(char::is_alphanumeric))
+            {
                 closing = Some(if ch == '“' { '”' } else { '"' });
                 from = at + ch.len_utf8();
             }
