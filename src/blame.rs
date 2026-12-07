@@ -1561,6 +1561,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn blame_uses_line_suffix_when_exact_path_is_a_directory() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("file", "first\nsecond\n").unwrap();
+        fs::create_dir("file:2").unwrap();
+        fs::write("file:2/child", "child\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        for args in [vec!["file:2".into()], vec!["HEAD".into(), "file:2".into()]] {
+            let (rows, selected) = load(&args).unwrap();
+            assert_eq!(selected, 1);
+            assert_eq!(code(rows[selected].blame().unwrap()), "second");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn historical_blame_prefers_exact_absolute_paths_with_parent_components() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
