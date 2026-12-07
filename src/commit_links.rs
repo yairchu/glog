@@ -165,7 +165,13 @@ fn add_quote_links(lines: &[String], start: usize, links: &mut HashMap<usize, Ve
         // Show adds four spaces to every message line. Skip that prefix on
         // continuation lines and keep the whitespace inside the quote.
         let mut from = usize::from(line.starts_with("    ")) * 4;
-        for (at, ch) in line.char_indices().skip(from) {
+        let mut chars = line.char_indices().skip(from).peekable();
+        while let Some((at, ch)) = chars.next() {
+            if closing == Some('"') && ch == '\\' && matches!(chars.peek(), Some((_, '"' | '\\'))) {
+                // A paired backslash stays literal and cannot escape a delimiter.
+                chars.next();
+                continue;
+            }
             if Some(ch) == closing {
                 quote.push((row, from..at));
                 quote.retain(|(_, range)| !range.is_empty());
@@ -174,6 +180,11 @@ fn add_quote_links(lines: &[String], start: usize, links: &mut HashMap<usize, Ve
                     .map(|(row, range)| &lines[*row][range.clone()])
                     .collect::<Vec<_>>()
                     .join(" ");
+                let phrase = if ch == '"' {
+                    phrase.replace("\\\"", "\"")
+                } else {
+                    phrase
+                };
                 if !phrase.is_empty() {
                     let phrase: Arc<str> = phrase.into();
                     for (row, range) in quote.drain(..) {
