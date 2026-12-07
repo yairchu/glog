@@ -4,7 +4,6 @@
 use std::{
     collections::HashMap,
     io::Write,
-    path::{Component, Path, PathBuf},
     process::Stdio,
     sync::{Arc, OnceLock},
 };
@@ -692,109 +691,23 @@ fn load(args: &[String]) -> Result<(Vec<Commit>, usize), String> {
         [] => return Err(format!("missing file; {USAGE}")),
         _ => return Err(format!("too many arguments; {USAGE}")),
     };
-    let mut path = path.as_str();
-    if let Some((file, number)) = split_path_line(path).filter(|_| !literal_path) {
-        if !blame_file_exists(revision, path)? {
-            line = Some(positive_line_number(number)?);
-            path = file;
-        }
-    }
     let date = match date {
         Some(date) => date,
         None => date_at(None)?,
     };
-    let rows = blame(revision, path.as_bytes(), None, &date)?;
+    let rows = if let Some((file, number)) = split_path_line(path).filter(|_| !literal_path) {
+        match try_blame(revision, path.as_bytes(), None, &date, true, None) {
+            Err(BlameError::MissingPath(_)) => {
+                line = Some(positive_line_number(number)?);
+                blame(revision, file.as_bytes(), None, &date)?
+            }
+            result => result.map_err(BlameError::message)?,
+        }
+    } else {
+        blame(revision, path.as_bytes(), None, &date)?
+    };
     let selected = line_index(line.unwrap_or(1), rows.len());
     Ok((rows, selected))
-}
-
-fn blame_file_exists(revision: Option<&str>, path: &str) -> Result<bool, String> {
-    let Some(revision) = revision else {
-        // Windows reserves colons in filenames. The suffix can only be a line there.
-        if cfg!(windows) {
-            return Ok(false);
-        }
-        let absolute = if Path::new(path).is_absolute() {
-            // Git collapses parent components even when the canceled
-            // component does not exist on disk.
-            let mut normalized = PathBuf::new();
-            for component in Path::new(path).components() {
-                match component {
-                    Component::ParentDir => {
-                        normalized.pop();
-                    }
-                    _ => normalized.push(component),
-                }
-            }
-            normalized
-        } else {
-            // The process can be outside Git's worktree.
-            git::repository_root()?.join(git::raw_path(&prefixed_path(path.as_bytes())?))
-        };
-        return match std::fs::symlink_metadata(absolute) {
-            Ok(metadata) => Ok(metadata.is_file() || metadata.is_symlink()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(format!("could not inspect {path:?}: {error}")),
-        };
-    };
-
-    // Let Git resolve the literal path as it does for blame, including
-    // repository symlinks, caller-relative paths and bare repositories.
-    let lookup = |revision: &str| {
-        git::read_command()
-            .args([
-                "--literal-pathspecs",
-                "ls-tree",
-                "--end-of-options",
-                revision,
-                "--",
-                path,
-            ])
-            .output()
-    };
-    let inspect_error = |error| format!("could not inspect {path:?}: {error}");
-    let mut output = lookup(revision).map_err(inspect_error)?;
-    if !output.status.success() {
-        // Blame accepts revision sets, while ls-tree needs a single snapshot.
-        // Let Git expand the expression, including shorthand like HEAD^!.
-        let range = git::read_command()
-            .args([
-                "rev-parse",
-                "--revs-only",
-                "--end-of-options",
-                revision,
-                "--",
-            ])
-            .output()
-            .map_err(inspect_error)?;
-        if range.status.success() {
-            let revisions = String::from_utf8_lossy(&range.stdout);
-            let mut positive = revisions.lines().filter(|hash| !hash.starts_with('^'));
-            if let Some(first) = positive.next() {
-                let snapshot = if positive.clone().all(|hash| hash == first) {
-                    Some(first)
-                } else {
-                    // A symmetric range can name a merge base on both sides.
-                    let mut endpoints = std::iter::once(first).chain(positive).filter(|hash| {
-                        !revisions
-                            .lines()
-                            .any(|entry| entry.strip_prefix('^') == Some(hash))
-                    });
-                    endpoints
-                        .next()
-                        .filter(|first| endpoints.all(|hash| hash == *first))
-                };
-                if let Some(snapshot) = snapshot {
-                    output = lookup(snapshot).map_err(inspect_error)?;
-                }
-            }
-        }
-    }
-    // ls-tree records start with the mode and object type.
-    Ok(
-        output.status.success()
-            && output.stdout.split(|&byte| byte == b' ').nth(1) == Some(b"blob"),
-    )
 }
 
 pub(crate) fn split_path_line(path: &str) -> Option<(&str, &str)> {
@@ -1047,6 +960,58 @@ fn blame_with_textconv(
     // Blame these file contents in place of the working tree's.
     contents: Option<&[u8]>,
 ) -> Result<Vec<Commit>, String> {
+    try_blame(revision, path, repository, date, textconv, contents).map_err(BlameError::message)
+}
+
+enum BlameError {
+    MissingPath(String),
+    Other(String),
+}
+
+impl BlameError {
+    fn from_git(stderr: &[u8]) -> Self {
+        let message = git::stderr_message("git blame failed", stderr);
+        // Git uses the same exit status for a missing path and other fatal
+        // errors. Match its C-locale diagnostics for absent tree entries and
+        // tracked paths that have disappeared from the working tree.
+        let missing = stderr
+            .split(|&byte| byte == b'\n')
+            .find(|line| line.starts_with(b"fatal: "))
+            .is_some_and(|line| {
+                line.starts_with(b"fatal: no such path ")
+                    || (line.starts_with(b"fatal: Cannot lstat ")
+                        && stderr
+                            .trim_ascii_end()
+                            .ends_with(b": No such file or directory"))
+            });
+        if missing {
+            Self::MissingPath(message)
+        } else {
+            Self::Other(message)
+        }
+    }
+
+    fn message(self) -> String {
+        match self {
+            Self::MissingPath(message) | Self::Other(message) => message,
+        }
+    }
+}
+
+impl From<String> for BlameError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+fn try_blame(
+    revision: Option<&str>,
+    path: &[u8],
+    repository: Option<&git::Repository>,
+    date: &str,
+    textconv: bool,
+    contents: Option<&[u8]>,
+) -> Result<Vec<Commit>, BlameError> {
     let pinned = revision.map(|revision| {
         git::resolve_names([revision], repository)
             .remove(revision)
@@ -1097,7 +1062,7 @@ fn blame_with_textconv(
     })
     .map_err(|error| format!("could not run git blame: {error}"))?;
     if !output.status.success() {
-        return Err(git::stderr_message("git blame failed", &output.stderr));
+        return Err(BlameError::from_git(&output.stderr));
     }
     let lines = parse_porcelain(&output.stdout)?;
     let repository = match repository {
@@ -1611,6 +1576,12 @@ mod tests {
         assert_eq!((rows.len(), selected), (3, 2));
 
         git(&["restore", "file:2"]);
+        let (rows, selected) = load(&["^HEAD".into(), "file:2".into()]).unwrap();
+        assert_eq!((rows.len(), selected), (2, 0));
+        let Err(error) = load(&["invalid-revision".into(), "file:0".into()]) else {
+            panic!("expected Git to reject the revision");
+        };
+        assert!(error.contains("bad revision"), "{error}");
         let (rows, selected) = load(&["file:2".into()]).unwrap();
         assert_eq!((rows.len(), selected), (2, 0));
         let (rows, selected) = load(&["--".into(), "file:2".into()]).unwrap();
