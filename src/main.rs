@@ -438,6 +438,7 @@ fn run<B: ratatui::backend::Backend>(
         app.start_interchanges();
         let timeout = if app.opening_reflog()
             || app.searching_quote()
+            || app.diagnosing_editor_path()
             || app.keyboard_layout_hint.is_some_and(|hint| hint.flashing)
         {
             Duration::from_millis(25)

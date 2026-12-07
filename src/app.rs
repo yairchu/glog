@@ -3791,6 +3791,10 @@ impl App {
         self.pending_quote.is_some()
     }
 
+    pub(crate) fn diagnosing_editor_path(&self) -> bool {
+        self.editor_diagnosis.is_some()
+    }
+
     pub(crate) fn cancel_stale_quote_search(&mut self) -> bool {
         let stale = self.pending_quote.as_ref().is_some_and(|pending| {
             self.mode != Mode::Show
