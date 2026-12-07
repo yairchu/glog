@@ -1579,6 +1579,35 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn blame_prefers_exact_colon_paths_with_revision_ranges() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("file", "first\nsecond\nthird\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add base file"]);
+        fs::write("file:2", "literal file\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add literal path"]);
+        git(&["commit", "-qm", "advance HEAD", "--allow-empty"]);
+
+        for range in ["HEAD~2..HEAD~1", "HEAD~2...HEAD~1", "HEAD~1.."] {
+            let (rows, selected) = load(&[range.into(), "file:2".into()]).unwrap();
+            assert_eq!(
+                code(rows[selected].blame().unwrap()),
+                "literal file",
+                "{range}"
+            );
+            assert_eq!(selected, 0, "{range}");
+
+            let (rows, selected) = load(&[range.into(), "file:3".into()]).unwrap();
+            assert_eq!(code(rows[selected].blame().unwrap()), "third", "{range}");
+            assert_eq!(selected, 2, "{range}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn working_tree_blame_prefers_exact_paths_after_normalization() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
