@@ -4,6 +4,7 @@
 use std::{
     collections::HashMap,
     io::Write,
+    path::{self, Component, PathBuf},
     process::Stdio,
     sync::{Arc, OnceLock},
 };
@@ -713,7 +714,20 @@ fn blame_file_exists(revision: Option<&str>, path: &str) -> Result<bool, String>
         if cfg!(windows) {
             return Ok(false);
         }
-        return match std::fs::symlink_metadata(path) {
+        // Git collapses parent components before looking up the path, even
+        // when the canceled component does not exist on disk.
+        let absolute =
+            path::absolute(path).map_err(|error| format!("could not resolve {path:?}: {error}"))?;
+        let mut normalized = PathBuf::new();
+        for component in absolute.components() {
+            match component {
+                Component::ParentDir => {
+                    normalized.pop();
+                }
+                _ => normalized.push(component),
+            }
+        }
+        return match std::fs::symlink_metadata(normalized) {
             Ok(metadata) => Ok(metadata.is_file() || metadata.is_symlink()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(format!("could not inspect {path:?}: {error}")),
