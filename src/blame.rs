@@ -723,7 +723,19 @@ fn blame_path_exists(revision: Option<&str>, path: &str) -> Result<bool, String>
     let path = std::path::Path::new(path);
     let spec = if path.is_absolute() {
         let root = git::repository_root()?;
-        let Ok(relative) = path.strip_prefix(root) else {
+        // Match Git's lexical path handling without requiring the historical
+        // file to exist in the working tree.
+        let mut normalized = std::path::PathBuf::new();
+        for component in path.components() {
+            if component == std::path::Component::ParentDir {
+                if !normalized.pop() {
+                    return Ok(false);
+                }
+            } else {
+                normalized.push(component);
+            }
+        }
+        let Ok(relative) = normalized.strip_prefix(root) else {
             return Ok(false);
         };
         let relative = relative
