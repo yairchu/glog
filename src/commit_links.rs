@@ -555,9 +555,10 @@ mod tests {
         git(&["init", "-q"]);
         std::fs::create_dir("src").unwrap();
         std::fs::write("src/rules.txt", "first\nhistorical second\n").unwrap();
-        std::fs::write("file with spaces.txt", "historical file\n").unwrap();
-        let revision =
-            commit("See (src/rules.txt:2), `file with spaces.txt`, src, and missing.txt:2.");
+        std::fs::write("file with spaces.txt", "historical file\nhistorical line\n").unwrap();
+        let revision = commit(
+            "See (src/rules.txt:2), `file with spaces.txt`, `file with spaces.txt`:2, src, and missing.txt:2.",
+        );
         std::fs::write("src/rules.txt", "changed\n").unwrap();
         std::fs::remove_file("file with spaces.txt").unwrap();
         std::fs::write("missing.txt", "added later\n").unwrap();
@@ -568,6 +569,7 @@ mod tests {
         for (path, line, selected, text) in [
             ("src/rules.txt", Some(2), 1, "historical second"),
             ("file with spaces.txt", None, 0, "historical file"),
+            ("file with spaces.txt", Some(2), 1, "historical line"),
         ] {
             terminal
                 .draw(|frame| crate::ui::draw(frame, &mut app))
@@ -576,7 +578,7 @@ mod tests {
                 .visible_show_links
                 .iter()
                 .filter(|(_, target)| matches!(target, Target::File { .. }));
-            assert_eq!(files.clone().count(), 2);
+            assert_eq!(files.clone().count(), 3);
             let (rect, _) = files
                 .find(|(_, target)| {
                     *target
