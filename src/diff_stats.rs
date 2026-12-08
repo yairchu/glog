@@ -93,6 +93,8 @@ pub fn count(patch: &str) -> Option<TextCounts> {
     let mut in_hunk = false;
     for line in patch.lines() {
         let line = ansi::plain(line);
+        // Whitespace-error coloring can put a reset after the carriage return.
+        let line = line.strip_suffix('\r').unwrap_or(&line);
         if line.starts_with("@@@") {
             return None;
         }
