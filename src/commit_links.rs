@@ -714,6 +714,30 @@ mod tests {
     }
 
     #[test]
+    fn binary_file_links_preview_blob_bytes_when_textconv_outputs_nul() {
+        use crate::pager::PagerView;
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&[
+            "config",
+            "diff.converted.textconv",
+            r"printf 'wrong\000bytes'",
+        ]);
+        std::fs::write(".gitattributes", "sample.txt diff=converted\n").unwrap();
+        std::fs::write("sample.txt", "source\n").unwrap();
+        let revision = commit("See sample.txt.");
+
+        let mut app = git::load_show_app(&[revision]).unwrap();
+        app.follow_link(&Target::File {
+            path: "sample.txt".into(),
+            line: None,
+        });
+        let preview = app.range_diff_view.as_mut().expect("binary file preview");
+        assert!(preview.find("73 6f 75 72 63 65 0a", false));
+    }
+
+    #[test]
     fn file_links_use_binary_attributes_from_the_linked_commit() {
         use crate::pager::PagerView;
         let directory = TestDirectory::new();
