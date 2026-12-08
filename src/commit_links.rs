@@ -738,6 +738,54 @@ mod tests {
     }
 
     #[test]
+    fn large_binary_file_links_skip_textconv_without_a_driver() {
+        use crate::pager::PagerView;
+
+        // Run the fixture with Git tracing scoped to its own test process.
+        const TRACE_FIXTURE: &str = "GLOG_TEST_TRACE_BINARY_PREVIEW";
+        if std::env::var_os(TRACE_FIXTURE).is_none() {
+            let directory = TestDirectory::new();
+            let trace = directory.path().join("git-trace");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .current_dir(directory.path())
+                .args([
+                    "--exact",
+                    "commit_links::tests::large_binary_file_links_skip_textconv_without_a_driver",
+                ])
+                .env(TRACE_FIXTURE, "1")
+                .env("GIT_TRACE", &trace)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let trace = std::fs::read_to_string(trace).unwrap();
+            assert!(trace.contains("cat-file blob"));
+            assert!(!trace.lines().any(|line| {
+                line.contains("cat-file --textconv") && line.contains(":large.bin")
+            }));
+            return;
+        }
+
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write(".gitattributes", "large.bin -diff\n").unwrap();
+        let mut bytes = vec![0xab; 128 * 1024];
+        bytes[4096..].fill(0xcd);
+        std::fs::write("large.bin", bytes).unwrap();
+        let revision = commit("See large.bin.");
+
+        let mut app = git::load_show_app(&[revision]).unwrap();
+        app.follow_link(&Target::File {
+            path: "large.bin".into(),
+            line: None,
+        });
+        let preview = app.range_diff_view.as_mut().expect("binary file preview");
+        assert!(preview.find("ab ab ab", false));
+        assert!(preview.find("showing the first 4096 bytes.", false));
+        assert!(!preview.find("cd cd cd", false));
+    }
+
+    #[test]
     fn file_links_use_binary_attributes_from_the_linked_commit() {
         use crate::pager::PagerView;
         let directory = TestDirectory::new();
