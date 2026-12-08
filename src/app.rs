@@ -393,6 +393,9 @@ pub struct App {
     pub show_stat: bool,
     pub code_stats: bool,
     pub code_stats_button: Option<ratatui::layout::Rect>,
+    pub stat_unit: crate::diff_stats::Unit,
+    pub stat_unit_button: Option<ratatui::layout::Rect>,
+    text_counts: crate::code_stats::BackgroundCounts<Vec<u8>, crate::diff_stats::TextCounts>,
     code_counts: crate::code_stats::ShowCounts,
     // Status shares show_stat, so it can change while Show's rows are hidden.
     show_rows_stat: bool,
@@ -529,6 +532,9 @@ impl App {
             show_stat: false,
             code_stats: false,
             code_stats_button: None,
+            stat_unit: Default::default(),
+            stat_unit_button: None,
+            text_counts: Default::default(),
             code_counts: Default::default(),
             show_rows_stat: false,
             stat_bookmark: None,
@@ -867,6 +873,7 @@ impl App {
         });
         view.enable_images(self.images.enabled);
         view.set_code_stats(self.code_stats);
+        view.set_stat_unit(self.stat_unit);
         if view.show_stat != self.show_stat {
             view.toggle_stat();
         }
@@ -2134,6 +2141,7 @@ impl App {
         }
         self.show_search_location = None;
         self.show_files = diff::file_sections(&self.show_text);
+        self.text_counts = Default::default();
         self.code_counts = Default::default();
         self.raw_untracked_files = self
             .show_files
@@ -2686,8 +2694,29 @@ impl App {
 
     pub fn toggle_code_stats(&mut self) {
         self.code_stats = !self.code_stats;
+        self.stat_unit = crate::diff_stats::Unit::Lines;
         if let Some(view) = &mut self.status_view {
+            view.set_stat_unit(self.stat_unit);
             view.set_code_stats(self.code_stats);
+        }
+        self.rebuild_show_rows_preserving_cursor();
+    }
+
+    pub fn cycle_stat_unit(&mut self) {
+        self.code_stats = false;
+        if let Some(view) = &mut self.status_view {
+            view.set_code_stats(false);
+        }
+        self.set_stat_unit(self.stat_unit.next());
+    }
+
+    pub(crate) fn set_stat_unit(&mut self, unit: crate::diff_stats::Unit) {
+        if self.stat_unit == unit {
+            return;
+        }
+        self.stat_unit = unit;
+        if let Some(view) = &mut self.status_view {
+            view.set_stat_unit(unit);
         }
         self.rebuild_show_rows_preserving_cursor();
     }
@@ -2699,6 +2728,7 @@ impl App {
             changed |= child.poll_code_counts();
         }
         changed |= self.code_counts.poll();
+        changed |= self.text_counts.poll();
         if changed {
             self.rebuild_show_rows_preserving_cursor();
         }
@@ -2717,18 +2747,25 @@ impl App {
                 .any(|child| child.code_stats && child.counting_code())
     }
 
+    pub fn counting_text(&self) -> bool {
+        self.stat_unit != crate::diff_stats::Unit::Lines
+            && (self.text_counts.counting()
+                || self.submodules.values().any(|child| child.counting_text()))
+    }
+
     /// Wait for code counts, as if `poll_code_counts` ran once they completed.
     #[cfg(test)]
     pub fn settle_code_counts(&mut self) {
         loop {
             let mut settled = false;
             for child in self.submodules.values_mut() {
-                if child.counting_code() {
+                if child.counting_code() || child.counting_text() {
                     child.settle_code_counts();
                     settled = true;
                 }
             }
             settled |= self.code_counts.settle();
+            settled |= self.text_counts.settle();
             if !settled {
                 break;
             }
@@ -2752,13 +2789,38 @@ impl App {
         }
     }
 
-    fn file_counts(&self, file: &FileSection) -> (usize, usize) {
+    fn file_counts(&self, file: &FileSection) -> Option<crate::diff_stats::Tally> {
+        if self.stat_unit != crate::diff_stats::Unit::Lines {
+            return self.text_counts.get(&file.key)?.get(self.stat_unit);
+        }
         if self.code_stats {
             if let Some(counts) = self.code_counts.get(&file.key) {
-                return (counts.additions, counts.deletions);
+                return Some(counts.into());
             }
         }
-        (file.additions, file.deletions)
+        Some(
+            crate::code_stats::Counts {
+                additions: file.additions,
+                deletions: file.deletions,
+            }
+            .into(),
+        )
+    }
+
+    fn sum_file_counts<'a>(
+        &self,
+        files: impl IntoIterator<Item = &'a FileSection>,
+    ) -> (crate::diff_stats::Tally, bool) {
+        files.into_iter().fold(
+            (crate::diff_stats::Tally::default(), false),
+            |(mut total, partial), file| match self.file_counts(file) {
+                Some(counts) => {
+                    total.add(counts);
+                    (total, partial)
+                }
+                None => (total, true),
+            },
+        )
     }
 
     fn rebuild_show_rows(&mut self) {
@@ -2797,13 +2859,50 @@ impl App {
                 continue;
             };
             let filters = self.file_filters.within(&file.path_bytes);
-            if child.file_filters != filters || child.code_stats != self.code_stats {
+            if child.file_filters != filters
+                || child.code_stats != self.code_stats
+                || child.stat_unit != self.stat_unit
+            {
                 child.file_filters = filters;
                 child.code_stats = self.code_stats;
+                child.stat_unit = self.stat_unit;
                 child.rebuild_show_rows();
             }
         }
         let lines: Vec<_> = self.show_text.lines().collect();
+        if self.show_stat
+            && self.stat_unit != crate::diff_stats::Unit::Lines
+            && !self.text_counts.counting()
+        {
+            let (keys, patches): (Vec<_>, Vec<_>) = self
+                .show_files
+                .iter()
+                .filter(|file| {
+                    !self.file_filters.hides(file) && self.text_counts.missing(&file.key)
+                })
+                .map(|file| {
+                    let patch = (file.submodule.is_none()
+                        && file.lazy_untracked_path.is_none()
+                        && (file.additions > 0 || file.deletions > 0))
+                        .then(|| lines[file.start..file.end].join("\n"));
+                    (file.key.clone(), patch)
+                })
+                .unzip();
+            self.text_counts.spawn(keys, move |cancel| {
+                patches
+                    .iter()
+                    .map(|patch| {
+                        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                            return None;
+                        }
+                        match patch {
+                            Some(patch) => crate::diff_stats::count(patch),
+                            None => Some(crate::diff_stats::TextCounts::default()),
+                        }
+                    })
+                    .collect()
+            });
+        }
         let mut rows = Vec::new();
         let mut source = 0;
         let groups = if self.show_stat {
@@ -2842,15 +2941,13 @@ impl App {
                             .map(|file| &file.path_bytes)
                             .collect::<HashSet<_>>()
                             .len();
-                        let additions: usize =
-                            files.iter().map(|file| self.file_counts(file).0).sum();
-                        let deletions: usize =
-                            files.iter().map(|file| self.file_counts(file).1).sum();
+                        let (total, partial) = self.sum_file_counts(files);
                         rows.push(ShowRow {
                             text: format!(
-                                "▶ {} ({count} file{}) | +{additions} −{deletions}",
+                                "▶ {} ({count} file{}) | {total}{}",
                                 diff::display_path(&group.path),
-                                if count == 1 { "" } else { "s" }
+                                if count == 1 { "" } else { "s" },
+                                if partial { " (partial)" } else { "" }
                             ),
                             source: file.start,
                             file: Some(file_index),
@@ -2886,8 +2983,16 @@ impl App {
                 }) {
                     "binary".to_owned()
                 } else {
-                    let (added, deleted) = self.file_counts(file);
-                    format!("+{added} −{deleted}")
+                    self.file_counts(file).map_or_else(
+                        || {
+                            if self.text_counts.missing(&file.key) {
+                                "counting…".to_owned()
+                            } else {
+                                "statistics unavailable".to_owned()
+                            }
+                        },
+                        |counts| counts.to_string(),
+                    )
                 };
                 rows.push(ShowRow {
                     text: format!(
@@ -3002,17 +3107,24 @@ impl App {
                 .map(|file| file.path_bytes.as_slice())
                 .collect::<HashSet<_>>()
                 .len();
-            let additions: usize = visible.iter().map(|file| self.file_counts(file).0).sum();
-            let deletions: usize = visible.iter().map(|file| self.file_counts(file).1).sum();
+            let (total, partial) = self.sum_file_counts(visible.iter().copied());
             let mut text = format!(" {count} file{} changed", if count == 1 { "" } else { "s" });
-            for (count, change, sign) in
-                [(additions, "insertion", '+'), (deletions, "deletion", '-')]
-            {
-                if count != 0 || (additions == 0 && deletions == 0) {
-                    text.push_str(&format!(
-                        ", {count} {change}{}({sign})",
-                        if count == 1 { "" } else { "s" }
-                    ));
+            if total.net_only {
+                text.push_str(&format!(", {total}"));
+            } else {
+                let crate::code_stats::Counts {
+                    additions,
+                    deletions,
+                } = total.counts;
+                for (count, change, sign) in
+                    [(additions, "insertion", '+'), (deletions, "deletion", '-')]
+                {
+                    if count != 0 || (additions == 0 && deletions == 0) {
+                        text.push_str(&format!(
+                            ", {count} {change}{}({sign})",
+                            if count == 1 { "" } else { "s" }
+                        ));
+                    }
                 }
             }
             if visible
@@ -3026,6 +3138,15 @@ impl App {
             }
             if self.code_stats {
                 text.push_str(" (code stats)");
+            } else if self.stat_unit != crate::diff_stats::Unit::Lines {
+                text.push_str(&format!(" ({})", self.stat_unit.label()));
+            }
+            if partial {
+                text.push_str(if self.counting_text() {
+                    " (counting…)"
+                } else {
+                    " (partial)"
+                });
             }
             rows.push(ShowRow {
                 text,
@@ -3419,6 +3540,7 @@ impl App {
                     self.show_text = lines.join("\n");
                     self.show_text.push('\n');
                     self.show_files = diff::file_sections(&self.show_text);
+                    self.text_counts = Default::default();
                     self.code_counts = Default::default();
                     self.expanded_folds.insert(path.clone());
                     self.status = None;
@@ -4076,10 +4198,12 @@ impl App {
     /// view replacing this one. Only the active view is drawn and polled.
     fn hand_over(&mut self, view: &mut App) {
         view.exit_on_esc = self.exit_on_esc;
-        if view.code_stats != self.code_stats {
+        if view.code_stats != self.code_stats || view.stat_unit != self.stat_unit {
             view.code_stats = self.code_stats;
+            view.stat_unit = self.stat_unit;
             if let Some(status) = &mut view.status_view {
                 status.set_code_stats(self.code_stats);
+                status.set_stat_unit(self.stat_unit);
             }
             view.rebuild_show_rows_preserving_cursor();
         }

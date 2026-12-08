@@ -16,6 +16,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.type_buttons.clear();
     app.file_filter_buttons.clear();
     app.code_stats_button = None;
+    app.stat_unit_button = None;
     app.branch_diff_button = None;
     app.visible_show_links.clear();
     app.visible_log_urls.clear();
@@ -230,7 +231,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             } else {
                 ""
             };
-            format!("h help  q quit  ↑/k ↓/j  e edit  Enter show/fold  s summary  C code stats  Shift-←/→ commit{pan}  Tab Log  Esc Log  Ctrl-L redraw · WATCH")
+            format!("h help  q quit  ↑/k ↓/j  e edit  Enter show/fold  s summary  U stats unit  C code stats  Shift-←/→ commit{pan}  Tab Log  Esc Log  Ctrl-L redraw · WATCH")
         })
     } else if let Some(message) = app.message() {
         message.to_owned()
@@ -818,6 +819,10 @@ const HELP_ROWS: &[HelpRow] = &[
     detail(
         "C",
         "toggle code / all-line statistics (Show/Status summaries)",
+    ),
+    detail(
+        "U",
+        "cycle line, Unicode word, and character statistics (Show/Status)",
     ),
     (
         "s",
@@ -1839,7 +1844,7 @@ fn draw_file_filters(
     } else if app.code_stats {
         "[C code stats] "
     } else {
-        "[C all lines] "
+        "[C code] "
     };
     let width = Span::raw(label).width().min(usize::from(area.width)) as u16;
     let button = Rect::new(area.x, area.y, width, area.height.min(1));
@@ -1848,6 +1853,16 @@ fn draw_file_filters(
         button,
     );
     app.code_stats_button = Some(button);
+    let area = Rect::new(area.x + width, area.y, area.width - width, area.height);
+    let progress = if app.counting_text() { "…" } else { "" };
+    let label = format!("[U {}{progress}] ", app.stat_unit.label());
+    let width = Span::raw(&label).width().min(usize::from(area.width)) as u16;
+    let button = Rect::new(area.x, area.y, width, area.height.min(1));
+    frame.render_widget(
+        Paragraph::new(label).style(Style::default().fg(Color::Cyan).bg(Color::DarkGray)),
+        button,
+    );
+    app.stat_unit_button = Some(button);
     let area = Rect::new(area.x + width, area.y, area.width - width, area.height);
     let hidden = app.hidden_file_count();
     let label = if hidden == 0 {
@@ -3741,6 +3756,67 @@ mod tests {
             &mut app,
         );
         assert!(!app.code_stats);
+    }
+
+    #[test]
+    fn show_switches_summary_units_with_the_key_and_button() {
+        use crate::diff_stats::Unit;
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Show;
+        app.show_stat = true;
+        app.show_text = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n-the e\u{301} rule\n+the e\u{301} rule!\n context\n".into();
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert_eq!(app.show_rows[0].text, "▶ a | +1 −1");
+        let press = |app: &mut App| {
+            handle(Event::Key(KeyEvent::from(KeyCode::Char('U'))), app);
+            app.settle_code_counts();
+        };
+        press(&mut app);
+        assert_eq!(app.stat_unit, Unit::Words);
+        assert_eq!(app.show_rows[0].text, "▶ a | +0 −0");
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let button = app.stat_unit_button.unwrap();
+        handle(
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: button.x,
+                row: button.y,
+                modifiers: KeyModifiers::NONE,
+            }),
+            &mut app,
+        );
+        app.settle_code_counts();
+        assert_eq!(app.stat_unit, Unit::Characters);
+        assert_eq!(app.show_rows[0].text, "▶ a | +1 −0");
+        assert!(app.show_rows.last().unwrap().text.ends_with("(characters)"));
+        press(&mut app);
+        assert_eq!(app.stat_unit, Unit::Lines);
+        assert_eq!(app.show_rows[0].text, "▶ a | +1 −1");
+    }
+
+    #[test]
+    fn stat_summary_switches_totals_to_net_when_a_file_hits_the_limit() {
+        use crate::diff_stats::Unit;
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Show;
+        app.show_stat = true;
+        app.show_text = format!(
+            "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-{}\n+{}\n\
+             diff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n-old!\n+old\n",
+            "a".repeat(600),
+            "b".repeat(900)
+        );
+        app.ensure_show_rows();
+        app.set_stat_unit(Unit::Characters);
+        app.settle_code_counts();
+        assert_eq!(app.show_rows[0].text, "▶ a | net +300");
+        assert_eq!(app.show_rows[1].text, "▶ b | +0 −1");
+        assert_eq!(
+            app.show_rows[2].text,
+            " 2 files changed, net +299 (characters)"
+        );
     }
 
     #[test]

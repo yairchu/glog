@@ -279,6 +279,10 @@ fn apply(event: Event, app: &mut App) {
             app.request_editor();
             return;
         }
+        if key.code == KeyCode::Char('U') && matches!(app.mode, Mode::Show | Mode::Status) {
+            app.cycle_stat_unit();
+            return;
+        }
         if app.mode == Mode::Status {
             if key.code == KeyCode::Char('C') {
                 app.toggle_code_stats();
@@ -491,6 +495,13 @@ fn apply(event: Event, app: &mut App) {
             return;
         }
         if app.mode == Mode::Show && mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            if app
+                .stat_unit_button
+                .is_some_and(|rect| rect.contains((mouse.column, mouse.row).into()))
+            {
+                app.cycle_stat_unit();
+                return;
+            }
             if app
                 .code_stats_button
                 .is_some_and(|rect| rect.contains((mouse.column, mouse.row).into()))

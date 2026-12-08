@@ -333,23 +333,38 @@ impl std::fmt::Display for WorkingTreeSummary {
 
 // Count without building or formatting a patch. Keep memory bounded even for
 // large generated text files, and use the patch renderer's binary sniff limit.
-fn untracked_stats(path: &std::path::Path) -> io::Result<String> {
+#[derive(Clone, Debug)]
+enum Stat {
+    Text(crate::code_stats::Counts),
+    Detail(String),
+}
+
+impl std::fmt::Display for Stat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(counts) => write!(f, "+{} −{}", counts.additions, counts.deletions),
+            Self::Detail(detail) => f.write_str(detail),
+        }
+    }
+}
+
+fn untracked_stats(path: &std::path::Path) -> io::Result<Stat> {
     let metadata = std::fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() {
         let target = std::fs::read_link(path)?;
         return untracked_stream_stats(target.as_os_str().as_encoded_bytes());
     }
     if !metadata.is_file() {
-        return Ok("contents not loaded".into());
+        return Ok(Stat::Detail("contents not loaded".into()));
     }
     untracked_stream_stats(std::fs::File::open(path)?)
 }
 
-fn untracked_stream_stats(mut reader: impl Read) -> io::Result<String> {
+fn untracked_stream_stats(mut reader: impl Read) -> io::Result<Stat> {
     let mut prefix = Vec::with_capacity(8_000);
     reader.by_ref().take(8_000).read_to_end(&mut prefix)?;
     if prefix.contains(&0) {
-        return Ok("binary".into());
+        return Ok(Stat::Detail("binary".into()));
     }
     let mut lines = prefix.iter().filter(|&&byte| byte == b'\n').count();
     let mut last = prefix.last().copied();
@@ -369,7 +384,10 @@ fn untracked_stream_stats(mut reader: impl Read) -> io::Result<String> {
         last = Some(buffer[count - 1]);
     }
     lines += usize::from(last.is_some_and(|byte| byte != b'\n'));
-    Ok(format!("+{lines} −0"))
+    Ok(Stat::Text(crate::code_stats::Counts {
+        additions: lines,
+        deletions: 0,
+    }))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -522,8 +540,10 @@ pub struct StatusView {
     pub show_stat: bool,
     code_stats: bool,
     /// Ordinary statistics, which code counts replace once read.
-    stats: HashMap<Key, String>,
+    stats: HashMap<Key, Stat>,
     code_counts: crate::code_stats::BackgroundCounts<Key>,
+    stat_unit: crate::diff_stats::Unit,
+    text_counts: crate::code_stats::BackgroundCounts<Key, crate::diff_stats::TextCounts>,
     expanded_folds: HashSet<Key>,
     collapsed_files: HashSet<Key>,
     stat_bookmark: Option<Row>,
@@ -686,6 +706,7 @@ impl StatusView {
             // Like Show, nested views open as summaries; files expand individually.
             show_stat: true,
             code_stats: self.code_stats,
+            stat_unit: self.stat_unit,
             images_enabled: self.images_enabled,
             nested: true,
             ..Self::default()
@@ -754,7 +775,7 @@ impl StatusView {
         &self,
         snapshot: &Snapshot,
         failed: &mut HashSet<Key>,
-    ) -> Result<HashMap<Key, String>, String> {
+    ) -> Result<HashMap<Key, Stat>, String> {
         let mut stats = HashMap::new();
         for entry in snapshot
             .entries
@@ -765,7 +786,7 @@ impl StatusView {
                 Ok(detail) => detail,
                 Err(error) => {
                     failed.insert(entry.key.clone());
-                    format!("statistics unavailable: {error}")
+                    Stat::Detail(format!("statistics unavailable: {error}"))
                 }
             };
             stats.insert(entry.key.clone(), detail);
@@ -820,9 +841,12 @@ impl StatusView {
                 stats.insert(
                     entry.key.clone(),
                     if binary {
-                        "binary".into()
+                        Stat::Detail("binary".into())
                     } else {
-                        format!("+{added} −{deleted}")
+                        Stat::Text(crate::code_stats::Counts {
+                            additions: added,
+                            deletions: deleted,
+                        })
                     },
                 );
             }
@@ -833,12 +857,78 @@ impl StatusView {
     /// The statistics shown for a file: its code counts once read, if enabled.
     fn stat(&self, key: &Key) -> Option<String> {
         let stats = self.stats.get(key)?;
-        Some(
-            match self.code_counts.get(key).filter(|_| self.code_stats) {
-                Some(counts) => format!("+{} −{}", counts.additions, counts.deletions),
-                None => stats.clone(),
-            },
-        )
+        let Stat::Text(lines) = stats else {
+            return Some(stats.to_string());
+        };
+        if self.stat_unit == crate::diff_stats::Unit::Lines {
+            let counts = self
+                .code_counts
+                .get(key)
+                .filter(|_| self.code_stats)
+                .unwrap_or(*lines);
+            return Some(Stat::Text(counts).to_string());
+        }
+        Some(if *lines == crate::code_stats::Counts::default() {
+            stats.to_string()
+        } else if let Some(counts) = self
+            .text_counts
+            .get(key)
+            .and_then(|counts| counts.get(self.stat_unit))
+        {
+            counts.to_string()
+        } else if key.group != Group::Conflicts && self.text_counts.missing(key) {
+            "counting…".into()
+        } else {
+            "statistics unavailable".into()
+        })
+    }
+
+    fn request_text_counts(&mut self) {
+        if self.stat_unit == crate::diff_stats::Unit::Lines || self.text_counts.counting() {
+            return;
+        }
+        let entries: Vec<_> = self.snapshot.entries.iter().filter(|entry| {
+            let key = &entry.key;
+            key.group != Group::Conflicts
+                && matches!(self.stats.get(key), Some(Stat::Text(counts)) if *counts != Default::default())
+                && self.text_counts.missing(key)
+        }).cloned().collect();
+        let keys = entries.iter().map(|entry| entry.key.clone()).collect();
+        let root = self.root.clone();
+        #[cfg(test)]
+        let patch_reads = self.patch_reads.clone();
+        self.text_counts.spawn(keys, move |cancel| {
+            let repository = crate::git::Repository::checked_out(root.clone());
+            let is_submodule = |entry: &Entry| {
+                entry.key.group != Group::Untracked && entry.submodule_state().is_some()
+            };
+            let mut eligible = patch_stats_eligible(&root, &entries, &repository, true);
+            eligible.retain(|entry| !is_submodule(entry));
+            let patches = read_stat_patches(
+                &root,
+                &eligible,
+                cancel,
+                #[cfg(test)]
+                &patch_reads,
+            );
+            let counts: HashMap<_, _> = patches
+                .into_iter()
+                .map(|(key, patch)| {
+                    let counts = crate::diff_stats::count(&patch);
+                    (key, counts)
+                })
+                .collect();
+            entries
+                .iter()
+                .map(|entry| {
+                    if is_submodule(entry) {
+                        Some(crate::diff_stats::TextCounts::default())
+                    } else {
+                        counts.get(&entry.key).copied().flatten()
+                    }
+                })
+                .collect()
+        });
     }
 
     /// Count code in files that changed since their last count, off the UI thread.
@@ -879,11 +969,18 @@ impl StatusView {
         for child in self.submodules.values_mut() {
             changed |= child.poll_code_counts();
         }
+        for child in self.recorded_submodules.values_mut() {
+            if let Ok(view) = &mut child.view {
+                changed |= view.poll_code_counts();
+            }
+        }
         changed |= self.code_counts.poll();
+        changed |= self.text_counts.poll();
         if changed {
             self.rebuild();
             // Count files that changed during this count.
             self.request_code_counts();
+            self.request_text_counts();
         }
         changed
     }
@@ -923,6 +1020,22 @@ impl StatusView {
             child.set_code_stats(enabled);
         }
         self.request_code_counts();
+        self.rebuild();
+    }
+    pub fn set_stat_unit(&mut self, unit: crate::diff_stats::Unit) {
+        if self.stat_unit == unit {
+            return;
+        }
+        self.stat_unit = unit;
+        for child in self.submodules.values_mut() {
+            child.set_stat_unit(unit);
+        }
+        for child in self.recorded_submodules.values_mut() {
+            if let Ok(view) = &mut child.view {
+                view.set_stat_unit(unit);
+            }
+        }
+        self.request_text_counts();
         self.rebuild();
     }
     pub fn toggle_stat(&mut self) {
@@ -1159,6 +1272,13 @@ impl StatusView {
         stats.extend(self.load_stats(&changed, &mut failed)?);
         self.code_counts
             .invalidate(changed.entries.iter().map(|entry| &entry.key));
+        self.text_counts.invalidate(
+            changed
+                .entries
+                .iter()
+                .map(|entry| &entry.key)
+                .chain(self.stats.keys().filter(|key| !stats.contains_key(*key))),
+        );
         // Retry failed reads even if file metadata has not changed.
         for key in failed {
             fingerprints.remove(&key);
@@ -1196,6 +1316,7 @@ impl StatusView {
         self.unloaded = false;
         self.sync_recorded_submodules();
         self.request_code_counts();
+        self.request_text_counts();
         self.rebuild();
         Ok(())
     }
@@ -1222,13 +1343,15 @@ impl StatusView {
                 let (old, new) = &commits;
                 let view = crate::git::show_submodule(Some(&parent), &entry.raw_path, old, new)
                     .map(|(repository, text)| {
-                        Box::new(crate::app::App::submodule_diff(
+                        let mut view = Box::new(crate::app::App::submodule_diff(
                             repository,
                             old,
                             new,
                             text,
                             self.images_enabled,
-                        ))
+                        ));
+                        view.set_stat_unit(self.stat_unit);
+                        view
                     });
                 RecordedSubmodule { commits, view }
             });
@@ -1677,6 +1800,15 @@ impl StatusView {
         } else if self.code_stats {
             heading.push(Span::raw(" · Code stats [C]"));
         }
+        if self.stat_unit != crate::diff_stats::Unit::Lines {
+            let unit = self.stat_unit.label();
+            let progress = if self.text_counts.counting() {
+                "…"
+            } else {
+                ""
+            };
+            heading.push(Span::raw(format!(" · {unit}{progress} [U]")));
+        }
         for operation in &snapshot.state.operations {
             heading.push(Span::raw(" · "));
             let start = heading.len();
@@ -1786,12 +1918,49 @@ fn code_counts(
     #[cfg(test)] patch_reads: &std::sync::atomic::AtomicUsize,
 ) -> Vec<Option<crate::code_stats::Counts>> {
     let repository = crate::git::Repository::checked_out(root.to_owned());
-    let entries = code_stats_eligible(root, all, &repository);
+    let entries = patch_stats_eligible(root, all, &repository, false);
+    let patches = read_stat_patches(
+        root,
+        &entries,
+        cancel,
+        #[cfg(test)]
+        patch_reads,
+    );
+    let sections: Vec<_> = patches
+        .iter()
+        .map(|(_, patch)| crate::diff::file_sections(patch))
+        .collect();
+    let (keys, requests): (Vec<_>, Vec<_>) = patches
+        .iter()
+        .zip(&sections)
+        .filter_map(|((key, patch), files)| match &files[..] {
+            [file] => Some((key.clone(), (patch.as_str(), file))),
+            _ => None,
+        })
+        .unzip();
+    let counts: HashMap<_, _> = keys
+        .into_iter()
+        .zip(crate::code_stats::count_all(&requests, &repository, cancel))
+        .collect();
+    all.iter()
+        .map(|entry| counts.get(&entry.key).copied().flatten())
+        .collect()
+}
+
+fn read_stat_patches(
+    root: &Path,
+    entries: &[&Entry],
+    cancel: &AtomicBool,
+    #[cfg(test)] patch_reads: &std::sync::atomic::AtomicUsize,
+) -> Vec<(Key, String)> {
     let mut patches = Vec::new();
     for entry in entries
         .iter()
         .filter(|entry| entry.key.group == Group::Untracked)
     {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return patches;
+        }
         #[cfg(test)]
         patch_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Ok(patch) = crate::git::show_untracked_in(root, &entry.raw_path) {
@@ -1826,6 +1995,9 @@ fn code_counts(
             chunks.last_mut().unwrap().push(*entry);
         }
         for chunk in chunks {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return patches;
+            }
             let mut command = diff_command_in(root, first);
             command.args(["--no-color", "--full-index", "--submodule=short", "--"]);
             for entry in &chunk {
@@ -1855,31 +2027,14 @@ fn code_counts(
             }
         }
     }
-    let sections: Vec<_> = patches
-        .iter()
-        .map(|(_, patch)| crate::diff::file_sections(patch))
-        .collect();
-    let (keys, requests): (Vec<_>, Vec<_>) = patches
-        .iter()
-        .zip(&sections)
-        .filter_map(|((key, patch), files)| match &files[..] {
-            [file] => Some((key.clone(), (patch.as_str(), file))),
-            _ => None,
-        })
-        .unzip();
-    let counts: HashMap<_, _> = keys
-        .into_iter()
-        .zip(crate::code_stats::count_all(&requests, &repository, cancel))
-        .collect();
-    all.iter()
-        .map(|entry| counts.get(&entry.key).copied().flatten())
-        .collect()
+    patches
 }
 
-fn code_stats_eligible<'a>(
+fn patch_stats_eligible<'a>(
     root: &Path,
     entries: &'a [Entry],
     repository: &crate::git::Repository,
+    include_symlinks: bool,
 ) -> Vec<&'a Entry> {
     // Combined conflict patches cannot be classified. Check source sizes
     // before rendering any patch, including collapsed untracked files.
@@ -1890,7 +2045,9 @@ fn code_stats_eligible<'a>(
             !matches!(entry.key.group, Group::Unstaged | Group::Untracked)
                 || match std::fs::symlink_metadata(root.join(&entry.raw_path)) {
                     Ok(metadata) => {
-                        metadata.is_file() && metadata.len() <= crate::code_stats::MAX_BYTES
+                        (metadata.is_file()
+                            || (include_symlinks && metadata.file_type().is_symlink()))
+                            && metadata.len() <= crate::code_stats::MAX_BYTES
                     }
                     Err(error) => error.kind() == io::ErrorKind::NotFound,
                 }
@@ -2005,6 +2162,46 @@ mod tests {
     }
 
     #[test]
+    fn text_stats_follow_staged_unstaged_and_untracked_edits() {
+        use crate::diff_stats::Unit;
+        use std::fs;
+        let dir = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(dir.path());
+        git(&["init", "-q"]);
+        fs::write("rules.txt", "the rule\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        fs::write("rules.txt", "the rule!\n").unwrap();
+        git(&["add", "."]);
+        fs::write("rules.txt", "the new rule!\n").unwrap();
+        fs::write("notes.txt", "e\u{301}\n").unwrap();
+        fs::write("binary", b"\0").unwrap();
+        let mut view = StatusView::load().unwrap();
+        let stats = |view: &StatusView, group, path: &str| {
+            view.stat(&Key {
+                group,
+                path: path.into(),
+            })
+            .unwrap()
+        };
+        view.set_stat_unit(Unit::Words);
+        assert!(view.text_counts.settle());
+        assert_eq!(view.code_stats_for("rules.txt"), ["+0 −0", "+1 −0"]);
+        assert_eq!(stats(&view, Group::Untracked, "notes.txt"), "+1 −0");
+        assert_eq!(stats(&view, Group::Untracked, "binary"), "binary");
+        view.set_stat_unit(Unit::Characters);
+        assert!(!view.text_counts.counting());
+        assert_eq!(view.code_stats_for("rules.txt"), ["+1 −0", "+4 −0"]);
+        assert_eq!(stats(&view, Group::Untracked, "notes.txt"), "+1 −0");
+        fs::write("notes.txt", "new notes\n").unwrap();
+        view.refresh().unwrap();
+        assert!(view.text_counts.settle());
+        assert_eq!(stats(&view, Group::Untracked, "notes.txt"), "+9 −0");
+        view.set_stat_unit(Unit::Lines);
+        assert_eq!(view.code_stats_for("rules.txt"), ["+1 −1", "+1 −1"]);
+    }
+
+    #[test]
     fn code_stats_skip_oversized_snapshots_before_loading_patches() {
         use std::fs;
         let directory = TestDirectory::new();
@@ -2041,7 +2238,12 @@ mod tests {
             if key.path == std::path::Path::new("small.py") {
                 assert_eq!(view.stat(&key).unwrap(), "+0 −0");
             } else {
-                assert_eq!(view.stat(&key).unwrap(), counts, "{}", key.path.display());
+                assert_eq!(
+                    view.stat(&key).unwrap(),
+                    counts.to_string(),
+                    "{}",
+                    key.path.display()
+                );
             }
         }
         assert_eq!(
@@ -2108,7 +2310,13 @@ mod tests {
                 ..StatusView::default()
             };
             let key = view.snapshot.entries[0].key.clone();
-            view.stats.insert(key.clone(), "+2 −0".into());
+            view.stats.insert(
+                key.clone(),
+                Stat::Text(crate::code_stats::Counts {
+                    additions: 2,
+                    deletions: 0,
+                }),
+            );
             view.rebuild();
             // The active outer view must apply this result to its copied rows.
             view.code_counts.spawn(vec![key], |_| {
@@ -2471,10 +2679,10 @@ mod tests {
             group: Group::Untracked,
             path: "unreadable.txt".into(),
         };
-        assert!(view.stats[&key].contains("unavailable"));
+        assert!(view.stats[&key].to_string().contains("unavailable"));
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         view.refresh().unwrap();
-        assert_eq!(view.stats[&key], "+1 −0");
+        assert_eq!(view.stats[&key].to_string(), "+1 −0");
         view.cursor = view
             .rows
             .iter()
@@ -2831,13 +3039,15 @@ mod tests {
             ("\n", "+1 −0"),
         ] {
             assert_eq!(
-                untracked_stream_stats(contents.as_bytes()).unwrap(),
+                untracked_stream_stats(contents.as_bytes())
+                    .unwrap()
+                    .to_string(),
                 expected
             );
         }
         let text = "line\n".repeat(40_000) + "tail";
         assert_eq!(
-            untracked_stream_stats(text.as_bytes()).unwrap(),
+            untracked_stream_stats(text.as_bytes()).unwrap().to_string(),
             "+40001 −0"
         );
         struct BinaryPrefix;
@@ -2848,7 +3058,10 @@ mod tests {
                 Ok(buffer.len())
             }
         }
-        assert_eq!(untracked_stream_stats(BinaryPrefix).unwrap(), "binary");
+        assert_eq!(
+            untracked_stream_stats(BinaryPrefix).unwrap().to_string(),
+            "binary"
+        );
     }
 
     #[test]
@@ -2892,7 +3105,11 @@ mod tests {
                     view.patches[&key].contains("Binary files"),
                     "{attributes}: stale patch"
                 );
-                assert_eq!(view.stats[&key], "binary", "{attributes}: stale statistics");
+                assert_eq!(
+                    view.stats[&key].to_string(),
+                    "binary",
+                    "{attributes}: stale statistics"
+                );
             }
             std::fs::remove_file(root.join(attributes)).unwrap();
             view.refresh().unwrap();
@@ -2902,7 +3119,7 @@ mod tests {
                     path: "nested/file.txt".into(),
                 };
                 assert!(!view.patches[&key].contains("Binary files"));
-                assert_eq!(view.stats[&key], "+1 −1");
+                assert_eq!(view.stats[&key].to_string(), "+1 −1");
             }
         }
     }
@@ -2985,7 +3202,8 @@ mod tests {
             view.stats[&Key {
                 group: Group::Untracked,
                 path: "new".into()
-            }],
+            }]
+                .to_string(),
             "+2 −0"
         );
     }
@@ -3308,7 +3526,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(entry.label, "renamed");
                 assert_eq!(
-                    view.stats[&entry.key],
+                    view.stats[&entry.key].to_string(),
                     format!("+{expected} −{expected}"),
                     "status={status_renames}, diff={diff_renames}, {path}"
                 );
@@ -3370,7 +3588,7 @@ mod tests {
             assert_eq!(files.len(), 1, "{group:?} {path}: {patch}");
             assert_eq!(files[0].path, path);
             assert_eq!((files[0].additions, files[0].deletions), (added, deleted));
-            assert_eq!(view.stats[&key], format!("+{added} −{deleted}"));
+            assert_eq!(view.stats[&key].to_string(), format!("+{added} −{deleted}"));
             if group == Group::Staged {
                 assert_eq!(entry.original.as_deref(), Some("old.txt"));
                 assert!(patch.contains("rename from old.txt"));
@@ -3420,7 +3638,7 @@ mod tests {
             assert_eq!(files.len(), 1, "{:?}: {patch}", entry.key.path);
             assert_eq!(files[0].path, entry.key.path);
             assert_eq!(
-                view.stats[&entry.key],
+                view.stats[&entry.key].to_string(),
                 format!("+{} −{}", files[0].additions, files[0].deletions)
             );
         }
@@ -3532,8 +3750,8 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(entries.len(), 2);
-        assert_eq!(view.stats[&entries[0].key], "+0 −1");
-        assert_eq!(view.stats[&entries[1].key], "+0 −2");
+        assert_eq!(view.stats[&entries[0].key].to_string(), "+0 −1");
+        assert_eq!(view.stats[&entries[1].key].to_string(), "+0 −2");
         assert_ne!(entries[0].key, entries[1].key);
         // Distinct names must also look distinct.
         for name in [r"caf\350.txt", r"caf\351.txt"] {
@@ -3600,7 +3818,7 @@ mod tests {
             group: Group::Unstaged,
             path: raw_path(b"caf\xe9.txt"),
         };
-        assert_eq!(view.stats[&key], "+0 −1");
+        assert_eq!(view.stats[&key].to_string(), "+0 −1");
         view.cursor = view
             .rows
             .iter()

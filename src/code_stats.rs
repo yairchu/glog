@@ -51,12 +51,12 @@ fn requests(files: &[(&str, &FileSection)], repository: &git::Repository) -> Vec
 pub type ShowCounts = BackgroundCounts<Vec<u8>>;
 
 /// Code-only counts of files by key, read off the UI thread.
-pub struct BackgroundCounts<K> {
-    counts: HashMap<K, Option<Counts>>,
-    read: Option<CountRead<K>>,
+pub struct BackgroundCounts<K, V = Counts> {
+    counts: HashMap<K, Option<V>>,
+    read: Option<CountRead<K, V>>,
 }
 
-impl<K> Default for BackgroundCounts<K> {
+impl<K, V> Default for BackgroundCounts<K, V> {
     fn default() -> Self {
         Self {
             counts: HashMap::new(),
@@ -65,23 +65,23 @@ impl<K> Default for BackgroundCounts<K> {
     }
 }
 
-struct CountRead<K> {
+struct CountRead<K, V> {
     keys: Vec<K>,
     /// Files that changed while being counted, to count again.
     stale: HashSet<K>,
-    receiver: mpsc::Receiver<Vec<Option<Counts>>>,
+    receiver: mpsc::Receiver<Vec<Option<V>>>,
     cancel: Arc<AtomicBool>,
 }
 
-impl<K> Drop for CountRead<K> {
+impl<K, V> Drop for CountRead<K, V> {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
 }
 
-impl<K: Clone + Eq + Hash> BackgroundCounts<K> {
+impl<K: Clone + Eq + Hash, V: Copy + Send + 'static> BackgroundCounts<K, V> {
     /// The counts of a file that could be classified.
-    pub fn get(&self, key: &K) -> Option<Counts> {
+    pub fn get(&self, key: &K) -> Option<V> {
         self.counts.get(key).copied().flatten()
     }
 
@@ -99,7 +99,7 @@ impl<K: Clone + Eq + Hash> BackgroundCounts<K> {
     pub fn spawn(
         &mut self,
         keys: Vec<K>,
-        count: impl FnOnce(&AtomicBool) -> Vec<Option<Counts>> + Send + 'static,
+        count: impl FnOnce(&AtomicBool) -> Vec<Option<V>> + Send + 'static,
     ) {
         if self.read.is_some() || keys.is_empty() {
             return;
@@ -145,7 +145,7 @@ impl<K: Clone + Eq + Hash> BackgroundCounts<K> {
     }
 
     /// A failed count leaves its files with their ordinary stats.
-    fn complete(&mut self, counts: Option<Vec<Option<Counts>>>) {
+    fn complete(&mut self, counts: Option<Vec<Option<V>>>) {
         let read = self.read.take().unwrap();
         let counts = counts
             .unwrap_or_default()

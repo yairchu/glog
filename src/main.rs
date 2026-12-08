@@ -8,6 +8,7 @@ mod code_stats;
 mod commit_links;
 mod compact_graph;
 mod diff;
+mod diff_stats;
 mod editor;
 mod file_filters;
 mod fixups;

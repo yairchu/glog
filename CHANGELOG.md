@@ -7,6 +7,9 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Added
 
+- Press `U` in Show or Status to cycle summary counts between lines, words,
+  and characters. Large edits can show a net change when detailed counts
+  exceed the comparison limit.
 - Click a file path or `path:LINE` in a commit message to open the file in
   that commit. Use backticks around paths that contain spaces.
 
