@@ -225,6 +225,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn character_counts_ignore_crlf_even_when_git_styles_the_carriage_return() {
+        let patch = "@@ -1 +1 @@\n\x1b[31m-old\x1b[m\r\n\x1b[32m+new\x1b[m\x1b[41m\r\x1b[m\n";
+        assert_eq!(
+            count(patch)
+                .unwrap()
+                .get(Unit::Characters)
+                .unwrap()
+                .to_string(),
+            "+3 −3"
+        );
+    }
+
+    #[test]
     fn keeps_unchanged_words_inside_a_replacement() {
         let patch = "@@ -1 +1 @@\n-keep old middle end\n\\ No newline at end of file\n+keep new middle finish\n";
         assert_eq!(
