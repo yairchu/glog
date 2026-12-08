@@ -161,8 +161,11 @@ pub fn collect_at(
     links
 }
 
-fn path_tokens(line: &str) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
+fn path_tokens(line: &str) -> Vec<(Range<usize>, &str, Option<usize>)> {
+    const TRAILING: [char; 14] = [
+        ')', ']', '}', '>', '"', '\'', '”', '.', ',', ';', ':', '!', '?', '`',
+    ];
+    let mut tokens = Vec::new();
     let mut offset = 0;
     let mut rest = line;
     loop {
@@ -174,12 +177,10 @@ fn path_tokens(line: &str) -> Vec<Range<usize>> {
         let mut at = offset;
         for word in plain.split_inclusive(char::is_whitespace) {
             let body = word.trim_start_matches(['(', '[', '{', '<', '"', '\'', '“', '`']);
-            let trimmed = body.trim_end().trim_end_matches([
-                ')', ']', '}', '>', '"', '\'', '”', '.', ',', ';', ':', '!', '?', '`',
-            ]);
+            let trimmed = body.trim_end().trim_end_matches(TRAILING);
             if !trimmed.is_empty() {
                 let start = at + word.len() - body.len();
-                ranges.push(start..start + trimmed.len());
+                tokens.push((start..start + trimmed.len(), trimmed, None));
             }
             at += word.len();
         }
@@ -187,13 +188,33 @@ fn path_tokens(line: &str) -> Vec<Range<usize>> {
             break;
         };
         let start = offset + plain.len() + 1;
-        if !path.is_empty() {
-            ranges.push(start..start + path.len());
-        }
         offset = start + path.len() + 1;
         rest = tail;
+        if !path.is_empty() {
+            let suffix = tail
+                .strip_prefix(':')
+                .and_then(|tail| {
+                    tail.split(|ch: char| ch.is_whitespace() || TRAILING.contains(&ch))
+                        .next()
+                })
+                .filter(|number| number.bytes().all(|byte| byte.is_ascii_digit()));
+            let (end, line) = match suffix.and_then(|number| {
+                crate::blame::positive_line_number(number)
+                    .ok()
+                    .map(|line| (number, line))
+            }) {
+                Some((number, line)) => {
+                    let bytes = 1 + number.len();
+                    rest = &tail[bytes..];
+                    offset += bytes;
+                    (offset, Some(line))
+                }
+                None => (start + path.len(), None),
+            };
+            tokens.push((start..end, path, line));
+        }
     }
-    ranges
+    tokens
 }
 
 fn add_file_links(
@@ -207,7 +228,7 @@ fn add_file_links(
     let mut candidates = Vec::new();
     for (row, text) in lines.iter().enumerate() {
         let row = start + row;
-        for range in path_tokens(text) {
+        for (range, path, line) in path_tokens(text) {
             if links.get(&row).is_some_and(|links| {
                 links
                     .iter()
@@ -215,27 +236,30 @@ fn add_file_links(
             }) {
                 continue;
             }
-            let path = &text[range.clone()];
             let path = path.strip_prefix("./").unwrap_or(path);
             if path.is_empty() || path.starts_with('/') || path.contains('\0') {
                 continue;
             }
             let exact = queries.len();
             queries.push(format!("{revision}:{path}"));
-            let suffix = crate::blame::split_path_line(path).and_then(|(file, number)| {
-                let line = crate::blame::positive_line_number(number).ok()?;
-                let index = queries.len();
-                queries.push(format!("{revision}:{file}"));
-                Some((file, line, index))
-            });
-            candidates.push((row, range, path, exact, suffix));
+            let suffix = line
+                .is_none()
+                .then(|| crate::blame::split_path_line(path))
+                .flatten()
+                .and_then(|(file, number)| {
+                    let line = crate::blame::positive_line_number(number).ok()?;
+                    let index = queries.len();
+                    queries.push(format!("{revision}:{file}"));
+                    Some((file, line, index))
+                });
+            candidates.push((row, range, path, line, exact, suffix));
         }
     }
     let answers = crate::git::batch_check(&queries, "%(objecttype)", repository);
     let is_file = |index: usize| answers[index].as_deref() == Some("blob");
-    for (row, range, exact_path, exact, suffix) in candidates {
+    for (row, range, exact_path, line, exact, suffix) in candidates {
         let (path, line) = if is_file(exact) {
-            (exact_path, None)
+            (exact_path, line)
         } else if let Some((path, line, _)) = suffix.filter(|&(_, _, index)| is_file(index)) {
             (path, Some(line))
         } else {
