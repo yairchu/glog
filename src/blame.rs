@@ -543,17 +543,10 @@ pub(crate) fn load_file_at(
         .output()
         .map_err(|error| format!("could not read file: {error}"))?;
     if binary == Some(true) {
-        let raw = git::read_command_at(Some(&repository))
-            .args(["cat-file", "blob"])
-            .arg(blob_spec(&revision, &path))
-            .output()
-            .map_err(|error| format!("could not read file: {error}"))?;
-        if !raw.status.success() {
-            return Err(git::stderr_message("could not read file", &raw.stderr));
-        }
+        let raw = read_blob(&revision, &path, &repository)?;
         // Keep readable textconv output. The hex preview always uses blob bytes.
-        if !output.status.success() || output.stdout == raw.stdout || output.stdout.contains(&0) {
-            return Ok(binary_preview(&path, &raw.stdout));
+        if !output.status.success() || output.stdout == raw || output.stdout.contains(&0) {
+            return Ok(binary_preview(&path, &raw));
         }
     }
     if !output.status.success() {
@@ -561,7 +554,10 @@ pub(crate) fn load_file_at(
     }
     if output.stdout.contains(&0) {
         if preview_binary {
-            return Ok(binary_preview(&path, &output.stdout));
+            return Ok(binary_preview(
+                &path,
+                &read_blob(&revision, &path, &repository)?,
+            ));
         }
         return Err("the file is binary; this view supports text files".into());
     }
@@ -619,6 +615,18 @@ fn revision_file_is_binary(
         .ok()?;
     (output.status.success() && !output.stdout.is_empty())
         .then(|| output.stdout.starts_with(b"-\t-\t"))
+}
+
+fn read_blob(revision: &str, path: &[u8], repository: &git::Repository) -> Result<Vec<u8>, String> {
+    let output = git::read_command_at(Some(repository))
+        .args(["cat-file", "blob"])
+        .arg(blob_spec(revision, path))
+        .output()
+        .map_err(|error| format!("could not read file: {error}"))?;
+    if !output.status.success() {
+        return Err(git::stderr_message("could not read file", &output.stderr));
+    }
+    Ok(output.stdout)
 }
 
 fn binary_preview(path: &[u8], bytes: &[u8]) -> crate::app::App {
