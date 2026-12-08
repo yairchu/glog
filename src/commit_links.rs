@@ -1,5 +1,5 @@
-//! Commit references, issue references, URLs and quotes in the message portion of
-//! Show, before any patch or notes.
+//! Commit references, issue references, URLs, file paths and quotes in the
+//! message portion of Show, before any patch or notes.
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 #[derive(Clone, Debug)]
@@ -13,6 +13,10 @@ pub enum Target {
     Commit(String),
     /// A `base..head` range of full hashes, browsed as a Log.
     Range(String),
+    File {
+        path: String,
+        line: Option<usize>,
+    },
     Quote(Arc<str>),
     Url(String),
 }
@@ -25,7 +29,7 @@ enum Local<'a> {
 
 #[cfg(test)]
 pub fn collect(text: &str, repository: &mut Option<Option<String>>) -> HashMap<usize, Vec<Link>> {
-    collect_at(text, repository, None)
+    collect_at(text, repository, None, None)
 }
 
 /// `repository` caches the GitHub repository for `git_repository`; look it up
@@ -34,6 +38,7 @@ pub fn collect_at(
     text: &str,
     repository: &mut Option<Option<String>>,
     git_repository: Option<&crate::git::Repository>,
+    revision: Option<&str>,
 ) -> HashMap<usize, Vec<Link>> {
     enum Candidate<'a> {
         Commit(&'a str),
@@ -149,8 +154,104 @@ pub fn collect_at(
                 .push(Link { range, target });
         }
     }
+    if let Some(revision) = revision {
+        add_file_links(&lines, message.start, &mut links, revision, git_repository);
+    }
     add_quote_links(&lines, message.start, &mut links);
     links
+}
+
+fn path_tokens(line: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut offset = 0;
+    let mut rest = line;
+    loop {
+        let quoted = rest.split_once('`').and_then(|(plain, after)| {
+            let (path, tail) = after.split_once('`')?;
+            Some((plain, path, tail))
+        });
+        let plain = quoted.map_or(rest, |(plain, _, _)| plain);
+        let mut at = offset;
+        for word in plain.split_inclusive(char::is_whitespace) {
+            let body = word.trim_start_matches(['(', '[', '{', '<', '"', '\'', '“', '`']);
+            let trimmed = body.trim_end().trim_end_matches([
+                ')', ']', '}', '>', '"', '\'', '”', '.', ',', ';', ':', '!', '?', '`',
+            ]);
+            if !trimmed.is_empty() {
+                let start = at + word.len() - body.len();
+                ranges.push(start..start + trimmed.len());
+            }
+            at += word.len();
+        }
+        let Some((_, path, tail)) = quoted else {
+            break;
+        };
+        let start = offset + plain.len() + 1;
+        if !path.is_empty() {
+            ranges.push(start..start + path.len());
+        }
+        offset = start + path.len() + 1;
+        rest = tail;
+    }
+    ranges
+}
+
+fn add_file_links(
+    lines: &[String],
+    start: usize,
+    links: &mut HashMap<usize, Vec<Link>>,
+    revision: &str,
+    repository: Option<&crate::git::Repository>,
+) {
+    let mut queries = Vec::new();
+    let mut candidates = Vec::new();
+    for (row, text) in lines.iter().enumerate() {
+        let row = start + row;
+        for range in path_tokens(text) {
+            if links.get(&row).is_some_and(|links| {
+                links
+                    .iter()
+                    .any(|link| link.range.start < range.end && range.start < link.range.end)
+            }) {
+                continue;
+            }
+            let path = &text[range.clone()];
+            let path = path.strip_prefix("./").unwrap_or(path);
+            if path.is_empty() || path.starts_with('/') || path.contains('\0') {
+                continue;
+            }
+            let exact = queries.len();
+            queries.push(format!("{revision}:{path}"));
+            let suffix = crate::blame::split_path_line(path).and_then(|(file, number)| {
+                let line = crate::blame::positive_line_number(number).ok()?;
+                let index = queries.len();
+                queries.push(format!("{revision}:{file}"));
+                Some((file, line, index))
+            });
+            candidates.push((row, range, path, exact, suffix));
+        }
+    }
+    let answers = crate::git::batch_check(&queries, "%(objecttype)", repository);
+    let is_file = |index: usize| answers[index].as_deref() == Some("blob");
+    for (row, range, exact_path, exact, suffix) in candidates {
+        let (path, line) = if is_file(exact) {
+            (exact_path, None)
+        } else if let Some((path, line, _)) = suffix.filter(|&(_, _, index)| is_file(index)) {
+            (path, Some(line))
+        } else {
+            continue;
+        };
+        links.entry(row).or_default().push(Link {
+            range,
+            target: Target::File {
+                path: path.to_owned(),
+                line,
+            },
+        });
+    }
+    for row_links in links.values_mut() {
+        row_links.sort_by_key(|link| link.range.start);
+    }
 }
 
 fn add_quote_links(lines: &[String], start: usize, links: &mut HashMap<usize, Vec<Link>>) {
@@ -444,6 +545,64 @@ mod tests {
                 "quote search timed out"
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn file_links_open_the_commit_snapshot_at_the_requested_line() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::create_dir("src").unwrap();
+        std::fs::write("src/rules.txt", "first\nhistorical second\n").unwrap();
+        std::fs::write("file with spaces.txt", "historical file\n").unwrap();
+        let revision =
+            commit("See (src/rules.txt:2), `file with spaces.txt`, src, and missing.txt:2.");
+        std::fs::write("src/rules.txt", "changed\n").unwrap();
+        std::fs::remove_file("file with spaces.txt").unwrap();
+        std::fs::write("missing.txt", "added later\n").unwrap();
+        commit("change files");
+
+        let mut app = git::load_show_app(std::slice::from_ref(&revision)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        for (path, line, selected, text) in [
+            ("src/rules.txt", Some(2), 1, "historical second"),
+            ("file with spaces.txt", None, 0, "historical file"),
+        ] {
+            terminal
+                .draw(|frame| crate::ui::draw(frame, &mut app))
+                .unwrap();
+            let mut files = app
+                .visible_show_links
+                .iter()
+                .filter(|(_, target)| matches!(target, Target::File { .. }));
+            assert_eq!(files.clone().count(), 2);
+            let (rect, _) = files
+                .find(|(_, target)| {
+                    *target
+                        == Target::File {
+                            path: path.to_owned(),
+                            line,
+                        }
+                })
+                .unwrap();
+            input::handle(
+                Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: rect.x,
+                    row: rect.y,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                &mut app,
+            );
+            assert!(app.file_view());
+            assert_eq!(app.selected, selected);
+            let row = app.commits[selected].blame().unwrap();
+            let code: String = row.code.iter().map(|span| span.content.as_ref()).collect();
+            assert_eq!(code, text);
+            input::handle(Event::Key(KeyEvent::from(KeyCode::Esc)), &mut app);
+            assert_eq!(app.mode, Mode::Show);
+            assert_eq!(app.commits[app.selected].hash, revision);
         }
     }
 

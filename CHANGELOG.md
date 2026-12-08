@@ -5,6 +5,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ## Unreleased
 
+### Added
+
+- Click a file path or `path:LINE` in a commit message to open the file in
+  that commit. Use backticks around paths that contain spaces.
+
 ## 1.1.0 - 2026-12-08
 
 ### Added

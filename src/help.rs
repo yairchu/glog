@@ -322,7 +322,9 @@ const LINKS: &str =
     "Click underlined commit hashes in Show messages to follow them; Backspace returns.
 Hashes use lowercase hex: 7+ characters, or with a # prefix, 7+ or 4-5
 including a letter. On GitHub repositories, # plus 1-5 digits opens an issue
-in the browser. Click double-quoted text to grep for the phrase in that commit.
+in the browser. Click path or path:LINE to open a file from that commit.
+Use backticks around paths with spaces. Click double-quoted text to grep
+for the phrase in that commit.
 If it has no matches there, grep its parents. Esc returns to Show.";
 
 const FILE: &str = "Show REV:path reads the complete text file; x/d/a show the hash/date/author

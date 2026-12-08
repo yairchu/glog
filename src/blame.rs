@@ -487,6 +487,15 @@ pub fn load_file(revision: String, path: &str) -> Result<crate::app::App, String
         path = prefixed_path(&path)?;
     }
     let repository = git::Repository::main()?;
+    load_file_at(revision, path, repository, None)
+}
+
+pub(crate) fn load_file_at(
+    revision: String,
+    path: Vec<u8>,
+    repository: git::Repository,
+    line: Option<usize>,
+) -> Result<crate::app::App, String> {
     // Unlike `cat-file blob`, --textconv also accepts trees. Keep this view
     // restricted to files before asking Git to convert their contents.
     let output = git::read_command_at(Some(&repository))
@@ -527,6 +536,8 @@ pub fn load_file(revision: String, path: &str) -> Result<crate::app::App, String
         Version::Revision(revision.clone()),
     );
     let mut app = crate::app::App::new(rows);
+    app.selected = line_index(line.unwrap_or(1), app.commits.len());
+    app.center_selection = true;
     app.set_repository(Some(repository.clone()));
     app.history = crate::app::History::Blame;
     for field in Field::ATTRIBUTION {

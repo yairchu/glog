@@ -2119,6 +2119,7 @@ impl App {
                         &self.show_text,
                         &mut self.github_repository,
                         self.repository.as_ref(),
+                        Some(&commit.hash),
                     );
                     if let Some(cached) = cached {
                         cached.links = Some(links.clone());
@@ -3758,6 +3759,32 @@ impl App {
         match target {
             Target::Commit(hash) => self.follow_reference(hash),
             Target::Range(range) => self.follow_range(range),
+            Target::File { path, line } => {
+                let Some(revision) = self
+                    .commits
+                    .get(self.selected)
+                    .map(|commit| commit.hash.clone())
+                else {
+                    return;
+                };
+                let loaded = self
+                    .repository
+                    .clone()
+                    .map_or_else(git::Repository::main, Ok)
+                    .and_then(|repository| {
+                        crate::blame::load_file_at(
+                            revision.clone(),
+                            path.as_bytes().to_vec(),
+                            repository,
+                            *line,
+                        )
+                    })
+                    .map(|mut app| {
+                        app.context = format!("show {revision}:{path}");
+                        app
+                    });
+                self.enter_followed(loaded);
+            }
             Target::Quote(phrase) => {
                 let Some(revision) = self
                     .commits
