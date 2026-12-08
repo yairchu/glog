@@ -666,6 +666,28 @@ mod tests {
     }
 
     #[test]
+    fn file_links_use_binary_attributes_from_the_linked_commit() {
+        use crate::pager::PagerView;
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write(".gitattributes", "image.bin -diff\n").unwrap();
+        std::fs::write("image.bin", b"\xff\xfe\xfd\xfc").unwrap();
+        commit("Add binary image");
+        let revision = commit("See image.bin.");
+        std::fs::write(".gitattributes", "image.bin diff\n").unwrap();
+        commit("Treat image as text in later revisions");
+
+        let mut app = git::load_show_app(std::slice::from_ref(&revision)).unwrap();
+        app.follow_link(&Target::File {
+            path: "image.bin".into(),
+            line: None,
+        });
+        let preview = app.range_diff_view.as_mut().expect("binary file preview");
+        assert!(preview.find("ff fe fd fc", false));
+    }
+
+    #[test]
     fn quoted_message_links_search_through_escaped_double_quotes() {
         let line = r#"    Find "return \"ok\";" or "C:\\dir\\"."#;
         let mut links = HashMap::new();
