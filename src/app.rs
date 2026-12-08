@@ -33,6 +33,18 @@ pub struct ShowRow {
     pub summary: bool,
 }
 
+impl ShowRow {
+    /// Message entries are keyed by source line and never apply to patch rows.
+    pub(crate) fn message_entry<'a, T>(&self, entries: &'a HashMap<usize, T>) -> Option<&'a T> {
+        entries.get(&self.source).filter(|_| self.file.is_none())
+    }
+}
+
+pub(crate) struct ShowLinkMenu {
+    pub options: Vec<(String, crate::commit_links::Target)>,
+    pub selected: usize,
+}
+
 #[derive(Clone, Copy)]
 pub enum ShowScroll {
     Cursor,
@@ -335,6 +347,7 @@ pub struct App {
     pub activity: crate::activity::Indicator,
     pub(crate) views: crate::views::Session,
     pub view_menu: Option<usize>,
+    pub(crate) show_link_menu: Option<ShowLinkMenu>,
     pub images: crate::images::Images,
     pub status_view: Option<crate::status::StatusView>,
     pub grep_view: Option<crate::grep::View>,
@@ -474,6 +487,7 @@ impl App {
             activity: Default::default(),
             views: crate::views::Session::default(),
             view_menu: None,
+            show_link_menu: None,
             images: crate::images::Images::default(),
             status_view: None,
             grep_view: None,
@@ -2107,6 +2121,7 @@ impl App {
     }
 
     fn reset_show_folds(&mut self) {
+        self.show_link_menu = None;
         self.visible_show_links.clear();
         let message = self.commits.get(self.selected).filter(|commit| {
             commit.kind == CommitKind::Revision
@@ -3874,6 +3889,40 @@ impl App {
         self.selected = index;
         self.center_selection = true;
         self.search_match = None;
+    }
+
+    pub(crate) fn open_show_link_or_toggle_file(&mut self) {
+        let Some(row) = self.show_rows.get(self.show_cursor) else {
+            return;
+        };
+        match row.message_entry(&self.show_links).map(Vec::as_slice) {
+            None | Some([]) => self.toggle_show_file(),
+            Some([link]) => self.follow_link(&link.target.clone()),
+            Some(links) => {
+                let text = crate::ansi::plain(&row.text);
+                let mut options = Vec::new();
+                for link in links {
+                    if !options.iter().any(|(_, target)| target == &link.target) {
+                        let label = text.get(link.range.clone()).unwrap_or_default();
+                        options.push((label.to_owned(), link.target.clone()));
+                    }
+                }
+                if let [(_, target)] = options.as_slice() {
+                    self.follow_link(target);
+                } else {
+                    self.show_link_menu = Some(ShowLinkMenu {
+                        options,
+                        selected: 0,
+                    });
+                }
+            }
+        }
+    }
+
+    pub(crate) fn select_show_link(&mut self) {
+        if let Some(menu) = self.show_link_menu.take() {
+            self.follow_link(&menu.options[menu.selected].1);
+        }
     }
 
     pub fn follow_link(&mut self, target: &crate::commit_links::Target) {

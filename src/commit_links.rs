@@ -654,6 +654,59 @@ mod tests {
     }
 
     #[test]
+    fn enter_follows_one_message_link_or_chooses_between_several() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("first.txt", "first\n").unwrap();
+        std::fs::write("second.txt", "one\ntwo\n").unwrap();
+        let revision = commit("See second.txt:2.\n\nCompare first.txt and second.txt:2.");
+        let mut app = git::load_show_app(&[revision]).unwrap();
+        app.ensure_show_rows();
+        let row = |app: &crate::app::App, prefix: &str| {
+            app.show_rows
+                .iter()
+                .position(|row| row.text.trim_start().starts_with(prefix))
+                .unwrap()
+        };
+        let press = |app: &mut crate::app::App, code| {
+            input::handle(Event::Key(KeyEvent::from(code)), app);
+        };
+
+        app.show_cursor = row(&app, "See");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.file_view());
+        assert_eq!(app.selected, 1);
+        press(&mut app, KeyCode::Esc);
+
+        let original = row(&app, "Compare");
+        app.show_cursor = original;
+        press(&mut app, KeyCode::Enter);
+        let menu = app.show_link_menu.as_ref().unwrap();
+        assert_eq!(
+            menu.options
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            ["first.txt", "second.txt:2"]
+        );
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        press(&mut app, KeyCode::Esc);
+        assert!(app.show_link_menu.is_none());
+        assert_eq!(app.show_cursor, original);
+
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.show_link_menu.is_none());
+        assert!(app.file_view());
+        assert_eq!(app.selected, 1);
+    }
+
+    #[test]
     fn file_links_open_parent_relative_paths_from_a_subdirectory() {
         let directory = TestDirectory::new();
         let cwd = CurrentDirGuard::enter(directory.path());

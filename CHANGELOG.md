@@ -13,6 +13,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 - Click a file path or `path:LINE` in a commit message to open the file in
   that commit. Use backticks around paths that contain spaces. Binary files
   open as a hex preview.
+- Press Enter on a commit-message line to follow its link. When the line has
+  multiple destinations, choose one with Up or Down and press Enter.
 
 ## 1.1.0 - 2026-12-08
 

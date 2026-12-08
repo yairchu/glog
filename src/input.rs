@@ -173,6 +173,20 @@ fn apply(event: Event, app: &mut App) {
                 return;
             }
         }
+        if let Some(menu) = &mut app.show_link_menu {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => app.show_link_menu = None,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    menu.selected = menu.selected.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    menu.selected = (menu.selected + 1).min(menu.options.len() - 1);
+                }
+                KeyCode::Enter => app.select_show_link(),
+                _ => {}
+            }
+            return;
+        }
         if let Some(index) = &mut app.view_menu {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q' | 'V') => app.view_menu = None,
@@ -412,7 +426,8 @@ fn apply(event: Event, app: &mut App) {
                     'z' => LogAction::Fold,
                     _ => LogAction::FoldAll,
                 }),
-            KeyCode::Enter | KeyCode::Char('z') if app.mode == Mode::Show => app.toggle_show_file(),
+            KeyCode::Enter if app.mode == Mode::Show => app.open_show_link_or_toggle_file(),
+            KeyCode::Char('z') if app.mode == Mode::Show => app.toggle_show_file(),
             KeyCode::Char('s') if app.mode == Mode::Show => app.toggle_show_stat(),
             KeyCode::Char('C') if app.mode == Mode::Show => app.toggle_code_stats(),
             KeyCode::Char('t') if app.mode == Mode::Show => app.hide_selected_file_category(),
@@ -447,7 +462,7 @@ fn apply(event: Event, app: &mut App) {
             _ => pager_key(key.code, app),
         }
     } else if let Event::Mouse(mouse) = event {
-        if app.view_menu.is_some() || app.line_input.is_some() {
+        if app.view_menu.is_some() || app.show_link_menu.is_some() || app.line_input.is_some() {
             return;
         }
         // The views behind the help overlay and search prompt ignore the

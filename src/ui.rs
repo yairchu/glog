@@ -291,11 +291,21 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.mode != Mode::GithubFile && app.has_reference_back() && app.message().is_none() {
         help = format!("Backspace back  {help}");
     }
-    if app.view_menu.is_some() {
+    if app.show_link_menu.is_some() {
+        help = "↑/k ↓/j choose  Enter open  Esc cancel".into();
+    } else if app.view_menu.is_some() {
         help = "↑/k ↓/j choose  Enter switch  Esc cancel".into();
     } else if app.show_help {
         help = "Help: ↑/k ↓/j scroll  Space/b page  Home/End  wheel scroll  Esc/h/q close".into();
     } else if status_error.is_none() && app.message().is_none() {
+        if app.mode == Mode::Show
+            && app
+                .show_rows
+                .get(app.show_cursor)
+                .is_some_and(|row| row.message_entry(&app.show_links).is_some())
+        {
+            help = format!("Enter open link  {help}");
+        }
         help = format!("V views  {help}");
     }
     if let Some(hint) = app.keyboard_layout_hint {
@@ -328,7 +338,19 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             &mut app.help_scroll,
         );
     }
-    if let Some(selected) = app.view_menu {
+    if let Some(menu) = &app.show_link_menu {
+        let items: Vec<_> = menu
+            .options
+            .iter()
+            .map(|(label, _)| {
+                ListItem::new(Line::from(ansi::display_spans(vec![Span::raw(
+                    label.clone(),
+                )])))
+            })
+            .collect();
+        let width = items.iter().map(ListItem::width).max().unwrap_or(0) + 4;
+        draw_choice_menu(frame, " Open link ", items, width.max(16), menu.selected);
+    } else if let Some(selected) = app.view_menu {
         draw_view_menu(frame, app, selected);
     }
     if app.keyboard_layout_hint.is_some_and(|hint| hint.flashing) {
@@ -395,15 +417,6 @@ fn draw_input_prompt(frame: &mut Frame, area: Rect, input: &tui_input::Input, pr
 
 fn draw_view_menu(frame: &mut Frame, app: &App, selected: usize) {
     let options = app.views.options();
-    let screen = frame.area();
-    let width = screen.width.min(32);
-    let height = screen.height.min(options.len() as u16 + 2);
-    let area = Rect::new(
-        screen.x + screen.width.saturating_sub(width) / 2,
-        screen.y + screen.height.saturating_sub(height) / 2,
-        width,
-        height,
-    );
     let items = options.iter().map(|view| {
         ListItem::new(format!(
             "{} {}",
@@ -411,10 +424,29 @@ fn draw_view_menu(frame: &mut Frame, app: &App, selected: usize) {
             if *view == app.views.active { "•" } else { "" }
         ))
     });
+    draw_choice_menu(frame, " Views ", items.collect(), 32, selected);
+}
+
+fn draw_choice_menu(
+    frame: &mut Frame,
+    title: &str,
+    items: Vec<ListItem<'_>>,
+    width: usize,
+    selected: usize,
+) {
+    let screen = frame.area();
+    let width = usize::from(screen.width).min(width) as u16;
+    let height = usize::from(screen.height).min(items.len() + 2) as u16;
+    let area = Rect::new(
+        screen.x + screen.width.saturating_sub(width) / 2,
+        screen.y + screen.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
     frame.render_widget(Clear, area);
     frame.render_stateful_widget(
         List::new(items)
-            .block(Block::bordered().title(" Views "))
+            .block(Block::bordered().title(title))
             .style(Style::default().fg(Color::White).bg(Color::Black))
             .highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan))
             .highlight_symbol("› "),
@@ -702,12 +734,12 @@ const HELP_ROWS: &[HelpRow] = &[
     (
         "Enter",
         HelpTexts {
-            log: Some("open commit / toggle section or file"),
+            log: Some("open commit / follow message link or toggle file (Show)"),
             reflog: Some("open commit / toggle section or file"),
             bisect: Some("open commit / expand focused gap / toggle file (Show)"),
             blame: Some("open commit / toggle section or file"),
             stash: Some("open stash / toggle section or file"),
-            detail: Some("open commit (Status) / toggle section or file"),
+            detail: Some("open commit (Status) / follow message link or toggle section or file"),
             branches: Some("open its Log up to the next shared node"),
             grep: Some("open match in Blame / fold group"),
             github_search: Some("open remote file / fold group"),
@@ -2082,7 +2114,7 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
     let visible = first..rows.min(first + height);
     if app.show_rows[visible.clone()]
         .iter()
-        .any(|row| row.path.is_some() || message_entry(&app.show_links, row).is_some())
+        .any(|row| row.path.is_some() || row.message_entry(&app.show_links).is_some())
     {
         // Render an ID mask with exactly the viewport's wrapping and scroll rules.
         // This keeps hit targets correct for wide characters and wrapped hashes.
@@ -2093,7 +2125,7 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
             .map(|index| {
                 let mut marked =
                     Line::raw(ansi::normalized_line(&app.show_rows[index].text).to_string());
-                if let Some(links) = message_entry(&app.show_links, &app.show_rows[index]) {
+                if let Some(links) = app.show_rows[index].message_entry(&app.show_links) {
                     marked = ansi::style_ranges(
                         marked,
                         links.iter().map(|link| {
@@ -2240,10 +2272,10 @@ fn show_row_line(row: &crate::app::ShowRow, width: u16) -> Line<'static> {
 fn styled_show_line(app: &App, index: usize, width: u16, selected: bool) -> Line<'static> {
     let row = &app.show_rows[index];
     let mut line = show_row_line(row, width);
-    if let Some(ranges) = message_entry(&app.show_message_styles, row) {
+    if let Some(ranges) = row.message_entry(&app.show_message_styles) {
         line = ansi::style_ranges(line, ranges.iter().cloned());
     }
-    if let Some(links) = message_entry(&app.show_links, row) {
+    if let Some(links) = row.message_entry(&app.show_links) {
         let style = Style::default()
             .fg(Color::LightCyan)
             .add_modifier(Modifier::UNDERLINED);
@@ -2470,15 +2502,6 @@ fn brighten_background(color: Color) -> Color {
         },
         _ => color,
     }
-}
-
-/// The entry for a row of the commit message, from a map keyed by Show line.
-/// Links and message styles apply only to the message, never to patch text.
-fn message_entry<'a, T>(
-    entries: &'a std::collections::HashMap<usize, T>,
-    row: &crate::app::ShowRow,
-) -> Option<&'a T> {
-    entries.get(&row.source).filter(|_| row.file.is_none())
 }
 
 /// Texts that byte ranges of a drawn row stand for without showing them
