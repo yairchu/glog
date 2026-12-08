@@ -633,6 +633,39 @@ mod tests {
     }
 
     #[test]
+    fn binary_file_links_preview_bytes_from_the_selected_commit() {
+        use crate::pager::PagerView;
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("image.bin", b"\x89\0\x11").unwrap();
+        let revision = commit("See image.bin.");
+        std::fs::write("image.bin", b"\x89\0\x22").unwrap();
+        commit("Replace image");
+
+        let mut app = git::load_show_app(std::slice::from_ref(&revision)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let target = Target::File {
+            path: "image.bin".into(),
+            line: None,
+        };
+        assert!(app
+            .visible_show_links
+            .iter()
+            .any(|(_, link)| *link == target));
+        app.follow_link(&target);
+        let preview = app.range_diff_view.as_mut().expect("binary file preview");
+        assert!(preview.find("89 00 11", false));
+        assert!(!preview.find("89 00 22", false));
+        input::handle(Event::Key(KeyEvent::from(KeyCode::Esc)), &mut app);
+        assert_eq!(app.mode, Mode::Show);
+        assert_eq!(app.commits[app.selected].hash, revision);
+    }
+
+    #[test]
     fn quoted_message_links_search_through_escaped_double_quotes() {
         let line = r#"    Find "return \"ok\";" or "C:\\dir\\"."#;
         let mut links = HashMap::new();
