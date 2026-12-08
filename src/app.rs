@@ -3899,6 +3899,7 @@ impl App {
                             path.as_bytes().to_vec(),
                             repository,
                             *line,
+                            true,
                         )
                     })
                     .map(|mut app| {

@@ -3,7 +3,7 @@
 
 use std::{
     collections::HashMap,
-    io::Write,
+    io::{Read, Write},
     process::Stdio,
     sync::{Arc, OnceLock},
 };
@@ -70,17 +70,26 @@ pub struct FileRevision {
     revision: String,
     path: Vec<u8>,
     repository: git::Repository,
+    historical_attributes: bool,
 }
 
 impl FileRevision {
     pub fn blame(&self) -> Result<Vec<Commit>, String> {
         let date = date_at(Some(&self.repository))?;
-        blame(
+        try_blame(
             Some(&self.revision),
             &self.path,
             Some(&self.repository),
             &date,
+            true,
+            None,
+            if self.historical_attributes {
+                BlameLookup::HistoricalAttributes
+            } else {
+                BlameLookup::Standard
+            },
         )
+        .map_err(BlameError::message)
     }
 }
 
@@ -337,8 +346,7 @@ fn blame_version(
     }
 }
 
-/// A tracked working tree file as textconv converts it.
-fn converted_worktree(path: &[u8], repository: &git::Repository) -> Result<Vec<u8>, String> {
+fn empty_tree(repository: &git::Repository) -> Result<String, String> {
     let empty_tree = git::read_command_at(Some(repository))
         .args(["hash-object", "-t", "tree", "--stdin"])
         .stdin(Stdio::null())
@@ -350,6 +358,11 @@ fn converted_worktree(path: &[u8], repository: &git::Repository) -> Result<Vec<u
             &empty_tree.stderr,
         ));
     }
+    Ok(String::from_utf8_lossy(empty_tree.stdout.trim_ascii()).into_owned())
+}
+
+/// A tracked working tree file as textconv converts it.
+fn converted_worktree(path: &[u8], repository: &git::Repository) -> Result<Vec<u8>, String> {
     // A diff from the empty tree adds every converted line.
     let output = git::read_command_at(Some(repository))
         .args([
@@ -360,7 +373,7 @@ fn converted_worktree(path: &[u8], repository: &git::Repository) -> Result<Vec<u
             "--no-color",
             "--no-relative",
         ])
-        .arg(String::from_utf8_lossy(empty_tree.stdout.trim_ascii()).as_ref())
+        .arg(empty_tree(repository)?)
         .arg("--")
         .arg(git::raw_path(path))
         .output()
@@ -445,7 +458,7 @@ fn parent_path(
 }
 
 /// Resolve a caller-relative path before running commands at the root.
-fn prefixed_path(path: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn prefixed_path(path: &[u8]) -> Result<Vec<u8>, String> {
     let prefix = crate::git::read_command()
         .args(["rev-parse", "--show-prefix"])
         .output()
@@ -487,7 +500,7 @@ pub fn load_file(revision: String, path: &str) -> Result<crate::app::App, String
         path = prefixed_path(&path)?;
     }
     let repository = git::Repository::main()?;
-    load_file_at(revision, path, repository, None)
+    load_file_at(revision, path, repository, None, false)
 }
 
 pub(crate) fn load_file_at(
@@ -495,6 +508,7 @@ pub(crate) fn load_file_at(
     path: Vec<u8>,
     repository: git::Repository,
     line: Option<usize>,
+    preview_binary: bool,
 ) -> Result<crate::app::App, String> {
     // Unlike `cat-file blob`, --textconv also accepts trees. Keep this view
     // restricted to files before asking Git to convert their contents.
@@ -512,18 +526,41 @@ pub(crate) fn load_file_at(
     if output.stdout != b"blob\n" {
         return Err("the path is not a file; this view supports text files".into());
     }
-    let output = git::read_command_at(Some(&repository))
+    let binary = if preview_binary {
+        revision_file_is_binary(&revision, &path, &repository)
+    } else {
+        None
+    };
+    if binary == Some(true) && !has_revision_textconv(&revision, &path, &repository) {
+        return load_binary_preview(&revision, &path, &repository);
+    }
+    let mut command = git::read_command_at(Some(&repository));
+    if binary.is_some() {
+        command.arg(format!("--attr-source={revision}"));
+    }
+    let output = command
         // Match blame's text conversion so loading attribution keeps the
         // displayed lines and their positions unchanged.
         .args(["cat-file", "--textconv"])
         .arg(blob_spec(&revision, &path))
         .output()
         .map_err(|error| format!("could not read file: {error}"))?;
+    if binary == Some(true) && !output.status.success() {
+        return load_binary_preview(&revision, &path, &repository);
+    }
     if !output.status.success() {
         return Err(git::stderr_message("could not read file", &output.stderr));
     }
     if output.stdout.contains(&0) {
+        if preview_binary {
+            return load_binary_preview(&revision, &path, &repository);
+        }
         return Err("the file is binary; this view supports text files".into());
+    }
+    if binary == Some(true)
+        && conversion_matches_blob(&revision, &path, &repository, &output.stdout)
+    {
+        return load_binary_preview(&revision, &path, &repository);
     }
     let lines = unattributed_lines(&output.stdout, &revision, &path);
     let rows = render_lines(
@@ -547,8 +584,163 @@ pub(crate) fn load_file_at(
         revision,
         path,
         repository,
+        historical_attributes: binary.is_some(),
     });
     Ok(app)
+}
+
+/// Compare with the empty tree so Git classifies files unchanged in this commit.
+/// Older Git versions without --attr-source fall back to the content check.
+fn revision_file_is_binary(
+    revision: &str,
+    path: &[u8],
+    repository: &git::Repository,
+) -> Option<bool> {
+    let output = git::read_command_at(Some(repository))
+        .arg(format!("--attr-source={revision}"))
+        .args([
+            "--literal-pathspecs",
+            "diff-tree",
+            "-r",
+            "--numstat",
+            "-z",
+            "--no-relative",
+            "--no-ext-diff",
+            "--no-textconv",
+        ])
+        .arg(empty_tree(repository).ok()?)
+        .arg(revision)
+        .arg("--")
+        .arg(git::raw_path(path))
+        .output()
+        .ok()?;
+    (output.status.success() && !output.stdout.is_empty())
+        .then(|| output.stdout.starts_with(b"-\t-\t"))
+}
+
+fn has_revision_textconv(revision: &str, path: &[u8], repository: &git::Repository) -> bool {
+    let Ok(attributes) = git::read_command_at(Some(repository))
+        .arg(format!("--attr-source={revision}"))
+        .args(["check-attr", "-z", "diff", "--"])
+        .arg(git::raw_path(path))
+        .output()
+    else {
+        return true;
+    };
+    let Some(driver) = attributes
+        .stdout
+        .split(|&byte| byte == 0)
+        .nth(2)
+        .filter(|_| attributes.status.success())
+    else {
+        return true;
+    };
+    let mut key = b"diff.".to_vec();
+    key.extend_from_slice(driver);
+    key.extend_from_slice(b".textconv");
+    git::read_command_at(Some(repository))
+        .args(["config", "--get"])
+        .arg(git::raw_path(&key))
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// Recognize an unchanged conversion without loading the raw blob a second time.
+fn conversion_matches_blob(
+    revision: &str,
+    path: &[u8],
+    repository: &git::Repository,
+    converted: &[u8],
+) -> bool {
+    let Ok(original) = git::read_command_at(Some(repository))
+        .args(["rev-parse", "--verify"])
+        .arg(blob_spec(revision, path))
+        .output()
+    else {
+        return false;
+    };
+    original.status.success()
+        && git::pipe_through_bytes(
+            git::read_command_at(Some(repository)).args(["hash-object", "--stdin"]),
+            converted,
+        )
+        .is_some_and(|hash| hash == original.stdout)
+}
+
+fn load_binary_preview(
+    revision: &str,
+    path: &[u8],
+    repository: &git::Repository,
+) -> Result<crate::app::App, String> {
+    const PREVIEW_LIMIT: u64 = 4096;
+    let spec = blob_spec(revision, path);
+    let size = git::read_command_at(Some(repository))
+        .args(["cat-file", "-s"])
+        .arg(&spec)
+        .output()
+        .map_err(|error| format!("could not inspect file size: {error}"))?;
+    if !size.status.success() {
+        return Err(git::stderr_message(
+            "could not inspect file size",
+            &size.stderr,
+        ));
+    }
+    let size: u64 = String::from_utf8_lossy(size.stdout.trim_ascii())
+        .parse()
+        .map_err(|_| "Git returned an invalid file size")?;
+
+    let mut child = git::read_command_at(Some(repository))
+        .args(["cat-file", "blob"])
+        .arg(spec)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("could not read file: {error}"))?;
+    let limit = size.min(PREVIEW_LIMIT);
+    let mut preview = Vec::with_capacity(limit as usize);
+    let read = child
+        .stdout
+        .take()
+        .unwrap()
+        .take(limit)
+        .read_to_end(&mut preview);
+    // Close the pipe and reap Git once the prefix has been read.
+    let truncated = size > limit && read.as_ref().is_ok_and(|&read| read as u64 == limit);
+    if truncated || read.is_err() {
+        let _ = child.kill();
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("could not read file: {error}"))?;
+    read.map_err(|error| format!("could not read file: {error}"))?;
+    if !truncated && (!output.status.success() || preview.len() as u64 != size) {
+        return Err(git::stderr_message("could not read file", &output.stderr));
+    }
+    Ok(binary_preview(path, size, &preview))
+}
+
+fn binary_preview(path: &[u8], size: u64, preview: &[u8]) -> crate::app::App {
+    use std::fmt::Write;
+    const ROW_WIDTH: usize = 16;
+
+    let mut text = String::new();
+    for (index, row) in preview.chunks(ROW_WIDTH).enumerate() {
+        let _ = write!(text, "{:08x} ", index * ROW_WIDTH);
+        for byte in row {
+            let _ = write!(text, " {byte:02x}");
+        }
+        text.push('\n');
+    }
+    if (preview.len() as u64) < size {
+        let _ = writeln!(text, "Showing the first {} bytes.", preview.len());
+    }
+    let mut view = crate::range_diff::View::new(&text);
+    view.set_heading(format!(
+        "{} · Binary file · {} bytes",
+        crate::diff::display_path(path),
+        size,
+    ));
+    crate::app::App::range_diff(view)
 }
 
 /// Rows for file contents without blame, taking every line from `hash`.
@@ -707,7 +899,15 @@ fn load(args: &[String]) -> Result<(Vec<Commit>, usize), String> {
         None => date_at(None)?,
     };
     let rows = if let Some((file, number)) = split_path_line(path).filter(|_| !literal_path) {
-        match try_blame(revision, path.as_bytes(), None, &date, true, None, true) {
+        match try_blame(
+            revision,
+            path.as_bytes(),
+            None,
+            &date,
+            true,
+            None,
+            BlameLookup::CheckLineSuffix,
+        ) {
             Err(BlameError::UnavailablePath(_)) => {
                 line = Some(positive_line_number(number)?);
                 blame(revision, file.as_bytes(), None, &date)?
@@ -971,8 +1171,22 @@ fn blame_with_textconv(
     // Blame these file contents in place of the working tree's.
     contents: Option<&[u8]>,
 ) -> Result<Vec<Commit>, String> {
-    try_blame(revision, path, repository, date, textconv, contents, false)
-        .map_err(BlameError::message)
+    try_blame(
+        revision,
+        path,
+        repository,
+        date,
+        textconv,
+        contents,
+        BlameLookup::Standard,
+    )
+    .map_err(BlameError::message)
+}
+
+enum BlameLookup {
+    Standard,
+    CheckLineSuffix,
+    HistoricalAttributes,
 }
 
 enum BlameError {
@@ -1018,7 +1232,7 @@ fn try_blame(
     date: &str,
     textconv: bool,
     contents: Option<&[u8]>,
-    check_line_suffix: bool,
+    lookup: BlameLookup,
 ) -> Result<Vec<Commit>, BlameError> {
     let pinned = revision.map(|revision| {
         git::resolve_names([revision], repository)
@@ -1037,6 +1251,9 @@ fn try_blame(
         None => Version::Worktree,
     };
     let mut command = git::read_command_at(repository);
+    if let (BlameLookup::HistoricalAttributes, Some(revision)) = (&lookup, revision) {
+        command.arg(format!("--attr-source={revision}"));
+    }
     command.args(["-c", "core.quotepath=true", "blame", "--porcelain"]);
     if !textconv {
         command.arg("--no-textconv");
@@ -1072,7 +1289,7 @@ fn try_blame(
         let message = git::stderr_message("git blame failed", &output.stderr);
         // Only the diagnostic probe needs a fixed locale. Disable textconv
         // there so converters always run with the caller's environment.
-        if check_line_suffix
+        if matches!(lookup, BlameLookup::CheckLineSuffix)
             && git::read_command_at(repository)
                 .env("LC_ALL", "C")
                 .args(["blame", "--porcelain", "--no-textconv"])

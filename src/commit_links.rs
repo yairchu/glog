@@ -161,8 +161,11 @@ pub fn collect_at(
     links
 }
 
-fn path_tokens(line: &str) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
+fn path_tokens(line: &str) -> Vec<(Range<usize>, &str, Option<usize>)> {
+    const TRAILING: [char; 14] = [
+        ')', ']', '}', '>', '"', '\'', '”', '.', ',', ';', ':', '!', '?', '`',
+    ];
+    let mut tokens = Vec::new();
     let mut offset = 0;
     let mut rest = line;
     loop {
@@ -174,12 +177,10 @@ fn path_tokens(line: &str) -> Vec<Range<usize>> {
         let mut at = offset;
         for word in plain.split_inclusive(char::is_whitespace) {
             let body = word.trim_start_matches(['(', '[', '{', '<', '"', '\'', '“', '`']);
-            let trimmed = body.trim_end().trim_end_matches([
-                ')', ']', '}', '>', '"', '\'', '”', '.', ',', ';', ':', '!', '?', '`',
-            ]);
+            let trimmed = body.trim_end().trim_end_matches(TRAILING);
             if !trimmed.is_empty() {
                 let start = at + word.len() - body.len();
-                ranges.push(start..start + trimmed.len());
+                tokens.push((start..start + trimmed.len(), trimmed, None));
             }
             at += word.len();
         }
@@ -187,13 +188,33 @@ fn path_tokens(line: &str) -> Vec<Range<usize>> {
             break;
         };
         let start = offset + plain.len() + 1;
-        if !path.is_empty() {
-            ranges.push(start..start + path.len());
-        }
         offset = start + path.len() + 1;
         rest = tail;
+        if !path.is_empty() {
+            let suffix = tail
+                .strip_prefix(':')
+                .and_then(|tail| {
+                    tail.split(|ch: char| ch.is_whitespace() || TRAILING.contains(&ch))
+                        .next()
+                })
+                .filter(|number| number.bytes().all(|byte| byte.is_ascii_digit()));
+            let (end, line) = match suffix.and_then(|number| {
+                crate::blame::positive_line_number(number)
+                    .ok()
+                    .map(|line| (number, line))
+            }) {
+                Some((number, line)) => {
+                    let bytes = 1 + number.len();
+                    rest = &tail[bytes..];
+                    offset += bytes;
+                    (offset, Some(line))
+                }
+                None => (start + path.len(), None),
+            };
+            tokens.push((start..end, path, line));
+        }
     }
-    ranges
+    tokens
 }
 
 fn add_file_links(
@@ -207,7 +228,7 @@ fn add_file_links(
     let mut candidates = Vec::new();
     for (row, text) in lines.iter().enumerate() {
         let row = start + row;
-        for range in path_tokens(text) {
+        for (range, path, line) in path_tokens(text) {
             if links.get(&row).is_some_and(|links| {
                 links
                     .iter()
@@ -215,27 +236,54 @@ fn add_file_links(
             }) {
                 continue;
             }
-            let path = &text[range.clone()];
             let path = path.strip_prefix("./").unwrap_or(path);
             if path.is_empty() || path.starts_with('/') || path.contains('\0') {
                 continue;
             }
+            let resolved;
+            let path = if path.starts_with("../") {
+                // Only the main repository lookup runs from the caller's directory.
+                if repository.is_some() {
+                    continue;
+                }
+                let Some(rooted) = crate::blame::prefixed_path(path.as_bytes())
+                    .ok()
+                    .and_then(|path| String::from_utf8(path).ok())
+                else {
+                    continue;
+                };
+                resolved = rooted;
+                resolved.as_str()
+            } else {
+                path
+            };
             let exact = queries.len();
             queries.push(format!("{revision}:{path}"));
-            let suffix = crate::blame::split_path_line(path).and_then(|(file, number)| {
-                let line = crate::blame::positive_line_number(number).ok()?;
-                let index = queries.len();
-                queries.push(format!("{revision}:{file}"));
-                Some((file, line, index))
-            });
-            candidates.push((row, range, path, exact, suffix));
+            let suffix = line
+                .is_none()
+                .then(|| crate::blame::split_path_line(path))
+                .flatten()
+                .and_then(|(file, number)| {
+                    let line = crate::blame::positive_line_number(number).ok()?;
+                    let index = queries.len();
+                    queries.push(format!("{revision}:{file}"));
+                    Some((file, line, index))
+                });
+            candidates.push((
+                row,
+                range,
+                path.to_owned(),
+                line,
+                exact,
+                suffix.map(|(file, line, index)| (file.to_owned(), line, index)),
+            ));
         }
     }
     let answers = crate::git::batch_check(&queries, "%(objecttype)", repository);
     let is_file = |index: usize| answers[index].as_deref() == Some("blob");
-    for (row, range, exact_path, exact, suffix) in candidates {
+    for (row, range, exact_path, line, exact, suffix) in candidates {
         let (path, line) = if is_file(exact) {
-            (exact_path, None)
+            (exact_path, line)
         } else if let Some((path, line, _)) = suffix.filter(|&(_, _, index)| is_file(index)) {
             (path, Some(line))
         } else {
@@ -243,10 +291,7 @@ fn add_file_links(
         };
         links.entry(row).or_default().push(Link {
             range,
-            target: Target::File {
-                path: path.to_owned(),
-                line,
-            },
+            target: Target::File { path, line },
         });
     }
     for row_links in links.values_mut() {
@@ -555,9 +600,10 @@ mod tests {
         git(&["init", "-q"]);
         std::fs::create_dir("src").unwrap();
         std::fs::write("src/rules.txt", "first\nhistorical second\n").unwrap();
-        std::fs::write("file with spaces.txt", "historical file\n").unwrap();
-        let revision =
-            commit("See (src/rules.txt:2), `file with spaces.txt`, src, and missing.txt:2.");
+        std::fs::write("file with spaces.txt", "historical file\nhistorical line\n").unwrap();
+        let revision = commit(
+            "See (src/rules.txt:2), `file with spaces.txt`, `file with spaces.txt`:2, src, and missing.txt:2.",
+        );
         std::fs::write("src/rules.txt", "changed\n").unwrap();
         std::fs::remove_file("file with spaces.txt").unwrap();
         std::fs::write("missing.txt", "added later\n").unwrap();
@@ -568,6 +614,7 @@ mod tests {
         for (path, line, selected, text) in [
             ("src/rules.txt", Some(2), 1, "historical second"),
             ("file with spaces.txt", None, 0, "historical file"),
+            ("file with spaces.txt", Some(2), 1, "historical line"),
         ] {
             terminal
                 .draw(|frame| crate::ui::draw(frame, &mut app))
@@ -576,7 +623,7 @@ mod tests {
                 .visible_show_links
                 .iter()
                 .filter(|(_, target)| matches!(target, Target::File { .. }));
-            assert_eq!(files.clone().count(), 2);
+            assert_eq!(files.clone().count(), 3);
             let (rect, _) = files
                 .find(|(_, target)| {
                     *target
@@ -603,6 +650,189 @@ mod tests {
             input::handle(Event::Key(KeyEvent::from(KeyCode::Esc)), &mut app);
             assert_eq!(app.mode, Mode::Show);
             assert_eq!(app.commits[app.selected].hash, revision);
+        }
+    }
+
+    #[test]
+    fn file_links_open_parent_relative_paths_from_a_subdirectory() {
+        let directory = TestDirectory::new();
+        let cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::create_dir("nested").unwrap();
+        std::fs::write("nested/keep.txt", "").unwrap();
+        std::fs::write("example.txt", "one\ntwo\n").unwrap();
+        let revision = commit("See ../example.txt:2.");
+        std::env::set_current_dir(directory.path().join("nested")).unwrap();
+
+        let mut app = git::load_show_app(&[revision]).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let target = app
+            .visible_show_links
+            .iter()
+            .find_map(|(_, link)| matches!(link, Target::File { .. }).then(|| link.clone()))
+            .expect("parent-relative file link");
+        app.follow_link(&target);
+        assert!(app.file_view());
+        assert_eq!(app.selected, 1);
+        drop(cwd);
+    }
+
+    #[test]
+    fn binary_file_links_preview_bytes_from_the_selected_commit() {
+        use crate::pager::PagerView;
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("image.bin", b"\x89\0\x11").unwrap();
+        let revision = commit("See image.bin.");
+        std::fs::write("image.bin", b"\x89\0\x22").unwrap();
+        commit("Replace image");
+
+        let mut app = git::load_show_app(std::slice::from_ref(&revision)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let target = Target::File {
+            path: "image.bin".into(),
+            line: None,
+        };
+        assert!(app
+            .visible_show_links
+            .iter()
+            .any(|(_, link)| *link == target));
+        app.follow_link(&target);
+        let preview = app.range_diff_view.as_mut().expect("binary file preview");
+        assert!(preview.find("89 00 11", false));
+        assert!(!preview.find("89 00 22", false));
+        input::handle(Event::Key(KeyEvent::from(KeyCode::Esc)), &mut app);
+        assert_eq!(app.mode, Mode::Show);
+        assert_eq!(app.commits[app.selected].hash, revision);
+    }
+
+    #[test]
+    fn binary_file_links_preview_blob_bytes_when_textconv_outputs_nul() {
+        use crate::pager::PagerView;
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&[
+            "config",
+            "diff.converted.textconv",
+            r"printf 'wrong\000bytes'",
+        ]);
+        std::fs::write(".gitattributes", "sample.txt diff=converted\n").unwrap();
+        std::fs::write("sample.txt", "source\n").unwrap();
+        let revision = commit("See sample.txt.");
+
+        let mut app = git::load_show_app(&[revision]).unwrap();
+        app.follow_link(&Target::File {
+            path: "sample.txt".into(),
+            line: None,
+        });
+        let preview = app.range_diff_view.as_mut().expect("binary file preview");
+        assert!(preview.find("73 6f 75 72 63 65 0a", false));
+    }
+
+    #[test]
+    fn large_binary_file_links_skip_textconv_without_a_driver() {
+        use crate::pager::PagerView;
+
+        // Run the fixture with Git tracing scoped to its own test process.
+        const TRACE_FIXTURE: &str = "GLOG_TEST_TRACE_BINARY_PREVIEW";
+        if std::env::var_os(TRACE_FIXTURE).is_none() {
+            let directory = TestDirectory::new();
+            let trace = directory.path().join("git-trace");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .current_dir(directory.path())
+                .args([
+                    "--exact",
+                    "commit_links::tests::large_binary_file_links_skip_textconv_without_a_driver",
+                ])
+                .env(TRACE_FIXTURE, "1")
+                .env("GIT_TRACE", &trace)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let trace = std::fs::read_to_string(trace).unwrap();
+            assert!(trace.contains("cat-file blob"));
+            assert!(!trace.lines().any(|line| {
+                line.contains("cat-file --textconv") && line.contains(":large.bin")
+            }));
+            return;
+        }
+
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write(".gitattributes", "large.bin -diff\n").unwrap();
+        let mut bytes = vec![0xab; 128 * 1024];
+        bytes[4096..].fill(0xcd);
+        std::fs::write("large.bin", bytes).unwrap();
+        let revision = commit("See large.bin.");
+
+        let mut app = git::load_show_app(&[revision]).unwrap();
+        app.follow_link(&Target::File {
+            path: "large.bin".into(),
+            line: None,
+        });
+        let preview = app.range_diff_view.as_mut().expect("binary file preview");
+        assert!(preview.find("ab ab ab", false));
+        assert!(preview.find("showing the first 4096 bytes.", false));
+        assert!(!preview.find("cd cd cd", false));
+    }
+
+    #[test]
+    fn file_links_use_binary_attributes_from_the_linked_commit() {
+        use crate::pager::PagerView;
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write(".gitattributes", "image.bin -diff\n").unwrap();
+        std::fs::write("image.bin", b"\xff\xfe\xfd\xfc").unwrap();
+        commit("Add binary image");
+        let revision = commit("See image.bin.");
+        std::fs::write(".gitattributes", "image.bin diff\n").unwrap();
+        commit("Treat image as text in later revisions");
+
+        let mut app = git::load_show_app(std::slice::from_ref(&revision)).unwrap();
+        app.follow_link(&Target::File {
+            path: "image.bin".into(),
+            line: None,
+        });
+        let preview = app.range_diff_view.as_mut().expect("binary file preview");
+        assert!(preview.find("ff fe fd fc", false));
+    }
+
+    #[test]
+    fn binary_file_links_preserve_readable_textconv_output() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["config", "diff.readable.binary", "true"]);
+        git(&["config", "diff.readable.textconv", "printf 'readable\\n'"]);
+        std::fs::write(".gitattributes", "image.bin diff=readable\n").unwrap();
+        std::fs::write("image.bin", b"\xff\0\xfd").unwrap();
+        let revision = commit("See image.bin.");
+        std::fs::write(".gitattributes", "image.bin -diff\n").unwrap();
+        commit("Remove the converter from later revisions");
+
+        let mut app = git::load_show_app(std::slice::from_ref(&revision)).unwrap();
+        app.follow_link(&Target::File {
+            path: "image.bin".into(),
+            line: None,
+        });
+        assert!(app.file_view());
+        for show_attribution in [false, true] {
+            if show_attribution {
+                assert!(app.ensure_blame());
+            }
+            let row = app.commits[app.selected].blame().unwrap();
+            let code: String = row.code.iter().map(|span| span.content.as_ref()).collect();
+            assert_eq!(code, "readable");
         }
     }
 
