@@ -3,7 +3,7 @@
 
 use std::{
     collections::HashMap,
-    io::Write,
+    io::{Read, Write},
     process::Stdio,
     sync::{Arc, OnceLock},
 };
@@ -531,6 +531,9 @@ pub(crate) fn load_file_at(
     } else {
         None
     };
+    if binary == Some(true) && !has_revision_textconv(&revision, &path, &repository) {
+        return load_binary_preview(&revision, &path, &repository);
+    }
     let mut command = git::read_command_at(Some(&repository));
     if binary.is_some() {
         command.arg(format!("--attr-source={revision}"));
@@ -542,24 +545,22 @@ pub(crate) fn load_file_at(
         .arg(blob_spec(&revision, &path))
         .output()
         .map_err(|error| format!("could not read file: {error}"))?;
-    if binary == Some(true) {
-        let raw = read_blob(&revision, &path, &repository)?;
-        // Keep readable textconv output. The hex preview always uses blob bytes.
-        if !output.status.success() || output.stdout == raw || output.stdout.contains(&0) {
-            return Ok(binary_preview(&path, &raw));
-        }
+    if binary == Some(true) && !output.status.success() {
+        return load_binary_preview(&revision, &path, &repository);
     }
     if !output.status.success() {
         return Err(git::stderr_message("could not read file", &output.stderr));
     }
     if output.stdout.contains(&0) {
         if preview_binary {
-            return Ok(binary_preview(
-                &path,
-                &read_blob(&revision, &path, &repository)?,
-            ));
+            return load_binary_preview(&revision, &path, &repository);
         }
         return Err("the file is binary; this view supports text files".into());
+    }
+    if binary == Some(true)
+        && conversion_matches_blob(&revision, &path, &repository, &output.stdout)
+    {
+        return load_binary_preview(&revision, &path, &repository);
     }
     let lines = unattributed_lines(&output.stdout, &revision, &path);
     let rows = render_lines(
@@ -617,24 +618,111 @@ fn revision_file_is_binary(
         .then(|| output.stdout.starts_with(b"-\t-\t"))
 }
 
-fn read_blob(revision: &str, path: &[u8], repository: &git::Repository) -> Result<Vec<u8>, String> {
-    let output = git::read_command_at(Some(repository))
-        .args(["cat-file", "blob"])
-        .arg(blob_spec(revision, path))
+fn has_revision_textconv(revision: &str, path: &[u8], repository: &git::Repository) -> bool {
+    let Ok(attributes) = git::read_command_at(Some(repository))
+        .arg(format!("--attr-source={revision}"))
+        .args(["check-attr", "-z", "diff", "--"])
+        .arg(git::raw_path(path))
         .output()
-        .map_err(|error| format!("could not read file: {error}"))?;
-    if !output.status.success() {
-        return Err(git::stderr_message("could not read file", &output.stderr));
-    }
-    Ok(output.stdout)
+    else {
+        return true;
+    };
+    let Some(driver) = attributes
+        .stdout
+        .split(|&byte| byte == 0)
+        .nth(2)
+        .filter(|_| attributes.status.success())
+    else {
+        return true;
+    };
+    let mut key = b"diff.".to_vec();
+    key.extend_from_slice(driver);
+    key.extend_from_slice(b".textconv");
+    git::read_command_at(Some(repository))
+        .args(["config", "--get"])
+        .arg(git::raw_path(&key))
+        .output()
+        .is_ok_and(|output| output.status.success())
 }
 
-fn binary_preview(path: &[u8], bytes: &[u8]) -> crate::app::App {
+/// Recognize an unchanged conversion without loading the raw blob a second time.
+fn conversion_matches_blob(
+    revision: &str,
+    path: &[u8],
+    repository: &git::Repository,
+    converted: &[u8],
+) -> bool {
+    let Ok(original) = git::read_command_at(Some(repository))
+        .args(["rev-parse", "--verify"])
+        .arg(blob_spec(revision, path))
+        .output()
+    else {
+        return false;
+    };
+    original.status.success()
+        && git::pipe_through_bytes(
+            git::read_command_at(Some(repository)).args(["hash-object", "--stdin"]),
+            converted,
+        )
+        .is_some_and(|hash| hash == original.stdout)
+}
+
+fn load_binary_preview(
+    revision: &str,
+    path: &[u8],
+    repository: &git::Repository,
+) -> Result<crate::app::App, String> {
+    const PREVIEW_LIMIT: u64 = 4096;
+    let spec = blob_spec(revision, path);
+    let size = git::read_command_at(Some(repository))
+        .args(["cat-file", "-s"])
+        .arg(&spec)
+        .output()
+        .map_err(|error| format!("could not inspect file size: {error}"))?;
+    if !size.status.success() {
+        return Err(git::stderr_message(
+            "could not inspect file size",
+            &size.stderr,
+        ));
+    }
+    let size: u64 = String::from_utf8_lossy(size.stdout.trim_ascii())
+        .parse()
+        .map_err(|_| "Git returned an invalid file size")?;
+
+    let mut child = git::read_command_at(Some(repository))
+        .args(["cat-file", "blob"])
+        .arg(spec)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("could not read file: {error}"))?;
+    let limit = size.min(PREVIEW_LIMIT);
+    let mut preview = Vec::with_capacity(limit as usize);
+    let read = child
+        .stdout
+        .take()
+        .unwrap()
+        .take(limit)
+        .read_to_end(&mut preview);
+    // Close the pipe and reap Git once the prefix has been read.
+    let truncated = size > limit && read.as_ref().is_ok_and(|&read| read as u64 == limit);
+    if truncated || read.is_err() {
+        let _ = child.kill();
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("could not read file: {error}"))?;
+    read.map_err(|error| format!("could not read file: {error}"))?;
+    if !truncated && (!output.status.success() || preview.len() as u64 != size) {
+        return Err(git::stderr_message("could not read file", &output.stderr));
+    }
+    Ok(binary_preview(path, size, &preview))
+}
+
+fn binary_preview(path: &[u8], size: u64, preview: &[u8]) -> crate::app::App {
     use std::fmt::Write;
-    const PREVIEW_LIMIT: usize = 4096;
     const ROW_WIDTH: usize = 16;
 
-    let preview = &bytes[..bytes.len().min(PREVIEW_LIMIT)];
     let mut text = String::new();
     for (index, row) in preview.chunks(ROW_WIDTH).enumerate() {
         let _ = write!(text, "{:08x} ", index * ROW_WIDTH);
@@ -643,14 +731,14 @@ fn binary_preview(path: &[u8], bytes: &[u8]) -> crate::app::App {
         }
         text.push('\n');
     }
-    if preview.len() < bytes.len() {
+    if (preview.len() as u64) < size {
         let _ = writeln!(text, "Showing the first {} bytes.", preview.len());
     }
     let mut view = crate::range_diff::View::new(&text);
     view.set_heading(format!(
         "{} · Binary file · {} bytes",
         crate::diff::display_path(path),
-        bytes.len(),
+        size,
     ));
     crate::app::App::range_diff(view)
 }
