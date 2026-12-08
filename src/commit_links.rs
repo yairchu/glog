@@ -688,6 +688,35 @@ mod tests {
     }
 
     #[test]
+    fn binary_file_links_preserve_readable_textconv_output() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["config", "diff.readable.binary", "true"]);
+        git(&["config", "diff.readable.textconv", "printf 'readable\\n'"]);
+        std::fs::write(".gitattributes", "image.bin diff=readable\n").unwrap();
+        std::fs::write("image.bin", b"\xff\0\xfd").unwrap();
+        let revision = commit("See image.bin.");
+        std::fs::write(".gitattributes", "image.bin -diff\n").unwrap();
+        commit("Remove the converter from later revisions");
+
+        let mut app = git::load_show_app(std::slice::from_ref(&revision)).unwrap();
+        app.follow_link(&Target::File {
+            path: "image.bin".into(),
+            line: None,
+        });
+        assert!(app.file_view());
+        for show_attribution in [false, true] {
+            if show_attribution {
+                assert!(app.ensure_blame());
+            }
+            let row = app.commits[app.selected].blame().unwrap();
+            let code: String = row.code.iter().map(|span| span.content.as_ref()).collect();
+            assert_eq!(code, "readable");
+        }
+    }
+
+    #[test]
     fn quoted_message_links_search_through_escaped_double_quotes() {
         let line = r#"    Find "return \"ok\";" or "C:\\dir\\"."#;
         let mut links = HashMap::new();
