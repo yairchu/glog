@@ -458,7 +458,7 @@ fn parent_path(
 }
 
 /// Resolve a caller-relative path before running commands at the root.
-fn prefixed_path(path: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn prefixed_path(path: &[u8]) -> Result<Vec<u8>, String> {
     let prefix = crate::git::read_command()
         .args(["rev-parse", "--show-prefix"])
         .output()

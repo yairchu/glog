@@ -240,6 +240,23 @@ fn add_file_links(
             if path.is_empty() || path.starts_with('/') || path.contains('\0') {
                 continue;
             }
+            let resolved;
+            let path = if path.starts_with("../") {
+                // Only the main repository lookup runs from the caller's directory.
+                if repository.is_some() {
+                    continue;
+                }
+                let Some(rooted) = crate::blame::prefixed_path(path.as_bytes())
+                    .ok()
+                    .and_then(|path| String::from_utf8(path).ok())
+                else {
+                    continue;
+                };
+                resolved = rooted;
+                resolved.as_str()
+            } else {
+                path
+            };
             let exact = queries.len();
             queries.push(format!("{revision}:{path}"));
             let suffix = line
@@ -252,7 +269,14 @@ fn add_file_links(
                     queries.push(format!("{revision}:{file}"));
                     Some((file, line, index))
                 });
-            candidates.push((row, range, path, line, exact, suffix));
+            candidates.push((
+                row,
+                range,
+                path.to_owned(),
+                line,
+                exact,
+                suffix.map(|(file, line, index)| (file.to_owned(), line, index)),
+            ));
         }
     }
     let answers = crate::git::batch_check(&queries, "%(objecttype)", repository);
@@ -267,10 +291,7 @@ fn add_file_links(
         };
         links.entry(row).or_default().push(Link {
             range,
-            target: Target::File {
-                path: path.to_owned(),
-                line,
-            },
+            target: Target::File { path, line },
         });
     }
     for row_links in links.values_mut() {
