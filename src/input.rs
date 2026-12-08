@@ -435,6 +435,7 @@ fn apply(event: Event, app: &mut App) {
             KeyCode::Char('B') if app.mode == Mode::Show => app.blame_show_line(),
             KeyCode::Char('[') if app.mode == Mode::Show => app.jump_show_file(-1),
             KeyCode::Char(']') if app.mode == Mode::Show => app.jump_show_file(1),
+            KeyCode::Esc if app.has_show_reference_back() => app.reference_back(),
             KeyCode::Esc if app.mode == Mode::Show && app.has_log_view() => app.switch_mode(),
             KeyCode::Esc if app.history == History::Blame && app.has_blame_back() => {
                 app.blame_back()

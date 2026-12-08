@@ -1804,14 +1804,40 @@ fi
         app.follow_reference(&first);
         let escape = Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         input::handle(escape.clone(), &mut app);
-        assert_eq!(app.mode, Mode::Log);
-        input::handle(escape.clone(), &mut app);
+        assert_eq!(app.mode, Mode::Show);
         assert!(!app.quit);
         assert_eq!(app.commits[app.selected].hash, second);
         assert!(!app.has_reference_back());
         input::handle(escape.clone(), &mut app);
         input::handle(escape, &mut app);
         assert!(app.quit);
+    }
+
+    #[test]
+    fn tab_selects_a_linked_ancestor_in_the_origin_log() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        let first = commit("first");
+        let second = commit(&format!("second\n\nSee {first}"));
+        for load_history in [false, true] {
+            let mut app = git::load_show_app(std::slice::from_ref(&second)).unwrap();
+            let press = |app: &mut crate::app::App, code| {
+                input::handle(Event::Key(KeyEvent::from(code)), app);
+            };
+            if load_history {
+                press(&mut app, KeyCode::Tab);
+                press(&mut app, KeyCode::Tab);
+            }
+            app.follow_link(&Target::Commit(first.clone()));
+            press(&mut app, KeyCode::Tab);
+            assert_eq!(app.mode, Mode::Log);
+            assert_eq!(app.commits[0].hash, second);
+            assert_eq!(app.commits[app.selected].hash, first);
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(app.mode, Mode::Show);
+            assert_eq!(app.commits[app.selected].hash, second);
+        }
     }
 
     #[test]

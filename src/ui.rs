@@ -288,7 +288,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         "h help  q quit  ↑/k ↓/j  Shift-←/→ commit  ←/→ pan  S wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
             .to_owned()
     };
-    if app.mode != Mode::GithubFile && app.has_reference_back() && app.message().is_none() {
+    if app.has_show_reference_back() && app.message().is_none() {
+        help = format!("Esc/Backspace back  {help}");
+    } else if app.mode != Mode::GithubFile && app.has_reference_back() && app.message().is_none() {
         help = format!("Backspace back  {help}");
     }
     if app.show_link_menu.is_some() {
@@ -871,7 +873,7 @@ const HELP_ROWS: &[HelpRow] = &[
     (
         "Escape",
         HelpTexts {
-            log: Some("return to Log / cancel"),
+            log: Some("return after following a commit link / return to Log / cancel"),
             reflog: Some("return to Reflog / cancel"),
             bisect: Some("return to Bisect (Show) / Status / cancel"),
             blame: Some("return to Blame (Show) / previous blame or review / cancel"),

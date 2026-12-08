@@ -389,6 +389,7 @@ pub struct App {
     pub show_message_styles: HashMap<usize, crate::message_format::Ranges>,
     pub visible_show_links: Vec<(ratatui::layout::Rect, crate::commit_links::Target)>,
     reference_back: Option<Box<App>>,
+    followed_show_reference: bool,
     log_back: Vec<LogBookmark>,
     pub visible_log_links: Vec<(ratatui::layout::Rect, LogLink)>,
     pub visible_log_urls: Vec<(ratatui::layout::Rect, String)>,
@@ -532,6 +533,7 @@ impl App {
             show_message_styles: HashMap::new(),
             visible_show_links: Vec::new(),
             reference_back: None,
+            followed_show_reference: false,
             log_back: Vec::new(),
             visible_log_links: Vec::new(),
             visible_log_urls: Vec::new(),
@@ -731,10 +733,17 @@ impl App {
             return;
         };
         let repository = self.repository.as_ref();
-        match match &self.watch_source {
-            Some(source) if self.watch => source.load(repository),
-            _ => git::load_log_at(&args, repository),
-        } {
+        let origin_history = self
+            .commits
+            .get(self.selected)
+            .and_then(|commit| self.reference_log(&commit.hash));
+        match origin_history.map_or_else(
+            || match &self.watch_source {
+                Some(source) if self.watch => source.load(repository),
+                _ => git::load_log_at(&args, repository),
+            },
+            Ok,
+        ) {
             Ok(commits) => {
                 self.pending_history = None;
                 self.replace_commits(commits);
@@ -1150,10 +1159,9 @@ impl App {
         if !self.has_log_view() {
             return false;
         }
-        // History starts at the opened commit, so it has nothing newer. Avoid
-        // loading it only to stay put, or to leave an unmatched starting commit
-        // for an older one when path filters apply.
-        if delta < 0 && self.pending_history.is_some() {
+        // Standalone Show starts at the newest commit in its history.
+        // A message link can open a commit farther down the origin's log.
+        if delta < 0 && self.pending_history.is_some() && !self.has_show_reference_back() {
             return false;
         }
         let previous = self
@@ -3852,6 +3860,29 @@ impl App {
         !self.log_back.is_empty() || self.reference_back.is_some()
     }
 
+    pub fn has_show_reference_back(&self) -> bool {
+        self.followed_show_reference
+    }
+
+    fn reference_log(&self, hash: &str) -> Option<git::LoadedLog> {
+        let origin = self.reference_back.as_deref()?;
+        if !self.followed_show_reference || origin.history != History::Log {
+            return None;
+        }
+        let contains_target = |commits: &[Commit]| commits.iter().any(|commit| commit.hash == hash);
+        if let Some(args) = &origin.pending_history {
+            // Standalone Show loads its log lazily. Try that scope before
+            // falling back to history rooted at the linked commit.
+            origin.reference_log(hash).or_else(|| {
+                git::load_log_at(args, origin.repository.as_ref())
+                    .ok()
+                    .filter(|log| contains_target(log))
+            })
+        } else {
+            contains_target(&origin.commits).then(|| origin.commits.clone().into())
+        }
+    }
+
     /// Follow a fixup within this Log, opening any fold hiding its target.
     /// Returning goes back to the fixup, whichever row was selected.
     pub fn follow_fixup(&mut self, link: LogLink) {
@@ -4089,7 +4120,7 @@ impl App {
         failed
     }
 
-    /// Open references independently of the current history/path filters.
+    /// Show the full linked commit, even when the current log omits it.
     pub fn follow_reference(&mut self, hash: &str) {
         let args = if self.show_stat {
             vec!["--stat".to_owned(), hash.to_owned()]
@@ -4097,7 +4128,17 @@ impl App {
             vec![hash.to_owned()]
         };
         let loaded = git::load_show_app_with(&args, self.repository.as_ref(), |target| {
-            self.prepare_followed(target)
+            self.prepare_followed(target);
+            target.followed_show_reference = self.mode == Mode::Show;
+            let commit = &target.commits[target.selected];
+            if target.followed_show_reference {
+                if let Some(kind) = crate::log_folds::commit_type(commit) {
+                    target.log_folds.hidden_types.remove(kind.as_ref());
+                }
+                if commit.parents.len() > 1 {
+                    target.log_folds.hide_merges = false;
+                }
+            }
         })
         .and_then(|mut target| match target.status.take() {
             Some(error) => Err(error),
