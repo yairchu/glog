@@ -487,7 +487,7 @@ pub fn load_file(revision: String, path: &str) -> Result<crate::app::App, String
         path = prefixed_path(&path)?;
     }
     let repository = git::Repository::main()?;
-    load_file_at(revision, path, repository, None)
+    load_file_at(revision, path, repository, None, false)
 }
 
 pub(crate) fn load_file_at(
@@ -495,6 +495,7 @@ pub(crate) fn load_file_at(
     path: Vec<u8>,
     repository: git::Repository,
     line: Option<usize>,
+    preview_binary: bool,
 ) -> Result<crate::app::App, String> {
     // Unlike `cat-file blob`, --textconv also accepts trees. Keep this view
     // restricted to files before asking Git to convert their contents.
@@ -523,6 +524,9 @@ pub(crate) fn load_file_at(
         return Err(git::stderr_message("could not read file", &output.stderr));
     }
     if output.stdout.contains(&0) {
+        if preview_binary {
+            return Ok(binary_preview(&path, &output.stdout));
+        }
         return Err("the file is binary; this view supports text files".into());
     }
     let lines = unattributed_lines(&output.stdout, &revision, &path);
@@ -549,6 +553,32 @@ pub(crate) fn load_file_at(
         repository,
     });
     Ok(app)
+}
+
+fn binary_preview(path: &[u8], bytes: &[u8]) -> crate::app::App {
+    use std::fmt::Write;
+    const PREVIEW_LIMIT: usize = 4096;
+    const ROW_WIDTH: usize = 16;
+
+    let preview = &bytes[..bytes.len().min(PREVIEW_LIMIT)];
+    let mut text = String::new();
+    for (index, row) in preview.chunks(ROW_WIDTH).enumerate() {
+        let _ = write!(text, "{:08x} ", index * ROW_WIDTH);
+        for byte in row {
+            let _ = write!(text, " {byte:02x}");
+        }
+        text.push('\n');
+    }
+    if preview.len() < bytes.len() {
+        let _ = writeln!(text, "Showing the first {} bytes.", preview.len());
+    }
+    let mut view = crate::range_diff::View::new(&text);
+    view.set_heading(format!(
+        "{} · Binary file · {} bytes",
+        crate::diff::display_path(path),
+        bytes.len(),
+    ));
+    crate::app::App::range_diff(view)
 }
 
 /// Rows for file contents without blame, taking every line from `hash`.

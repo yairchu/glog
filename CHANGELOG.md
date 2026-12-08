@@ -11,7 +11,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   and characters. Large edits can show a net change when detailed counts
   exceed the comparison limit.
 - Click a file path or `path:LINE` in a commit message to open the file in
-  that commit. Use backticks around paths that contain spaces.
+  that commit. Use backticks around paths that contain spaces. Binary files
+  open as a hex preview.
 
 ## 1.1.0 - 2026-12-08
 
