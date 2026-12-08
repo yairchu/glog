@@ -633,6 +633,33 @@ mod tests {
     }
 
     #[test]
+    fn file_links_open_parent_relative_paths_from_a_subdirectory() {
+        let directory = TestDirectory::new();
+        let cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::create_dir("nested").unwrap();
+        std::fs::write("nested/keep.txt", "").unwrap();
+        std::fs::write("example.txt", "one\ntwo\n").unwrap();
+        let revision = commit("See ../example.txt:2.");
+        std::env::set_current_dir(directory.path().join("nested")).unwrap();
+
+        let mut app = git::load_show_app(&[revision]).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let target = app
+            .visible_show_links
+            .iter()
+            .find_map(|(_, link)| matches!(link, Target::File { .. }).then(|| link.clone()))
+            .expect("parent-relative file link");
+        app.follow_link(&target);
+        assert!(app.file_view());
+        assert_eq!(app.selected, 1);
+        drop(cwd);
+    }
+
+    #[test]
     fn binary_file_links_preview_bytes_from_the_selected_commit() {
         use crate::pager::PagerView;
         let directory = TestDirectory::new();
