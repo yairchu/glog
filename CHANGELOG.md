@@ -9,6 +9,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - After following a commit link in Show, press Esc or Backspace to return.
   Press Tab to view the linked commit in the originating log when it appears there.
+- Files added by a commit or staged as new now start expanded, like other
+  patches. Only untracked files start folded.
 
 ## 1.2.0 - 2026-12-08
 

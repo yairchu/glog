@@ -3046,7 +3046,9 @@ impl App {
                         });
                     }
                 }
-            } else if file.untracked && !self.expanded_folds.contains(&file.key) {
+            } else if self.raw_untracked_files.contains(&file.key)
+                && !self.expanded_folds.contains(&file.key)
+            {
                 rows.push(ShowRow {
                     text: String::new(),
                     source: file.start,
@@ -3529,7 +3531,10 @@ impl App {
             return;
         };
         let file = &self.show_files[file_index];
-        if !self.show_stat && !file.untracked && file.submodule.is_none() {
+        if !self.show_stat
+            && !self.raw_untracked_files.contains(&file.key)
+            && file.submodule.is_none()
+        {
             return;
         }
         let path = file.key.clone();
@@ -5428,6 +5433,7 @@ mod tests {
     fn clicking_a_folded_file_focuses_it_before_expanding() {
         let mut app = App::new(Vec::new());
         app.mode = Mode::Show;
+        app.show_stat = true;
         app.show_text = "metadata\ndiff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+added\n".into();
         app.ensure_show_rows();
         let folded = app.show_rows.iter().position(|row| row.folded).unwrap();
@@ -6347,9 +6353,9 @@ mod tests {
     }
 
     #[test]
-    fn untracked_files_start_folded_individually() {
+    fn only_untracked_files_start_folded() {
         let mut app = App::new(Vec::new());
-        app.show_text = "diff --git a/one.txt b/one.txt\nnew file mode 100644\n--- /dev/null\n+++ b/one.txt\n@@ -0,0 +1 @@\n+one\ndiff --git a/two.txt b/two.txt\nnew file mode 100644\n--- /dev/null\n+++ b/two.txt\n@@ -0,0 +1 @@\n+two\n"
+        app.show_text = "diff --git a/added.txt b/added.txt\nnew file mode 100644\n--- /dev/null\n+++ b/added.txt\n@@ -0,0 +1 @@\n+added\ndiff --git a/one.txt b/one.txt\nnew file mode 100644\nglog-lazy-untracked:6f6e652e747874\ndiff --git a/two.txt b/two.txt\nnew file mode 100644\nglog-lazy-untracked:74776f2e747874\n"
             .to_owned();
         app.reset_show_folds();
 
@@ -6357,12 +6363,7 @@ mod tests {
         assert_eq!(folded.len(), 2);
         assert!(folded.iter().any(|row| row.text.contains("one.txt")));
         assert!(folded.iter().any(|row| row.text.contains("two.txt")));
-        assert!(!app.show_rows.iter().any(|row| row.text == "+one"));
-
-        app.show_cursor = app.show_rows.iter().position(|row| row.folded).unwrap();
-        app.toggle_show_file();
-        assert!(app.show_rows.iter().any(|row| row.text == "+one"));
-        assert!(!app.show_rows.iter().any(|row| row.text == "+two"));
+        assert!(app.show_rows.iter().any(|row| row.text == "+added"));
     }
 
     #[test]

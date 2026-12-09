@@ -14,7 +14,6 @@ pub struct FileSection {
     pub stash_layer: Option<StashLayer>,
     pub lockfile: bool,
     pub submodule: Option<(String, String)>,
-    pub untracked: bool,
     pub lazy_untracked_path: Option<Vec<u8>>,
     pub additions: usize,
     pub deletions: usize,
@@ -111,9 +110,6 @@ pub fn file_sections(text: &str) -> Vec<FileSection> {
                 end,
                 submodule: submodule_change(&visible),
                 lockfile: is_lockfile(&path),
-                untracked: visible
-                    .iter()
-                    .any(|line| line.starts_with("new file mode ")),
                 lazy_untracked_path,
                 path,
                 summary_label,
@@ -547,17 +543,9 @@ mod tests {
         assert_eq!(sections.len(), 2);
         assert_eq!(sections[0].path, "src/main.rs");
         assert!(!sections[0].lockfile);
-        assert!(!sections[0].untracked);
         assert_eq!(sections[1].path, "Cargo.lock");
         assert!(sections[1].lockfile);
         assert_eq!((sections[1].additions, sections[1].deletions), (2, 1));
-    }
-
-    #[test]
-    fn recognizes_an_untracked_file() {
-        let text = "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+new\n";
-        let sections = file_sections(text);
-        assert!(sections[0].untracked);
     }
 
     #[test]

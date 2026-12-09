@@ -4864,7 +4864,7 @@ pub(crate) mod tests {
         app.watch = true;
         app.selected = 1;
         app.switch_mode();
-        let cursor = app.show_rows.iter().position(|row| row.folded).unwrap();
+        let cursor = app.show_rows.len() - 1;
         app.show_cursor = cursor;
         git(&["tag", "live-tag"]);
         app.replace_commits(load_watch_log().unwrap());
@@ -5502,8 +5502,10 @@ pub(crate) mod tests {
         let files = crate::diff::file_sections(&text);
         let paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(paths, ["a.lock", "nested/a.lock", "outside.txt"]);
-        for file in files.iter().filter(|file| file.untracked) {
-            let path = file.lazy_untracked_path.as_deref().unwrap();
+        for (file, path) in files
+            .iter()
+            .filter_map(|file| Some((file, file.lazy_untracked_path.as_deref()?)))
+        {
             assert!(show_untracked(&raw_path(path))
                 .unwrap()
                 .contains(&format!("b/{}", file.path)));

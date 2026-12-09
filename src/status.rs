@@ -1118,7 +1118,6 @@ impl StatusView {
         // Status has no file filters, so fold lockfiles instead of hiding them.
         entry.submodule_state().is_some()
             || entry.key.group == Group::Untracked
-            || entry.label == "added"
             || crate::diff::is_lockfile(&entry.key.path.to_string_lossy())
     }
     // Ask Git for effective attributes in one batch, covering worktree/index

@@ -4509,6 +4509,7 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         let mut app = App::new(Vec::new());
         app.mode = Mode::Show;
+        app.show_stat = true;
         app.show_text = "commit metadata\ndiff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+added\ndiff --git a/old.txt b/old.txt\n--- a/old.txt\n+++ b/old.txt\n@@ -1 +1 @@\n-before\n+after\n"
             .to_owned();
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();

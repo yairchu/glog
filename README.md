@@ -382,8 +382,8 @@ appear first when present. Renames show both paths; files with staged and
 unstaged edits appear in both sections. It also works before the first commit
 and in detached HEAD state.
 
-Sections and regular patches start open, while new files start folded, just
-like Show. `Enter`/`z` toggles sections and individual files. Use Up/Down or j/k,
+Sections and patches start open, while untracked files start folded.
+`Enter`/`z` toggles sections and individual files. Use Up/Down or j/k,
 Page Up/Down, Home/End (or `g`/`G`, `<`/`>`), and the mouse to navigate. Shift-Left/Right navigates
 history, just like Show: Shift-Right opens the newest commit, and Shift-Left from
 that commit returns to Working tree. Left/Right pan long lines in Status.

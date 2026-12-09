@@ -1877,8 +1877,7 @@ fi
         std::fs::write("deps.txt", "first\nsecond\n").unwrap();
         let second = commit(&format!("second\n\nSee {first}\n\nMore context"));
         let mut app = git::load_show_app(&[second]).unwrap();
-        app.show_cursor = app.show_rows.iter().position(|row| row.folded).unwrap();
-        app.toggle_show_file();
+        app.show_cursor = app.show_rows.len() - 1;
         let mut terminal = Terminal::new(TestBackend::new(30, 9)).unwrap();
         terminal
             .draw(|frame| crate::ui::draw(frame, &mut app))
