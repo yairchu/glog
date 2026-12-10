@@ -71,6 +71,7 @@ pub struct FileRevision {
     path: Vec<u8>,
     repository: git::Repository,
     historical_attributes: bool,
+    textconv: bool,
 }
 
 impl FileRevision {
@@ -81,7 +82,7 @@ impl FileRevision {
             &self.path,
             Some(&self.repository),
             &date,
-            true,
+            self.textconv,
             None,
             if self.historical_attributes {
                 BlameLookup::HistoricalAttributes
@@ -158,14 +159,25 @@ pub fn load_patch(
 ) -> Result<crate::app::App, String> {
     let (parent, number) =
         patch_position(patch, row).ok_or("Select a code line or hunk to blame")?;
+    let (version, path) = patch_file(&sides, patch, parent, path, &repository)?;
+    load_version_at_line(version, textconv, number, &path, repository)
+}
+
+pub(crate) fn patch_file(
+    sides: &PatchSides,
+    patch: &str,
+    parent: Option<usize>,
+    path: &[u8],
+    repository: &git::Repository,
+) -> Result<(Version, Vec<u8>), String> {
     let version = sides.side(parent)?;
-    let path = match (&sides, &version) {
+    let path = match (sides, &version) {
         _ if parent.is_none() => path.to_vec(),
         (PatchSides::Conflict, _) => path.to_vec(),
         (PatchSides::Commit(hash), Version::Revision(revision)) if !is_two_way(patch) => {
             // Combined diffs normally show only the result's name, even when
             // this parent used another name. Ask Git for the rename mapping.
-            parent_path(revision, hash, path, &repository)?
+            parent_path(revision, hash, path, repository)?
         }
         _ => crate::hunk::file_headers(patch)
             .find_map(|line| {
@@ -175,7 +187,7 @@ pub fn load_patch(
             })
             .ok_or("Could not locate the parent file")?,
     };
-    load_version_at_line(version, textconv, number, &path, repository)
+    Ok((version, path))
 }
 
 pub fn load_version_at_line(
@@ -396,7 +408,7 @@ fn converted_worktree(path: &[u8], repository: &git::Repository) -> Result<Vec<u
 }
 
 /// The parent column (None for the result) and its one-based line number.
-fn patch_position(patch: &str, row: usize) -> Option<(Option<usize>, usize)> {
+pub(crate) fn patch_position(patch: &str, row: usize) -> Option<(Option<usize>, usize)> {
     let position = crate::hunk::position(patch, row)?;
     let (parent, number) = match position.row {
         // A result range starting at 0 is empty: the file was deleted.
@@ -510,6 +522,17 @@ pub(crate) fn load_file_at(
     line: Option<usize>,
     preview_binary: bool,
 ) -> Result<crate::app::App, String> {
+    read_file_at(revision, path, repository, line, preview_binary, true)
+}
+
+pub(crate) fn read_file_at(
+    revision: String,
+    path: Vec<u8>,
+    repository: git::Repository,
+    line: Option<usize>,
+    preview_binary: bool,
+    textconv: bool,
+) -> Result<crate::app::App, String> {
     // Unlike `cat-file blob`, --textconv also accepts trees. Keep this view
     // restricted to files before asking Git to convert their contents.
     let output = git::read_command_at(Some(&repository))
@@ -531,7 +554,8 @@ pub(crate) fn load_file_at(
     } else {
         None
     };
-    if binary == Some(true) && !has_revision_textconv(&revision, &path, &repository) {
+    if binary == Some(true) && (!textconv || !has_revision_textconv(&revision, &path, &repository))
+    {
         return load_binary_preview(&revision, &path, &repository);
     }
     let mut command = git::read_command_at(Some(&repository));
@@ -541,7 +565,7 @@ pub(crate) fn load_file_at(
     let output = command
         // Match blame's text conversion so loading attribution keeps the
         // displayed lines and their positions unchanged.
-        .args(["cat-file", "--textconv"])
+        .args(["cat-file", if textconv { "--textconv" } else { "blob" }])
         .arg(blob_spec(&revision, &path))
         .output()
         .map_err(|error| format!("could not read file: {error}"))?;
@@ -569,7 +593,7 @@ pub(crate) fn load_file_at(
         repository.clone(),
         "",
         &path,
-        true,
+        textconv,
         Version::Revision(revision.clone()),
     );
     let mut app = crate::app::App::new(rows);
@@ -585,6 +609,7 @@ pub(crate) fn load_file_at(
         path,
         repository,
         historical_attributes: binary.is_some(),
+        textconv,
     });
     Ok(app)
 }
@@ -2421,6 +2446,22 @@ mod tests {
                 app.show_text.clone(),
                 app.commits[app.selected].hash.clone(),
             );
+            press(&mut app, KeyCode::Char('F'));
+            assert!(app.file_view(), "{patch_line}: {:?}", app.status);
+            assert!(!app.log_format.shows(Field::Hash));
+            let line = app.commits[app.selected].blame().unwrap();
+            assert_eq!((code(line).as_str(), line.number), (code_line, number));
+            press(
+                &mut app,
+                if parent {
+                    KeyCode::Backspace
+                } else {
+                    KeyCode::Esc
+                },
+            );
+            assert_eq!(app.mode, Mode::Show);
+            assert_eq!((app.show_cursor, app.show_offset), (cursor, offset));
+
             press(&mut app, KeyCode::Char('B'));
             assert_eq!(app.status, None, "{patch_line}");
             assert_eq!(app.history, History::Blame);

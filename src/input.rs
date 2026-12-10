@@ -433,6 +433,7 @@ fn apply(event: Event, app: &mut App) {
             KeyCode::Char('t') if app.mode == Mode::Show => app.hide_selected_file_category(),
             KeyCode::Char('T') if app.mode == Mode::Show => app.toggle_file_filter(None),
             KeyCode::Char('B') if app.mode == Mode::Show => app.blame_show_line(),
+            KeyCode::Char('F') if app.mode == Mode::Show => app.open_show_file(),
             KeyCode::Char('[') if app.mode == Mode::Show => app.jump_show_file(-1),
             KeyCode::Char(']') if app.mode == Mode::Show => app.jump_show_file(1),
             KeyCode::Esc if app.has_show_reference_back() => app.reference_back(),

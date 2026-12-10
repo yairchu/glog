@@ -2306,7 +2306,38 @@ impl App {
     }
 
     pub fn blame_show_line(&mut self) {
-        self.enter_blame(self.show_blame(self.show_cursor));
+        self.enter_source_view(self.show_blame(self.show_cursor));
+    }
+
+    pub fn open_show_file(&mut self) {
+        let loaded = (|| {
+            let selected = self.show_file(self.show_cursor)?;
+            let repository = selected
+                .app
+                .show_repository()
+                .map_or_else(git::Repository::main, |repository| Ok(repository.clone()))?;
+            let (parent, line) = crate::blame::patch_position(&selected.patch, selected.line)
+                .ok_or("Select a code line or hunk")?;
+            let (version, path) = crate::blame::patch_file(
+                &selected.patch_sides()?,
+                &selected.patch,
+                parent,
+                &selected.file.path_bytes,
+                &repository,
+            )?;
+            let git::Version::Revision(revision) = version else {
+                return Err("Select a line from a committed file".into());
+            };
+            crate::blame::read_file_at(
+                revision,
+                path,
+                repository,
+                Some(line),
+                false,
+                selected.textconv(),
+            )
+        })();
+        self.enter_source_view(loaded);
     }
 
     pub fn blame_status_line(&mut self) {
@@ -2315,10 +2346,10 @@ impl App {
             .as_ref()
             .ok_or_else(|| "No file selected".to_owned())
             .and_then(crate::status::StatusView::blame);
-        self.enter_blame(loaded);
+        self.enter_source_view(loaded);
     }
 
-    fn enter_blame(&mut self, loaded: Result<App, String>) {
+    fn enter_source_view(&mut self, loaded: Result<App, String>) {
         let loaded = loaded.map(|mut target| {
             target.file_filters = self.file_filters.clone();
             target

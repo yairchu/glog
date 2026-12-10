@@ -243,7 +243,9 @@ Watching preserves revision/path arguments; Logs that name no revision or path
 also include a Working tree item. W toggles watching in Log, Branches, Stashes, Reflog, and Bisect.
 Use glog log show (or glog log diff) to browse a branch named after a command.
 Log arguments are passed through to git log.
-Paths after -- filter both Show patches and the Log history.";
+Paths after -- filter both Show patches and the Log history.
+Press F to read the committed file at the selected patch line without blame
+columns. Deleted lines open in the parent. Esc or Backspace returns.";
 
 const GRAPH: &str = "Graphs use rounded paths, ● for commits, • for empty non-merge commits or a
 clean working tree with nothing in progress, ⦵ for shared ancestors with other
@@ -311,7 +313,9 @@ resolved with its tip replacing the local branch; no fetch is performed.";
 
 const SHOW: &str = "Show opens HEAD or the specified commit, with history available via Tab.
 Breaking-change markers, section headings, and footer labels are emphasized.
-Paths after -- filter both Show patches and the Log history.";
+Paths after -- filter both Show patches and the Log history.
+Press F to read the committed file at the selected patch line without blame
+columns. Deleted lines open in the parent. Esc or Backspace returns.";
 
 const MOVED_CODE: &str = "Patches highlight moved blocks using diff.colorMoved, or zebra if unset.
 Git's diff.colorMovedWS controls whitespace matching unless --color-moved-ws

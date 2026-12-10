@@ -5,6 +5,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ## Unreleased
 
+### Added
+
+- Press `F` in Show to read the surrounding code without blame columns.
+  Deleted lines open in the parent version. Esc or Backspace returns to the patch.
+
 ### Changed
 
 - After following a commit link in Show, press Esc or Backspace to return.

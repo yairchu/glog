@@ -534,6 +534,7 @@ so graph edges may span them.
 | `Page Up`, `Page Down` / `Space` / `f` | move by page | scroll by page |
 | `b` | move up by page | scroll up by page |
 | `B` | — | blame the selected line; deleted lines use the parent version |
+| `F` | — | open the committed file at the selected line without blame columns |
 | `Backspace` | return to the previous view | return to the previous view |
 | `a`, `d`, `r`, `x`, `s` | toggle author/date/refs/hash/subject | — |
 | `Shift-←`, `Shift-→` | select previous/newer or next/older commit | previous/newer or next/older commit |
