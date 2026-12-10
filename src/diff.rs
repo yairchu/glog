@@ -14,6 +14,7 @@ pub struct FileSection {
     pub stash_layer: Option<StashLayer>,
     pub lockfile: bool,
     pub submodule: Option<(String, String)>,
+    pub added: bool,
     pub lazy_untracked_path: Option<Vec<u8>>,
     pub additions: usize,
     pub deletions: usize,
@@ -110,6 +111,9 @@ pub fn file_sections(text: &str) -> Vec<FileSection> {
                 end,
                 submodule: submodule_change(&visible),
                 lockfile: is_lockfile(&path),
+                added: visible[..body_start]
+                    .iter()
+                    .any(|line| line.starts_with("new file mode ")),
                 lazy_untracked_path,
                 path,
                 summary_label,

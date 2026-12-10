@@ -2984,6 +2984,18 @@ impl App {
                 source = file.end;
                 continue;
             }
+            let new_file = if file.added && !self.raw_untracked_files.contains(&file.key) {
+                " \x1b[32mnew\x1b[m"
+            } else {
+                ""
+            };
+            let patch_text = |index, line: &str| {
+                if index == 0 && !new_file.is_empty() {
+                    format!("{line}{new_file}")
+                } else {
+                    diff::display_metadata(line)
+                }
+            };
             if self.show_stat {
                 if let Some((key, group)) = groups.collapsed(file, &self.collapsed_directories) {
                     if shown_groups.insert(key) {
@@ -3052,7 +3064,7 @@ impl App {
                 };
                 rows.push(ShowRow {
                     text: format!(
-                        "{} {} | {}",
+                        "{} {}{new_file} | {}",
                         if expanded { "▼" } else { "▶" },
                         file.summary_path(),
                         detail
@@ -3068,7 +3080,7 @@ impl App {
                 if expanded && file.submodule.is_none() {
                     for (index, line) in lines[file.start..file.end].iter().enumerate() {
                         rows.push(ShowRow {
-                            text: diff::display_metadata(line),
+                            text: patch_text(index, line),
                             source: file.start + index,
                             file: Some(file_index),
                             folded: false,
@@ -3153,7 +3165,7 @@ impl App {
                         text: scopes
                             .get(&index)
                             .cloned()
-                            .unwrap_or_else(|| diff::display_metadata(line)),
+                            .unwrap_or_else(|| patch_text(index, line)),
                         source: file.start + index,
                         file: Some(file_index),
                         folded: false,
@@ -6409,6 +6421,38 @@ mod tests {
             .unwrap()
             .text
             .starts_with("All files hidden."));
+    }
+
+    #[test]
+    fn new_file_label_survives_summary_and_expanded_patch() {
+        let mut app = App::new(Vec::new());
+        app.show_text = "diff --git a/empty.txt b/empty.txt\nnew file mode 100644\nindex 0000000..e69de29\ndiff --git a/untracked.txt b/untracked.txt\nnew file mode 100644\nglog-lazy-untracked:756e747261636b65642e747874\n".into();
+        app.ensure_show_rows();
+        assert!(app.show_rows[0]
+            .text
+            .ends_with("empty.txt \x1b[32mnew\x1b[m"));
+        assert!(app
+            .show_rows
+            .iter()
+            .any(|row| row.text.contains("untracked file")));
+        app.toggle_show_stat();
+        assert!(app.show_rows[0]
+            .text
+            .contains("empty.txt \x1b[32mnew\x1b[m |"));
+        assert!(crate::ui::summary_line(&app.show_rows[0].text)
+            .spans
+            .iter()
+            .any(
+                |span| span.content == "new" && span.style.fg == Some(ratatui::style::Color::Green)
+            ));
+
+        app.toggle_show_file();
+        assert!(app
+            .show_rows
+            .iter()
+            .any(|row| row.text.starts_with("diff --git")
+                && row.text.ends_with("empty.txt \x1b[32mnew\x1b[m")));
+        assert!(!app.show_text.contains("\x1b[32mnew"));
     }
 
     #[test]

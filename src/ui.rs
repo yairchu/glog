@@ -2423,12 +2423,14 @@ pub(crate) fn summary_line(text: &str) -> Line<'static> {
                     .strip_prefix('−')
                     .is_some_and(|count| count.parse::<usize>().is_ok())
             {
-                return Line::from(vec![
-                    Span::raw(format!("{prefix} | ")),
+                let mut spans = ansi::normalized_line(prefix).spans;
+                spans.extend([
+                    Span::raw(" | "),
                     Span::styled(added.to_owned(), Style::default().fg(Color::Green)),
                     Span::raw(" "),
                     Span::styled(deleted.to_owned(), Style::default().fg(Color::Red)),
                 ]);
+                return Line::from(spans);
             }
         }
     }
