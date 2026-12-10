@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use pulldown_cmark::{Event, HeadingLevel, Tag};
 use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator};
 
 use crate::{ansi, blame, git, hunk};
@@ -49,6 +50,7 @@ struct Definition {
     start: usize,
     end: usize,
     label: String,
+    hidden: bool,
 }
 
 fn definitions(source: &[u8], language: &Language, tags: &str) -> Option<Vec<Definition>> {
@@ -91,6 +93,7 @@ fn definitions(source: &[u8], language: &Language, tags: &str) -> Option<Vec<Def
                     start: node.start_position().row + 1,
                     end: node.end_position().row + usize::from(node.end_position().column != 0),
                     label: first_line.chars().take(160).collect(),
+                    hidden: false,
                 });
             }
         }
@@ -98,6 +101,100 @@ fn definitions(source: &[u8], language: &Language, tags: &str) -> Option<Vec<Def
     definitions.sort_by_key(|scope| (scope.start, std::cmp::Reverse(scope.end)));
     definitions.dedup_by(|a, b| a.start == b.start && a.end == b.end && a.label == b.label);
     Some(definitions)
+}
+
+fn markdown(path: &[u8]) -> bool {
+    matches!(
+        git::raw_path(path).extension().and_then(|ext| ext.to_str()),
+        Some("md" | "markdown")
+    )
+}
+
+fn markdown_definitions(source: &str) -> Vec<Definition> {
+    let line_starts: Vec<_> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(offset, _)| offset + 1))
+        .collect();
+    let line_at = |offset| line_starts.partition_point(|&start| start <= offset);
+    let mut scopes: Vec<Definition> = Vec::new();
+    let mut headings: Vec<(HeadingLevel, usize)> = Vec::new();
+    let mut paragraph = None;
+    let mut heading = None;
+    let mut text = String::new();
+    let mut depth = 0;
+    let mut collecting = false;
+    for (event, range) in pulldown_cmark::Parser::new(source).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if depth == 0 {
+                    let previous = paragraph.take();
+                    text.clear();
+                    collecting = matches!(tag, Tag::Heading { .. } | Tag::Paragraph);
+                    match tag {
+                        Tag::Heading { level, .. } => {
+                            heading = Some((level, line_at(range.start)));
+                        }
+                        Tag::List(None) => {
+                            if let Some(label) = previous {
+                                scopes.push(Definition {
+                                    start: line_at(range.start),
+                                    end: line_at(range.end.saturating_sub(1)),
+                                    label,
+                                    hidden: false,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                depth += 1;
+            }
+            Event::End(tag) => {
+                depth -= 1;
+                if depth != 0 {
+                    continue;
+                }
+                if !collecting {
+                    continue;
+                }
+                collecting = false;
+                let label = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let usable = !label.is_empty() && !label.chars().any(char::is_control);
+                match tag {
+                    pulldown_cmark::TagEnd::Heading(_) => {
+                        let Some((level, start)) = heading.take() else {
+                            continue;
+                        };
+                        while headings.last().is_some_and(|&(open, _)| open >= level) {
+                            let (_, index) = headings.pop().unwrap();
+                            scopes[index].end = start - 1;
+                        }
+                        if usable {
+                            headings.push((level, scopes.len()));
+                            scopes.push(Definition {
+                                start,
+                                end: line_starts.len(),
+                                hidden: level == HeadingLevel::H1,
+                                label: format!(
+                                    "{} {}",
+                                    "#".repeat(level as usize),
+                                    label.chars().take(160).collect::<String>()
+                                ),
+                            });
+                        }
+                    }
+                    pulldown_cmark::TagEnd::Paragraph if usable && label.chars().count() <= 80 => {
+                        paragraph = Some(label);
+                    }
+                    _ => {}
+                }
+            }
+            Event::Text(value) | Event::Code(value) if collecting => text.push_str(&value),
+            Event::SoftBreak | Event::HardBreak if collecting => text.push(' '),
+            _ if depth == 0 => paragraph = None,
+            _ => {}
+        }
+    }
+    scopes
 }
 
 fn targets(lines: &[&str]) -> Vec<(usize, Option<usize>, usize)> {
@@ -142,35 +239,55 @@ pub(crate) fn headers(
     repository: &git::Repository,
     textconv: bool,
 ) -> HashMap<usize, String> {
-    if grammar(path).is_none() {
+    if !markdown(path) && grammar(path).is_none() {
         return HashMap::new();
     }
     let mut snapshots = HashMap::new();
     let patch = lines.join("\n");
     let mut headers = HashMap::new();
+    let mut previous_markdown_path: Vec<String> = Vec::new();
     for (row, parent, line) in targets(lines) {
         let scopes = snapshots.entry(parent).or_insert_with(|| {
             let (version, path) =
                 blame::patch_file(sides, &patch, parent, path, repository).ok()?;
-            let (language, tags) = grammar(&path)?;
             let source = blame::snapshot_contents(&version, &path, repository, textconv).ok()?;
             if source.contains(&0) {
                 return None;
             }
+            if markdown(&path) {
+                return Some((
+                    markdown_definitions(std::str::from_utf8(&source).ok()?),
+                    false,
+                    true,
+                ));
+            }
+            let (language, tags) = grammar(&path)?;
             let scopes = definitions(&source, &language, &tags)?;
-            Some((scopes, language.name() == Some("python")))
+            Some((scopes, language.name() == Some("python"), false))
         });
-        let Some((scopes, python)) = scopes else {
+        let Some((scopes, python, is_markdown)) = scopes else {
+            previous_markdown_path.clear();
             continue;
         };
         let labels: Vec<_> = scopes
             .iter()
             .filter(|scope| scope.start <= line && line <= scope.end)
-            .map(|scope| scope.label.as_str())
             .collect();
-        if labels.is_empty() {
-            continue;
-        }
+        let shared = if *is_markdown {
+            let shared = labels
+                .iter()
+                .zip(&previous_markdown_path)
+                .take_while(|(current, previous)| current.label == **previous)
+                .count();
+            previous_markdown_path = labels.iter().map(|scope| scope.label.clone()).collect();
+            shared
+        } else {
+            previous_markdown_path.clear();
+            if labels.is_empty() {
+                continue;
+            }
+            0
+        };
         let raw = lines[row];
         let Some((closing, delimiters)) =
             raw.match_indices(|c: char| c.is_whitespace())
@@ -184,14 +301,17 @@ pub(crate) fn headers(
         else {
             continue;
         };
-        headers.insert(
-            row,
-            format!(
-                "{}\x1b[m {}",
-                &raw[..closing + delimiters],
-                breadcrumb(&labels, *python)
-            ),
-        );
+        let mut header = format!("{}\x1b[m", &raw[..closing + delimiters]);
+        let suffix: Vec<_> = labels[shared..]
+            .iter()
+            .filter(|scope| !scope.hidden)
+            .map(|scope| scope.label.as_str())
+            .collect();
+        if !suffix.is_empty() {
+            header.push(' ');
+            header.push_str(&breadcrumb(&suffix, *python));
+        }
+        headers.insert(row, header);
     }
     headers
 }
@@ -214,6 +334,62 @@ fn breadcrumb(labels: &[&str], python: bool) -> String {
 mod tests {
     use super::*;
     use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
+
+    #[test]
+    fn markdown_hunks_include_heading_ancestry_and_bullet_list_intro() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        let source = "Guide\n=====\n\n## Setup\n\nRun these *checks*:\n\n- First\n- Second\n\n```\n## Sample heading\n```\n\n## Usage\n\nBefore\n";
+        std::fs::write("guide.md", source).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write(
+            "guide.md",
+            source
+                .replace("- First", "- Updated")
+                .replace("Before", "After"),
+        )
+        .unwrap();
+        let app = git::load_diff_app(&[]).unwrap();
+        let headers: Vec<_> = app
+            .show_rows
+            .iter()
+            .map(|row| ansi::plain(&row.text))
+            .filter(|line| line.starts_with("@@"))
+            .collect();
+        assert_eq!(headers.len(), 2, "{headers:?}");
+        assert!(
+            headers[0].ends_with("## Setup / Run these checks:"),
+            "{headers:?}"
+        );
+        assert!(headers[1].ends_with("## Usage"), "{headers:?}");
+    }
+
+    #[test]
+    fn markdown_hunks_show_only_the_changed_suffix_of_the_path() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        let gap = "filler\n".repeat(10);
+        let source = format!(
+            "# Guide\n\nTop old\n{gap}## Setup\n\n### First\n\nOne old\n{gap}Two old\n{gap}### Second\n\nThree old\n"
+        );
+        std::fs::write("guide.md", &source).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write("guide.md", source.replace(" old", " new")).unwrap();
+
+        let app = git::load_diff_app(&[]).unwrap();
+        let headers: Vec<_> = app
+            .show_rows
+            .iter()
+            .map(|row| ansi::plain(&row.text))
+            .filter(|line| line.starts_with("@@"))
+            .map(|line| line.split_once(" @@").unwrap().1.trim_start().to_owned())
+            .collect();
+        assert_eq!(headers, ["", "## Setup / ### First", "", "### Second"]);
+    }
 
     #[test]
     fn python_uses_a_space_only_after_a_displayed_colon() {
