@@ -311,26 +311,10 @@ fn blame_version(
             blame_with_textconv(None, path, Some(&repository), date, textconv, None)
         }
         Version::Index | Version::ConflictStage(_) => {
-            let prefix = match version {
-                Version::ConflictStage(stage) => format!(":{stage}"),
-                _ => String::new(),
-            };
             // Blame reads --contents as is, so convert them as the patch did.
-            let mut command = git::read_command_at(Some(&repository));
-            command.arg("cat-file");
-            command.arg(if textconv { "--textconv" } else { "blob" });
-            let output = command
-                .arg(blob_spec(&prefix, path))
-                .output()
-                .map_err(|error| format!("could not read the staged file: {error}"))?;
-            if !output.status.success() {
-                return Err(git::stderr_message(
-                    "could not read the staged file",
-                    &output.stderr,
-                ));
-            }
+            let contents = snapshot_contents(version, path, &repository, textconv)?;
             if unborn || matches!(version, Version::ConflictStage(_)) {
-                return Ok(uncommitted(&output.stdout));
+                return Ok(uncommitted(&contents));
             }
             blame_with_textconv(
                 None,
@@ -338,24 +322,52 @@ fn blame_version(
                 Some(&repository),
                 date,
                 textconv,
-                Some(&output.stdout),
+                Some(&contents),
             )
         }
-        // Before the first commit, convert the file as its patch did.
-        Version::Worktree if textconv => Ok(uncommitted(&converted_worktree(path, &repository)?)),
-        // Git refuses to blame untracked paths.
+        // There is no history to blame for unborn or untracked files.
+        Version::Worktree | Version::Untracked => Ok(uncommitted(&snapshot_contents(
+            version,
+            path,
+            &repository,
+            textconv,
+        )?)),
+    }
+}
+
+pub(crate) fn snapshot_contents(
+    version: &Version,
+    path: &[u8],
+    repository: &git::Repository,
+    textconv: bool,
+) -> Result<Vec<u8>, String> {
+    let revision = match version {
+        Version::Revision(revision) => revision.clone(),
+        Version::Index => String::new(),
+        Version::ConflictStage(stage) => format!(":{stage}"),
+        Version::Worktree if textconv => return converted_worktree(path, repository),
         Version::Worktree | Version::Untracked => {
             let file = repository.work_tree()?.join(git::raw_path(path));
-            let error = |error| format!("could not read the working tree file: {error}");
-            // Git records a symlink's target path rather than what it points to.
-            let contents = if file.symlink_metadata().map_err(error)?.is_symlink() {
-                git::path_bytes(&std::fs::read_link(&file).map_err(error)?).into_owned()
-            } else {
-                std::fs::read(&file).map_err(error)?
+            // Git records a symlink as its target path.
+            let read = || {
+                if file.symlink_metadata()?.is_symlink() {
+                    return Ok(git::path_bytes(&std::fs::read_link(&file)?).into_owned());
+                }
+                std::fs::read(file)
             };
-            Ok(uncommitted(&contents))
+            return read()
+                .map_err(|error| format!("could not read the working tree file: {error}"));
         }
+    };
+    let output = git::read_command_at(Some(repository))
+        .args(["cat-file", if textconv { "--textconv" } else { "blob" }])
+        .arg(blob_spec(&revision, path))
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(git::stderr_message("could not read file", &output.stderr));
     }
+    Ok(output.stdout)
 }
 
 fn empty_tree(repository: &git::Repository) -> Result<String, String> {

@@ -17,6 +17,7 @@ mod github_search;
 mod grep;
 mod help;
 mod hunk;
+mod hunk_scopes;
 mod images;
 mod input;
 mod log_folds;

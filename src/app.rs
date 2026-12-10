@@ -246,26 +246,27 @@ struct ShowFile<'a> {
     line: usize,
 }
 
-impl ShowFile<'_> {
-    fn patch_sides(&self) -> Result<crate::blame::PatchSides, String> {
-        let app = self.app;
-        Ok(match &app.submodule_patch {
+impl App {
+    fn patch_sides(&self, file: &FileSection) -> Result<crate::blame::PatchSides, String> {
+        Ok(match &self.submodule_patch {
             Some(patch) => crate::blame::PatchSides::Pair {
                 old: Some(git::Version::Revision(patch.old.clone())),
                 new: git::Version::Revision(patch.new.clone()),
             },
             // Only Git's tracked paths can be blamed.
-            None if app.raw_untracked_files.contains(&self.file.key) => {
+            None if self.raw_untracked_files.contains(&file.key) => {
                 crate::blame::PatchSides::Pair {
                     old: None,
                     new: git::Version::Untracked,
                 }
             }
-            None => match &app.diff_sides {
+            None => match &self.diff_sides {
                 Some(sides) => sides.clone()?,
                 None => crate::blame::PatchSides::of(
-                    app.commits.get(app.selected).ok_or("No commit selected")?,
-                    self.file,
+                    self.commits
+                        .get(self.selected)
+                        .ok_or("No commit selected")?,
+                    file,
                 )?,
             },
         })
@@ -273,14 +274,10 @@ impl ShowFile<'_> {
 
     /// Whether the patch converted the file's text. Submodule and untracked
     /// patches are raw, as is a patch from a blame that was.
-    fn textconv(&self) -> bool {
-        self.app.submodule_patch.is_none()
-            && !self.app.raw_untracked_files.contains(&self.file.key)
-            && self
-                .app
-                .commits
-                .get(self.app.selected)
-                .is_none_or(Commit::textconv)
+    fn patch_textconv(&self, file: &FileSection) -> bool {
+        self.submodule_patch.is_none()
+            && !self.raw_untracked_files.contains(&file.key)
+            && self.commits.get(self.selected).is_none_or(Commit::textconv)
     }
 }
 
@@ -468,6 +465,7 @@ pub struct App {
     cache: HashMap<String, CachedShow>,
     cache_order: VecDeque<String>,
     show_files: Vec<FileSection>,
+    hunk_scopes: HashMap<usize, HashMap<usize, String>>,
     // Raw untracked patches stay raw after their lazy placeholders are replaced.
     raw_untracked_files: HashSet<Vec<u8>>,
     expanded_folds: HashSet<Vec<u8>>,
@@ -604,6 +602,7 @@ impl App {
             cache: HashMap::new(),
             cache_order: VecDeque::new(),
             show_files: Vec::new(),
+            hunk_scopes: HashMap::new(),
             raw_untracked_files: HashSet::new(),
             expanded_folds: HashSet::new(),
             submodules: HashMap::new(),
@@ -2164,6 +2163,7 @@ impl App {
         }
         self.show_search_location = None;
         self.show_files = diff::file_sections(&self.show_text);
+        self.hunk_scopes.clear();
         self.text_counts = Default::default();
         self.code_counts = Default::default();
         self.raw_untracked_files = self
@@ -2319,7 +2319,7 @@ impl App {
             let (parent, line) = crate::blame::patch_position(&selected.patch, selected.line)
                 .ok_or("Select a code line or hunk")?;
             let (version, path) = crate::blame::patch_file(
-                &selected.patch_sides()?,
+                &selected.app.patch_sides(selected.file)?,
                 &selected.patch,
                 parent,
                 &selected.file.path_bytes,
@@ -2334,7 +2334,7 @@ impl App {
                 repository,
                 Some(line),
                 false,
-                selected.textconv(),
+                selected.app.patch_textconv(selected.file),
             )
         })();
         self.enter_source_view(loaded);
@@ -2365,8 +2365,8 @@ impl App {
             None => git::Repository::main()?,
         };
         crate::blame::load_patch(
-            selected.patch_sides()?,
-            selected.textconv(),
+            selected.app.patch_sides(selected.file)?,
+            selected.app.patch_textconv(selected.file),
             &selected.patch,
             selected.line,
             &selected.file.path_bytes,
@@ -2469,7 +2469,7 @@ impl App {
             &selected.patch,
             selected.line,
             worktree,
-            if selected.textconv() {
+            if selected.app.patch_textconv(selected.file) {
                 crate::editor::Textconv::Allowed
             } else {
                 crate::editor::Textconv::Disabled
@@ -2478,7 +2478,8 @@ impl App {
         .with_column_prefix(prefix)
         .with_version(
             selected
-                .patch_sides()
+                .app
+                .patch_sides(selected.file)
                 .and_then(|sides| sides.side(parent))
                 .ok(),
         ))
@@ -2965,6 +2966,7 @@ impl App {
             crate::summary_paths::Groups::default()
         };
         let mut shown_groups = HashSet::new();
+        let repository = std::cell::OnceCell::new();
         for (file_index, file) in self.show_files.iter().enumerate() {
             for (index, line) in lines[source..file.start].iter().enumerate() {
                 rows.push(ShowRow {
@@ -3124,9 +3126,34 @@ impl App {
                     path: None,
                 });
             } else {
-                for (index, line) in lines[file.start..file.end].iter().enumerate() {
+                let patch_lines = &lines[file.start..file.end];
+                if !self.hunk_scopes.contains_key(&file_index) {
+                    let scopes = self.patch_sides(file).ok().and_then(|sides| {
+                        let repository = repository
+                            .get_or_init(|| {
+                                self.show_repository()
+                                    .cloned()
+                                    .or_else(|| git::Repository::main().ok())
+                            })
+                            .as_ref()?;
+                        Some(crate::hunk_scopes::headers(
+                            patch_lines,
+                            &file.path_bytes,
+                            &sides,
+                            repository,
+                            self.patch_textconv(file),
+                        ))
+                    });
+                    self.hunk_scopes
+                        .insert(file_index, scopes.unwrap_or_default());
+                }
+                let scopes = &self.hunk_scopes[&file_index];
+                for (index, line) in patch_lines.iter().enumerate() {
                     rows.push(ShowRow {
-                        text: diff::display_metadata(line),
+                        text: scopes
+                            .get(&index)
+                            .cloned()
+                            .unwrap_or_else(|| diff::display_metadata(line)),
                         source: file.start + index,
                         file: Some(file_index),
                         folded: false,
@@ -3599,6 +3626,7 @@ impl App {
                     self.show_text = lines.join("\n");
                     self.show_text.push('\n');
                     self.show_files = diff::file_sections(&self.show_text);
+                    self.hunk_scopes.clear();
                     self.text_counts = Default::default();
                     self.code_counts = Default::default();
                     self.expanded_folds.insert(path.clone());
