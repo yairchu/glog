@@ -157,9 +157,12 @@ pub(crate) fn headers(
             if source.contains(&0) {
                 return None;
             }
-            definitions(&source, &language, &tags)
+            let scopes = definitions(&source, &language, &tags)?;
+            Some((scopes, language.name() == Some("python")))
         });
-        let Some(scopes) = scopes else { continue };
+        let Some((scopes, python)) = scopes else {
+            continue;
+        };
         let labels: Vec<_> = scopes
             .iter()
             .filter(|scope| scope.start <= line && line <= scope.end)
@@ -186,17 +189,44 @@ pub(crate) fn headers(
             format!(
                 "{}\x1b[m {}",
                 &raw[..closing + delimiters],
-                labels.join(" / ")
+                breadcrumb(&labels, *python)
             ),
         );
     }
     headers
 }
 
+fn breadcrumb(labels: &[&str], python: bool) -> String {
+    let mut text = String::from(labels.first().copied().unwrap_or_default());
+    for pair in labels.windows(2) {
+        let separator = if python && pair[0].ends_with(':') {
+            " "
+        } else {
+            " / "
+        };
+        text.push_str(separator);
+        text.push_str(pair[1]);
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
+
+    #[test]
+    fn python_uses_a_space_only_after_a_displayed_colon() {
+        let labels = ["class Example:", "def method(", "def nested():"];
+        assert_eq!(
+            breadcrumb(&labels, true),
+            "class Example: def method( / def nested():"
+        );
+        assert_eq!(
+            breadcrumb(&labels, false),
+            "class Example: / def method( / def nested():"
+        );
+    }
 
     #[test]
     fn show_uses_enclosing_scopes_from_each_patch_side() {
@@ -216,7 +246,7 @@ mod tests {
                 .find(|line| line.starts_with("@@"))
                 .unwrap();
             assert!(
-                header.ends_with("class CompositeLspServer(LspServer): / def __init__("),
+                header.ends_with("class CompositeLspServer(LspServer): def __init__("),
                 "{header}"
             );
         };
