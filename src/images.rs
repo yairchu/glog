@@ -734,12 +734,12 @@ mod tests {
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains("c=20,r=12"));
         assert!(!output.contains("a=t,f=32"));
-        app.show_help = true;
+        app.open_help();
         terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
         assert!(!terminal.backend().buffer()[(3, 3)]
             .symbol()
             .starts_with('\u{10eeee}'));
-        app.show_help = false;
+        app.help = None;
         app.show_cursor = app
             .show_rows
             .iter()

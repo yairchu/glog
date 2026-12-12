@@ -203,9 +203,9 @@ fn apply(event: Event, app: &mut App) {
             app.open_view_menu();
             return;
         }
-        if app.show_help {
+        if app.help.is_some() {
             match key.code {
-                KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => app.show_help = false,
+                KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => app.help = None,
                 KeyCode::Up | KeyCode::Char('k') => app.help_scroll.move_by(-1),
                 KeyCode::Down | KeyCode::Char('j') => app.help_scroll.move_by(1),
                 KeyCode::PageUp | KeyCode::Char('b') => app.help_scroll.page(-1),
@@ -464,7 +464,7 @@ fn apply(event: Event, app: &mut App) {
             && mouse.row == 0
             && ((app.log_tab_start..app.log_tab_end).contains(&mouse.column)
                 || (app.show_tab_start..app.show_tab_end).contains(&mouse.column));
-        if app.show_help && !tab_click && app.search_input.is_none() {
+        if app.help.is_some() && !tab_click && app.search_input.is_none() {
             match mouse.kind {
                 MouseEventKind::ScrollUp => app.help_scroll.move_by(-3),
                 MouseEventKind::ScrollDown => app.help_scroll.move_by(3),
@@ -582,12 +582,12 @@ fn apply(event: Event, app: &mut App) {
                     if app.mode != Mode::Log {
                         app.switch_mode();
                     }
-                    app.show_help = false;
+                    app.help = None;
                 } else if (app.show_tab_start..app.show_tab_end).contains(&mouse.column) {
                     if app.mode == Mode::Log {
                         app.switch_mode();
                     }
-                    app.show_help = false;
+                    app.help = None;
                 }
             }
             MouseEventKind::Down(MouseButton::Left)
@@ -994,9 +994,9 @@ mod tests {
         handle(key(KeyCode::Esc), &mut app);
         assert!(app.search_input.is_none());
         assert!(!app.quit);
-        app.show_help = true;
+        app.open_help();
         handle(key(KeyCode::Esc), &mut app);
-        assert!(!app.show_help);
+        assert!(app.help.is_none());
         assert!(!app.quit);
         app.mode = Mode::Status;
         handle(key(KeyCode::Esc), &mut app);
@@ -1096,9 +1096,9 @@ mod tests {
     fn help_captures_escape() {
         let mut app = App::new(Vec::new());
         handle(key(KeyCode::Char('h')), &mut app);
-        assert!(app.show_help);
+        assert!(app.help.is_some());
         handle(key(KeyCode::Esc), &mut app);
-        assert!(!app.show_help);
+        assert!(app.help.is_none());
     }
 
     #[test]
@@ -1172,14 +1172,14 @@ mod tests {
         let mut app = App::new(commits);
         app.log_row_origin = 1;
         app.visible_log_rows = vec![Some(4), Some(5), Some(6)];
-        app.show_help = true;
+        app.open_help();
         handle(click(20, 2), &mut app);
         handle(wheel.clone(), &mut app);
         assert_eq!(app.selected, 0);
-        assert!(app.show_help);
+        assert!(app.help.is_some());
         handle(click(app.show_tab_start, 0), &mut app);
         assert_eq!(app.mode, Mode::Show);
-        assert!(!app.show_help);
+        assert!(app.help.is_none());
 
         app.mode = Mode::Log;
         app.begin_search(false);

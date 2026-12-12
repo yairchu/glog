@@ -436,7 +436,7 @@ mod tests {
             mouse(MouseEventKind::ScrollDown, 3, &mut app);
             assert_eq!(view(&app).offset, offset);
             key(KeyCode::Esc, &mut app);
-            assert!(!app.show_help && !app.quit);
+            assert!(app.help.is_none() && !app.quit);
             key(KeyCode::Esc, &mut app);
             assert!(!app.quit, "Esc is not a quit key");
             key(KeyCode::Char('q'), &mut app);

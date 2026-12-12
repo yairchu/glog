@@ -451,7 +451,7 @@ pub struct App {
     pub search_match: Option<(Mode, usize)>,
     // Several hidden gitlink lines share one visible summary row.
     show_search_location: Option<(Vec<Vec<u8>>, usize)>,
-    pub show_help: bool,
+    pub help: Option<crate::ui::Help>,
     pub help_scroll: crate::ui::HelpScroll,
     pub log_row_origin: u16,
     pub type_buttons: Vec<(ratatui::layout::Rect, LogAction)>,
@@ -591,7 +591,7 @@ impl App {
             search_reverse: false,
             search_match: None,
             show_search_location: None,
-            show_help: false,
+            help: None,
             help_scroll: crate::ui::HelpScroll::default(),
             log_row_origin: 0,
             type_buttons: Vec::new(),
@@ -4551,7 +4551,7 @@ impl App {
     pub fn open_view_menu(&mut self) {
         self.cancel_editor_diagnosis();
         self.cancel_quote_search();
-        self.show_help = false;
+        self.help = None;
         self.view_menu = self
             .views
             .options()
@@ -4563,7 +4563,7 @@ impl App {
         self.cancel_editor_diagnosis();
         self.cancel_quote_search();
         self.help_scroll = crate::ui::HelpScroll::default();
-        self.show_help = true;
+        self.help = Some(crate::ui::Help::Keys);
     }
 
     pub fn select_view(&mut self) {
@@ -4754,19 +4754,32 @@ impl App {
         if value.is_empty() {
             return;
         }
-        let file = self.mode == Mode::GithubFile
-            || (self.mode == Mode::Log && self.history == History::Blame);
-        if file && value.bytes().all(|b| b.is_ascii_digit()) {
+        if self.prompt_jumps_to_lines() && value.bytes().all(|b| b.is_ascii_digit()) {
             self.jump_to_line(value);
             return;
         }
         self.histories.commands.record(value);
+        match crate::prompt_help(value) {
+            Some(Ok(text)) => {
+                self.cancel_command();
+                self.help_scroll = crate::ui::HelpScroll::default();
+                self.help = Some(crate::ui::Help::Command(text));
+                return;
+            }
+            Some(Err(error)) => return self.set_external_error(Some(error)),
+            None => {}
+        }
         let value = value.to_owned();
         // Loading may wait on the network or a large repository; keep the
         // current view responsive, and replace any command still loading.
         self.pending_command = Some(crate::git::BackgroundRead::start(move |_| {
             crate::prompt_command(&value)
         }));
+    }
+
+    /// Whether a number at the colon prompt jumps to a source line.
+    pub fn prompt_jumps_to_lines(&self) -> bool {
+        self.mode == Mode::GithubFile || (self.mode == Mode::Log && self.history == History::Blame)
     }
 
     pub fn loading_command(&self) -> bool {

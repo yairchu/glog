@@ -114,11 +114,25 @@ enum Launch {
     Empty(&'static str),
 }
 
+/// Command-line help for a prompt such as `--help`, `grep --help`, or
+/// `help grep`, which outside the prompt would name a path or branch.
+fn prompt_help(value: &str) -> Option<Result<String, String>> {
+    let args = shell_words::split(value).ok()?;
+    match args.split_first() {
+        Some((first, [])) if first == "help" => Some(Ok(help::information(&["--help".into()])?)),
+        Some((first, rest)) if first == "help" => {
+            let mut args = rest.to_vec();
+            args.push("--help".into());
+            Some(help::information(&args).ok_or_else(|| {
+                format!("No help for {}; type help to list commands", rest.join(" "))
+            }))
+        }
+        _ => help::information(&args).map(Ok),
+    }
+}
+
 fn prompt_command(value: &str) -> Result<Box<App>, String> {
     let args = shell_words::split(value).map_err(|e| e.to_string())?;
-    if help::information(&args).is_some() {
-        return Err("Press h for key help or run glog --help in the shell".into());
-    }
     match launch(&args, false)? {
         Launch::Interactive(app) => Ok(app),
         Launch::Empty(message) => Err(message.into()),
@@ -551,6 +565,23 @@ impl Drop for TerminalGuard {
 mod tests {
     use super::*;
     use app::LogAction;
+
+    #[test]
+    fn prompt_help_names_commands_without_running_them() {
+        let help = |value| prompt_help(value).map(|result| result.map(|text| text.len()));
+        let overview = help::information(&["--help".into()]).unwrap().len();
+        let grep = help::information(&["grep".into(), "--help".into()])
+            .unwrap()
+            .len();
+        assert_eq!(help("help"), Some(Ok(overview)));
+        assert_eq!(help("--help"), Some(Ok(overview)));
+        assert_eq!(help("help grep"), Some(Ok(grep)));
+        assert_eq!(help("grep --help"), Some(Ok(grep)));
+        assert!(matches!(help("help nonsense"), Some(Err(_))));
+        // Other prompts, including log arguments that mention help, run.
+        assert_eq!(help("log help"), None);
+        assert_eq!(help("grep help"), None);
+    }
 
     #[test]
     fn clicks_after_a_wheel_burst_wait_for_the_scrolled_frame() {

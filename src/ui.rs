@@ -204,16 +204,18 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Log => draw_log(frame, app, chunks[1]),
         Mode::Show => draw_show(frame, app, chunks[1]),
     }
-    if let Some((input, prefix)) = app
-        .command_input
-        .as_ref()
-        .map(|input| (input, ":"))
-        .or_else(|| {
-            let prefix = if app.search_reverse { "?" } else { "/" };
-            app.search_input.as_ref().map(|input| (input, prefix))
-        })
-    {
-        draw_input_prompt(frame, chunks[2], input, prefix);
+    if let Some(input) = &app.command_input {
+        let placeholder = if app.prompt_jumps_to_lines() {
+            "line number, or a command such as grep TODO · help lists commands"
+        } else {
+            "a command such as grep TODO · help lists commands"
+        };
+        draw_input_prompt(frame, chunks[2], input, ":", placeholder);
+        return;
+    }
+    if let Some(input) = &app.search_input {
+        let prefix = if app.search_reverse { "?" } else { "/" };
+        draw_input_prompt(frame, chunks[2], input, prefix, "");
         return;
     }
     let status_error = (app.mode == Mode::Status)
@@ -281,7 +283,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         help = "↑/k ↓/j choose  Enter open  Esc cancel".into();
     } else if app.view_menu.is_some() {
         help = "↑/k ↓/j choose  Enter switch  Esc cancel".into();
-    } else if app.show_help {
+    } else if app.help.is_some() {
         help = "Help: ↑/k ↓/j scroll  Space/b page  Home/End  wheel scroll  Esc/h/q close".into();
     } else if status_error.is_none() && app.message().is_none() {
         if app.mode == Mode::Show
@@ -320,25 +322,24 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Paragraph::new(help).style(Style::default().fg(Color::Gray)),
         chunks[2],
     );
-    if app.show_help {
-        draw_help(
-            frame,
-            match app.history {
-                History::RangeDiff => HelpView::RangeDiff,
-                History::Grep => HelpView::Grep,
-                History::GithubSearch if app.mode == Mode::GithubFile => HelpView::GithubFile,
-                History::GithubSearch => HelpView::GithubSearch,
-                _ if !has_log => HelpView::Detail,
-                History::Log => HelpView::Log,
-                History::Bisect => HelpView::Bisect,
-                History::Reflog => HelpView::Reflog,
-                History::Blame if file_view => HelpView::File,
-                History::Blame => HelpView::Blame,
-                History::Stash => HelpView::Stash,
-                History::Branches => HelpView::Branches,
-            },
-            &mut app.help_scroll,
-        );
+    let help_view = match app.history {
+        History::RangeDiff => HelpView::RangeDiff,
+        History::Grep => HelpView::Grep,
+        History::GithubSearch if app.mode == Mode::GithubFile => HelpView::GithubFile,
+        History::GithubSearch => HelpView::GithubSearch,
+        _ if !has_log => HelpView::Detail,
+        History::Log => HelpView::Log,
+        History::Bisect => HelpView::Bisect,
+        History::Reflog => HelpView::Reflog,
+        History::Blame if file_view => HelpView::File,
+        History::Blame => HelpView::Blame,
+        History::Stash => HelpView::Stash,
+        History::Branches => HelpView::Branches,
+    };
+    match &app.help {
+        Some(Help::Keys) => draw_help(frame, &help_text(help_view), &mut app.help_scroll),
+        Some(Help::Command(text)) => draw_help(frame, text, &mut app.help_scroll),
+        None => {}
     }
     if let Some(menu) = &app.show_link_menu {
         let items: Vec<_> = menu
@@ -362,7 +363,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 }
 
-fn draw_input_prompt(frame: &mut Frame, area: Rect, input: &tui_input::Input, prefix: &str) {
+/// The placeholder shows while the input is empty.
+fn draw_input_prompt(
+    frame: &mut Frame,
+    area: Rect,
+    input: &tui_input::Input,
+    prefix: &str,
+    placeholder: &str,
+) {
     if area.is_empty() {
         return;
     }
@@ -382,6 +390,16 @@ fn draw_input_prompt(frame: &mut Frame, area: Rect, input: &tui_input::Input, pr
 
     let width = usize::from(field.width);
     let value = input.value();
+    if value.is_empty() && width > 1 {
+        // Leave the cursor's cell blank so it does not cover the hint.
+        frame.buffer_mut().set_stringn(
+            field.x + 1,
+            field.y,
+            placeholder,
+            width - 1,
+            Style::default().fg(Color::DarkGray),
+        );
+    }
     let cursor_byte = value
         .char_indices()
         .nth(input.cursor())
@@ -455,6 +473,13 @@ fn draw_choice_menu(
         area,
         &mut ListState::default().with_selected(Some(selected)),
     );
+}
+
+/// The help shown over the current view.
+pub enum Help {
+    Keys,
+    /// Command-line help requested from the colon prompt.
+    Command(String),
 }
 
 /// The session a help screen describes.
@@ -717,7 +742,7 @@ const HELP_ROWS: &[HelpRow] = &[
     pager("", "Views and search"),
     every(
         ":command",
-        "open a glog command (e.g. :grep TODO); Esc returns",
+        "open a glog command (e.g. :grep TODO; :help lists them); Esc returns",
     ),
     every("V", "open the view menu"),
     (
@@ -1001,9 +1026,8 @@ impl HelpScroll {
     }
 }
 
-fn draw_help(frame: &mut Frame, view: HelpView, scroll: &mut HelpScroll) {
+fn draw_help(frame: &mut Frame, text: &str, scroll: &mut HelpScroll) {
     let screen = frame.area();
-    let text = help_text(view);
     let desired_width = text
         .lines()
         .map(|line| Span::raw(line).width())
@@ -2731,7 +2755,7 @@ mod tests {
         press(KeyCode::End, &mut app);
         assert_eq!(app.help_scroll.offset, bottom);
         press(KeyCode::Esc, &mut app);
-        assert!(!app.show_help);
+        assert!(app.help.is_none());
         press(KeyCode::Char('h'), &mut app);
         assert_eq!(app.help_scroll.offset, 0);
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -2756,7 +2780,7 @@ mod tests {
 
         let mut app = App::new(Vec::new());
         app.history = History::Blame;
-        app.show_help = true;
+        app.open_help();
         for field in Field::ATTRIBUTION {
             app.log_format.toggle(field);
         }
@@ -4791,7 +4815,7 @@ mod tests {
             &mut app,
         );
         assert_eq!(app.mode, Mode::Show);
-        app.show_help = true;
+        app.open_help();
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         let screen = (0..30).map(|y| row_text(&terminal, y)).collect::<String>();
         assert!(!screen.contains("Log"));
