@@ -454,12 +454,20 @@ fn load(
     cancel: &git::Cancel,
 ) -> Result<View, String> {
     let mut view = search(repository, args, command);
-    while view.search.is_some() {
+    // Build the tree once, rather than after each batch of files.
+    let mut files = Vec::new();
+    loop {
         if cancel.is_cancelled() {
             return Err("cancelled".into());
         }
-        view.wait_for_update(std::time::Duration::from_millis(50))?;
+        let (more, done) = view.receive(std::time::Duration::from_millis(50));
+        files.extend(more);
+        if let Some(result) = done {
+            result?;
+            break;
+        }
     }
+    view.extend(files);
     Ok(view)
 }
 
@@ -924,24 +932,37 @@ impl View {
 
     /// Add files that arrived since the last poll, keeping the selection.
     pub fn poll_search(&mut self) -> Result<bool, String> {
-        let mut files = Vec::new();
-        let mut done = None;
-        while let Some(search) = &self.search {
-            match search.updates.try_recv() {
-                Ok(Update::Files(more)) => files.extend(more),
-                Ok(Update::Done(result)) => done = Some(result),
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    done = Some(Err("git grep stopped unexpectedly".into()))
-                }
-            }
-            if done.is_some() {
-                self.search = None;
-            }
-        }
+        let (files, done) = self.receive(std::time::Duration::ZERO);
         let changed = !files.is_empty() || done.is_some();
         self.extend(files);
         done.unwrap_or(Ok(())).map(|()| changed)
+    }
+
+    /// Take every update Git grep has sent, waiting up to `timeout` for the
+    /// first, and how the search ended if it did.
+    fn receive(
+        &mut self,
+        mut timeout: std::time::Duration,
+    ) -> (Vec<File>, Option<Result<(), String>>) {
+        let mut files = Vec::new();
+        while let Some(search) = &self.search {
+            let update = match search.updates.recv_timeout(timeout) {
+                Ok(update) => update,
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Update::Done(Err("git grep stopped unexpectedly".into()))
+                }
+            };
+            timeout = std::time::Duration::ZERO;
+            match update {
+                Update::Files(more) => files.extend(more),
+                Update::Done(result) => {
+                    self.search = None;
+                    return (files, Some(result));
+                }
+            }
+        }
+        (files, None)
     }
 
     /// Block until the search adds files or ends.
@@ -953,24 +974,9 @@ impl View {
     }
 
     fn wait_for_update(&mut self, timeout: std::time::Duration) -> Result<(), String> {
-        let Some(search) = &self.search else {
-            return Ok(());
-        };
-        let update = match search.updates.recv_timeout(timeout) {
-            Ok(update) => update,
-            Err(mpsc::RecvTimeoutError::Timeout) => return Ok(()),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Update::Done(Err("git grep stopped unexpectedly".into()))
-            }
-        };
-        match update {
-            Update::Files(files) => self.extend(files),
-            Update::Done(result) => {
-                self.search = None;
-                result?;
-            }
-        }
-        Ok(())
+        let (files, done) = self.receive(timeout);
+        self.extend(files);
+        done.unwrap_or(Ok(()))
     }
 
     /// Wait for the whole search, as if `poll_search` ran until it ended.
