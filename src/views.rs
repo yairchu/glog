@@ -130,7 +130,19 @@ mod tests {
                 press(app, KeyCode::Char(c));
             }
             press(app, KeyCode::Enter);
+            while app.loading_command() {
+                app.poll_command();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         };
+        // A loading command leaves the current view in place until it arrives.
+        press(&mut app, KeyCode::Char(':'));
+        press(&mut app, KeyCode::Char('d'));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.loading_command());
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.loading_command());
+        assert_eq!((app.mode, app.selected), (Mode::Log, 1));
         command(&mut app, "grep 'two words'");
         assert_eq!(app.mode, Mode::Grep);
         command(&mut app, "blame 'two words.txt'");
@@ -159,11 +171,16 @@ mod tests {
         assert!(!app.quit);
         press(&mut app, KeyCode::Char(':'));
         press(&mut app, KeyCode::Char('d'));
-        for expected in ["grep missing", "blame 'two words.txt'", "grep 'two words'"] {
+        for expected in [
+            "grep missing",
+            "blame 'two words.txt'",
+            "grep 'two words'",
+            "d",
+        ] {
             press(&mut app, KeyCode::Up);
             assert_eq!(app.command_input.as_ref().unwrap().value(), expected);
         }
-        for _ in 0..3 {
+        for _ in 0..4 {
             press(&mut app, KeyCode::Down);
         }
         assert_eq!(app.command_input.as_ref().unwrap().value(), "d");

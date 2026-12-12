@@ -413,6 +413,7 @@ fn run<B: ratatui::backend::Backend>(
             }
             changed = true;
         }
+        changed |= app.poll_command();
         if app.redraw {
             app.images.clear(&mut io::stdout())?;
             terminal.clear()?;
@@ -460,6 +461,7 @@ fn run<B: ratatui::backend::Backend>(
         let timeout = if app.searching_hunks() {
             Duration::ZERO
         } else if app.opening_reflog()
+            || app.loading_command()
             || app.searching_quote()
             || app.diagnosing_editor_path()
             || app.keyboard_layout_hint.is_some_and(|hint| hint.flashing)

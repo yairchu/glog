@@ -19,7 +19,7 @@ pub use reflog::rebase_stage;
 type Ancestry = HashMap<String, Vec<String>>;
 // Reads the history omitted around the revisions but a number of the
 // oldest, whose history is already read.
-type AncestrySource = Box<dyn Fn(&[Commit], usize) -> git::AncestryRead>;
+type AncestrySource = Box<dyn Fn(&[Commit], usize) -> git::AncestryRead + Send>;
 // A loaded revision, its parents, and whether only its first is followed.
 type Revision = (String, Vec<String>, bool);
 
@@ -2911,14 +2911,14 @@ mod tests {
     fn refreshes_read_only_the_history_of_new_revisions() {
         /// Folds that record how many of the oldest revisions each read
         /// of omitted history skips.
-        fn recording() -> (LogFolds, std::rc::Rc<std::cell::RefCell<Vec<usize>>>) {
-            let reads = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        fn recording() -> (LogFolds, std::sync::Arc<std::sync::Mutex<Vec<usize>>>) {
+            let reads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let folds = LogFolds {
                 start_collapsed: true,
                 load_ancestry: Box::new({
                     let reads = reads.clone();
                     move |commits, known| {
-                        reads.borrow_mut().push(known);
+                        reads.lock().unwrap().push(known);
                         git::log_ancestry(commits, known)
                     }
                 }),
@@ -2989,7 +2989,7 @@ mod tests {
             // Old rows stay, some dropping off below under the limit.
             assert!(kept > 0 && kept < new.len());
             assert_eq!(kept < old.len(), limit.is_some());
-            assert_eq!(*reads.borrow(), [0, kept], "{limit:?}");
+            assert_eq!(*reads.lock().unwrap(), [0, kept], "{limit:?}");
             assert_eq!(
                 folds.known.as_ref().unwrap().ancestry,
                 fresh.known.as_ref().unwrap().ancestry,
@@ -3006,7 +3006,7 @@ mod tests {
             racing.settle(&new).unwrap().unwrap();
             assert!(racing.partly_read(), "{limit:?}");
             racing.settle(&new).unwrap().unwrap();
-            assert_eq!(*racing_reads.borrow(), [0, kept], "{limit:?}");
+            assert_eq!(*racing_reads.lock().unwrap(), [0, kept], "{limit:?}");
             assert_eq!(
                 racing.known.as_ref().unwrap().ancestry,
                 fresh.known.as_ref().unwrap().ancestry,
@@ -3026,7 +3026,7 @@ mod tests {
                     folds.known.as_ref().unwrap().ancestry,
                     fresh.known.as_ref().unwrap().ancestry
                 );
-                assert_eq!(reads.borrow().len(), 2);
+                assert_eq!(reads.lock().unwrap().len(), 2);
             }
         }
     }
@@ -3802,11 +3802,11 @@ mod tests {
             commit("base", &[]),
         ];
         for available in [true, false] {
-            let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+            let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let counter = reads.clone();
             let mut folds = LogFolds {
                 load_ancestry: Box::new(move |_, _| {
-                    counter.set(counter.get() + 1);
+                    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     Box::new(move |_| {
                         available
                             .then(|| Ancestry::from([("omitted".into(), vec!["side".into()])]))
@@ -3822,7 +3822,11 @@ mod tests {
                 settled(&mut folds, &commits, |f| f.toggle(0, &commits)).unwrap();
                 assert!(!folds.visible(1));
             }
-            assert_eq!(reads.get(), 1, "available: {available}");
+            assert_eq!(
+                reads.load(std::sync::atomic::Ordering::Relaxed),
+                1,
+                "available: {available}"
+            );
         }
     }
 

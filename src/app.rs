@@ -369,6 +369,7 @@ pub struct App {
     pub grep_view: Option<crate::grep::View>,
     pub range_diff_view: Option<crate::range_diff::View>,
     pub github_file_view: Option<crate::github_search::FileView>,
+    pending_command: Option<crate::git::BackgroundRead<Result<Box<App>, String>>>,
     pending_github_file: Option<crate::github_search::Pending>,
     pending_quote: Option<crate::grep::PendingQuote>,
     pub(crate) branch_pull_requests: crate::branches::pull_requests::State,
@@ -512,6 +513,7 @@ impl App {
             grep_view: None,
             range_diff_view: None,
             github_file_view: None,
+            pending_command: None,
             pending_github_file: None,
             pending_quote: None,
             branch_pull_requests: Default::default(),
@@ -1494,6 +1496,9 @@ impl App {
     pub fn poll_activity(&mut self, now: Instant) -> bool {
         use crate::activity::Task;
         let mut tasks = Vec::new();
+        if self.pending_command.is_some() {
+            tasks.push(Task::Command);
+        }
         if self.pending_github_file.is_some() {
             tasks.push(Task::GithubFile);
         }
@@ -4498,6 +4503,7 @@ impl App {
     /// Saved views are not polled, so a request they started would otherwise
     /// complete unseen and take over the view when the user returns to it.
     fn suspend(&mut self) {
+        self.cancel_command();
         self.cancel_hunk_search();
         self.cancel_editor_diagnosis();
         self.cancel_branch_diff();
@@ -4698,7 +4704,8 @@ impl App {
 
     /// Resolve navigation within this command before returning to its caller.
     pub fn escape(&mut self) {
-        if self.cancel_hunk_search()
+        if self.cancel_command()
+            || self.cancel_hunk_search()
             || self.cancel_editor_diagnosis()
             || self.cancel_quote_search()
             || self.cancel_branch_diff()
@@ -4746,10 +4753,43 @@ impl App {
             return;
         }
         self.histories.commands.record(value);
-        let mut target = match crate::prompt_command(value) {
-            Ok(target) => target,
-            Err(error) => return self.set_external_error(Some(error)),
+        let value = value.to_owned();
+        // Loading may wait on the network or a large repository; keep the
+        // current view responsive, and replace any command still loading.
+        self.pending_command = Some(crate::git::BackgroundRead::start(move |_| {
+            crate::prompt_command(&value)
+        }));
+    }
+
+    pub fn loading_command(&self) -> bool {
+        self.pending_command.is_some()
+    }
+
+    pub fn cancel_command(&mut self) -> bool {
+        self.pending_command.take().is_some()
+    }
+
+    pub fn poll_command(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let Some(pending) = self.pending_command.take() else {
+            return false;
         };
+        let loaded = match pending.try_recv() {
+            Ok(loaded) => loaded,
+            Err(TryRecvError::Empty) => {
+                self.pending_command = Some(pending);
+                return false;
+            }
+            Err(TryRecvError::Disconnected) => Err("Could not load command".into()),
+        };
+        match loaded {
+            Ok(target) => self.enter_command(target),
+            Err(error) => self.set_external_error(Some(error)),
+        }
+        true
+    }
+
+    fn enter_command(&mut self, mut target: Box<App>) {
         self.suspend();
         self.transfer_terminal(&mut target);
         if let Some(status) = &mut target.status_view {

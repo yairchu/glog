@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Task {
+    Command,
     GithubFile,
     QuoteSearch,
     HunkSearch,
@@ -21,6 +22,7 @@ pub enum Task {
 impl Task {
     fn label(self) -> &'static str {
         match self {
+            Self::Command => "Loading command… Esc cancels",
             Self::GithubFile => "Loading GitHub file…",
             Self::EditorDiagnosis => "Checking historical path… Esc cancels",
             Self::QuoteSearch => "Searching quoted text… Esc cancels",
