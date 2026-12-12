@@ -425,6 +425,41 @@ mod tests {
     }
 
     #[test]
+    fn search_jumps_between_resolved_breadcrumbs() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        let before = format!("## Setup\n\n{}Before\n", "filler\n".repeat(12));
+        let paths = ["first.md", "second.md"];
+        for path in paths {
+            std::fs::write(path, &before).unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        for path in paths {
+            std::fs::write(path, before.replace("Before", "After")).unwrap();
+        }
+
+        let mut app = git::load_diff_app(&[]).unwrap();
+        app.resolve_hunk_scopes(0..app.show_rows.len());
+        let headers: Vec<_> = app
+            .show_rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| ansi::plain(&row.text).ends_with("## Setup"))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(headers.len(), 2);
+
+        app.search = Some("## Setup".into());
+        for header in headers {
+            app.repeat_search(false);
+            assert_eq!(app.search_match, Some((crate::app::Mode::Show, header)));
+            assert_eq!(app.show_cursor, header);
+        }
+    }
+
+    #[test]
     fn drawing_resolves_scopes_only_near_the_cursor() {
         use ratatui::{backend::TestBackend, Terminal};
 

@@ -3506,17 +3506,24 @@ impl App {
                     .map(|child| (file.end, (&file.key, child)))
             })
             .collect();
-        let mut files = self
-            .show_files
-            .iter()
-            .filter(|file| self.file_filters.hides(file))
-            .peekable();
+        let mut files = self.show_files.iter().enumerate().peekable();
         for (source, line) in self.show_text.lines().enumerate() {
-            while files.peek().is_some_and(|file| file.end <= source) {
+            while files.peek().is_some_and(|(_, file)| file.end <= source) {
                 files.next();
             }
-            if files.peek().is_some_and(|file| file.start <= source) {
-                continue;
+            let mut line = line;
+            if let Some(&(index, file)) = files.peek().filter(|(_, file)| file.start <= source) {
+                if self.file_filters.hides(file) {
+                    continue;
+                }
+                // Search the header as rendered once its breadcrumb is available.
+                if let Some(header) = self
+                    .hunk_scopes
+                    .get(&index)
+                    .and_then(|scopes| scopes.get(&(source - file.start)))
+                {
+                    line = header;
+                }
             }
             // The placeholder for unloaded untracked contents is internal.
             if !(line.contains("glog-lazy-untracked:")
