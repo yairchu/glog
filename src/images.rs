@@ -417,16 +417,38 @@ fn decode(source: &Source) -> Option<Decoded> {
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader
+    let mut image = reader
         .decode()
         .ok()?
         .thumbnail(dimensions.0.min(1024), dimensions.1.min(512))
         .to_rgba8();
+    composite_checkerboard(&mut image);
     Some(Decoded {
         width: image.width(),
         height: image.height(),
         data: STANDARD.encode(image.as_raw()),
     })
+}
+
+// Keep both light and dark artwork visible regardless of the terminal theme.
+// Size the checks in thumbnail pixels so small icons also show the pattern.
+fn composite_checkerboard(image: &mut image::RgbaImage) {
+    let size = (image.width().min(image.height()) / 16).clamp(1, 24);
+    for (x, y, pixel) in image.enumerate_pixels_mut() {
+        let alpha = u16::from(pixel[3]);
+        if alpha == 255 {
+            continue;
+        }
+        let gray = if (x / size + y / size).is_multiple_of(2) {
+            128
+        } else {
+            152
+        };
+        for channel in &mut pixel.0[..3] {
+            *channel = ((u16::from(*channel) * alpha + gray * (255 - alpha) + 127) / 255) as u8;
+        }
+        pixel[3] = 255;
+    }
 }
 
 #[cfg(test)]
@@ -472,6 +494,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn transparent_previews_keep_light_and_dark_pixels_visible_on_any_terminal() {
+        let repo = Repo::new();
+        let path = repo.0.join("transparent.png");
+        let mut image = image::RgbaImage::new(4, 2);
+        image.put_pixel(2, 0, image::Rgba([255, 0, 128, 128]));
+        image.put_pixel(3, 0, image::Rgba([255, 255, 255, 255]));
+        image.put_pixel(3, 1, image::Rgba([0, 0, 0, 255]));
+        image.save(&path).unwrap();
+        let preview = decode(&Source::file(path)).unwrap();
+        let bytes = STANDARD.decode(preview.data).unwrap();
+        let pixels = image::RgbaImage::from_raw(4, 2, bytes).unwrap();
+        assert_ne!(pixels[(0, 0)], pixels[(1, 0)]);
+        assert_eq!(pixels[(0, 0)], pixels[(1, 1)]);
+        assert_eq!(pixels[(1, 0)], pixels[(0, 1)]);
+        assert_eq!(pixels[(2, 0)].0, [192, 64, 128, 255]);
+        assert_eq!(pixels[(3, 0)], image[(3, 0)]);
+        assert_eq!(pixels[(3, 1)], image[(3, 1)]);
+        assert!(pixels.pixels().all(|p| p[3] == 255));
     }
 
     #[test]

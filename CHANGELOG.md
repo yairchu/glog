@@ -17,6 +17,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Changed
 
+- Image previews show transparent areas over a subtle gray checkerboard
+  so light and dark artwork stay visible on any terminal background.
 - After following a commit link in Show, press Esc or Backspace to return.
   Press Tab to view the linked commit in the originating log when it appears there.
 - Files added by a commit or staged as new now start expanded, like other
