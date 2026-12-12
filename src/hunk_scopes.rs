@@ -425,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn search_jumps_between_resolved_breadcrumbs() {
+    fn search_jumps_between_breadcrumbs_before_drawing_the_patch() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
         git(&["init", "-q"]);
@@ -441,12 +441,11 @@ mod tests {
         }
 
         let mut app = git::load_diff_app(&[]).unwrap();
-        app.resolve_hunk_scopes(0..app.show_rows.len());
         let headers: Vec<_> = app
             .show_rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| ansi::plain(&row.text).ends_with("## Setup"))
+            .filter(|(_, row)| ansi::plain(&row.text).starts_with("@@"))
             .map(|(index, _)| index)
             .collect();
         assert_eq!(headers.len(), 2);
