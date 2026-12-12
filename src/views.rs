@@ -15,6 +15,7 @@ pub(crate) enum View {
 
 #[derive(Default)]
 pub(crate) struct Session {
+    pub previous_command: Option<Box<App>>,
     pub active: View,
     pub saved: HashMap<View, Box<App>>,
     pub original_label: Option<&'static str>,
@@ -110,6 +111,56 @@ mod tests {
         fs::write("file.txt", "base\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "base"]);
+    }
+
+    #[test]
+    fn nested_commands_keep_their_return_path_across_view_switches_and_errors() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        fs::write("two words.txt", "one\ntwo words\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "second"]);
+        let mut app = crate::prompt_command("log").unwrap();
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.selected, 1);
+        let command = |app: &mut App, text: &str| {
+            press(app, KeyCode::Char(':'));
+            for c in text.chars() {
+                press(app, KeyCode::Char(c));
+            }
+            press(app, KeyCode::Enter);
+        };
+        command(&mut app, "grep 'two words'");
+        assert_eq!(app.mode, Mode::Grep);
+        command(&mut app, "blame 'two words.txt'");
+        assert_eq!(app.history, History::Blame);
+        command(&mut app, "2");
+        assert_eq!(app.selected, 1);
+        command(&mut app, "grep missing");
+        assert_eq!(app.message(), Some("no matches"));
+        assert_eq!(app.selected, 1);
+        switch(&mut app, View::StatusLog);
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!(app.mode, Mode::Grep);
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!(app.mode, Mode::Log);
+        assert_eq!(app.selected, 1);
+        assert!(!app.quit);
+        press(&mut app, KeyCode::Char(':'));
+        press(&mut app, KeyCode::Char('d'));
+        for expected in ["grep missing", "blame 'two words.txt'", "grep 'two words'"] {
+            press(&mut app, KeyCode::Up);
+            assert_eq!(app.command_input.as_ref().unwrap().value(), expected);
+        }
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(app.command_input.as_ref().unwrap().value(), "d");
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.search_query(), Some(""));
     }
 
     #[test]

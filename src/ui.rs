@@ -205,9 +205,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Show => draw_show(frame, app, chunks[1]),
     }
     if let Some((input, prefix)) = app
-        .line_input
+        .command_input
         .as_ref()
-        .map(|input| (input, "Go to line: "))
+        .map(|input| (input, ":"))
         .or_else(|| {
             let prefix = if app.search_reverse { "?" } else { "/" };
             app.search_input.as_ref().map(|input| (input, prefix))
@@ -231,7 +231,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             } else {
                 ""
             };
-            format!("h help  q quit  ↑/k ↓/j  e edit  Enter show/fold  s summary  U stats unit  C code stats  Shift-←/→ commit{pan}  Tab Log  Esc Log  Ctrl-L redraw · WATCH")
+            format!("↑/k ↓/j  e edit  Enter show/fold  s summary  U stats unit  C code stats  Shift-←/→ commit{pan}  Tab Log  Esc Log  Ctrl-L redraw · WATCH")
         })
     } else if let Some(message) = app.message() {
         message.to_owned()
@@ -241,51 +241,50 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         } else {
             ""
         };
-        format!("h help  q quit  ↑/k ↓/j  e GitHub{back}  : line  / ? search")
+        format!("↑/k ↓/j  e GitHub{back}  :number line  / ? search")
     } else if app.mode == Mode::Grep && app.history == History::GithubSearch {
-        "h help  q quit  ←/→ path/pan  Enter file/fold  e GitHub  z fold  Z fold all  t hide extension  T reset  / ? search".to_owned()
+        "←/→ path/pan  Enter file/fold  e GitHub  z fold  Z fold all  t hide extension  T reset  / ? search".to_owned()
     } else if app.mode == Mode::Grep {
-        "h help  q quit  ←/→ path/pan  Enter open/fold  z fold  Z fold all  t hide extension  T reset  / ? search".to_owned()
+        "←/→ path/pan  Enter open/fold  z fold  Z fold all  t hide extension  T reset  / ? search"
+            .to_owned()
     } else if app.mode == Mode::RangeDiff {
         let back = if app.has_reference_back() {
             "  Esc/Backspace back"
         } else {
             ""
         };
-        format!("h help  q quit  ↑/k ↓/j  wheel scroll  Space/b page  / ? search{back}")
+        format!("↑/k ↓/j  wheel scroll  Space/b page  / ? search{back}")
     } else if app.history == History::Branches {
         let remote = if app.selected_branch_for_diff().is_ok() {
             "  r remote range-diff"
         } else {
             ""
         };
-        format!("h help  q quit  ↑/k ↓/j  Enter/click branch log{remote}  e PR  d date  / ? search")
+        format!("↑/k ↓/j  Enter/click branch log{remote}  e PR  d date  / ? search")
     } else if app.mode == Mode::Log && app.history == History::Bisect {
-        "h help  q quit  ↑/k ↓/j select  ←/→ gap  Shift-←/→ commit  Enter show/expand  z expand/fold  / ? search"
+        "↑/k ↓/j select  ←/→ gap  Shift-←/→ commit  Enter show/expand  z expand/fold  / ? search"
             .to_owned()
     } else if app.mode == Mode::Log && app.history == History::Reflog {
-        "h help  q quit  ↑/k ↓/j  Shift-←/→ entry  Enter show  z fold  / ? search".to_owned()
+        "↑/k ↓/j  Shift-←/→ entry  Enter show  z fold  / ? search".to_owned()
     } else if app.mode == Mode::Log && app.history == History::Stash {
-        "h help  q quit  ↑/k ↓/j  Shift-←/→ stash  Enter show  a author  d date  / ? search"
-            .to_owned()
+        "↑/k ↓/j  Shift-←/→ stash  Enter show  a author  d date  / ? search".to_owned()
     } else if app.mode == Mode::Log && file_view {
-        "h help  q quit  ↑/k ↓/j  ←/→ pan  S wrap  : line  a author  d date  x hash  / ? search"
-            .to_owned()
+        "↑/k ↓/j  ←/→ pan  S wrap  :number line  a author  d date  x hash  / ? search".to_owned()
     } else if app.mode == Mode::Log && app.history == History::Blame {
-        "h help  q quit  ↑/k ↓/j  ←/→ pan  S wrap  : line  Shift-←/→ chunk  Enter show  p blame parent  Esc/Backspace back  a author  d date  x hash  / ? search"
+        "↑/k ↓/j  ←/→ pan  S wrap  :number line  Shift-←/→ chunk  Enter show  p blame parent  Esc/Backspace back  a author  d date  x hash  / ? search"
             .to_owned()
     } else if app.mode == Mode::Log {
         // Keep the hint short by omitting the row format toggles (x hash,
         // s subject); the help screen lists every key.
-        "h help  q quit  ↑/k ↓/j  Shift-←/→ commit  Enter show  t hide type  z fold merge  Z fold all  a author  d date  r refs  / ? search".to_owned()
+        "↑/k ↓/j  Shift-←/→ commit  Enter show  t hide type  z fold merge  Z fold all  a author  d date  r refs  / ? search".to_owned()
     } else if !has_log {
-        "h help  q quit  ↑/k ↓/j  ←/→ pan  S wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
+        "↑/k ↓/j  ←/→ pan  S wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
             .to_owned()
     } else if app.history == History::Stash {
-        "h help  q quit  ↑/k ↓/j  Shift-←/→ stash  ←/→ pan  S wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  Tab Stash  / ? search"
+        "↑/k ↓/j  Shift-←/→ stash  ←/→ pan  S wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  Tab Stash  / ? search"
             .to_owned()
     } else {
-        "h help  q quit  ↑/k ↓/j  Shift-←/→ commit  ←/→ pan  S wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
+        "↑/k ↓/j  Shift-←/→ commit  ←/→ pan  S wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
             .to_owned()
     };
     if app.has_show_reference_back() && app.message().is_none() {
@@ -308,7 +307,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         {
             help = format!("Enter open link  {help}");
         }
-        help = format!("V views  {help}");
+        let quit = if app.views.previous_command.is_some() {
+            "q back"
+        } else {
+            "q quit"
+        };
+        help = format!("V views  h help  {quit}  : command  {help}");
     }
     if let Some(hint) = app.keyboard_layout_hint {
         help = format!(
@@ -621,7 +625,7 @@ const HELP_ROWS: &[HelpRow] = &[
     pager("Page Up/b", "page up"),
     pager("Page Down/Space/f", "page down"),
     (
-        ":",
+        ":number",
         HelpTexts {
             blame: Some("jump to a source line in Blame"),
             file: Some("jump to a source line"),
@@ -715,6 +719,10 @@ const HELP_ROWS: &[HelpRow] = &[
         },
     ),
     pager("", "Views and search"),
+    every(
+        ":command",
+        "open a glog command (e.g. :grep TODO); q returns",
+    ),
     every("V", "open the view menu"),
     (
         "W",
@@ -909,7 +917,7 @@ const HELP_ROWS: &[HelpRow] = &[
     pager("Ctrl-L", "redraw the screen"),
     pager("", ""),
     pager("h", "close help"),
-    pager("q", "quit (or close help)"),
+    pager("q", "close help, return to previous command, or quit"),
     branches("", ""),
     branches("", "  Refs use the same decorations as Log."),
     branches("", "  Branches at the same commit share a node."),

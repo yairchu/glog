@@ -57,90 +57,22 @@ fn main() -> ExitCode {
         println!("{information}");
         return ExitCode::SUCCESS;
     }
-    let (command, command_args) = parse_command(&args);
-    let (exit_on_esc, command_args) = exit_on_esc_option(command, command_args);
-    let command_args = match initialize_session(command, &command_args) {
-        Ok(args) => args,
+    let mut app = match launch(&args, true) {
+        Ok(Launch::Interactive(app)) => app,
+        Ok(Launch::Print(text)) => {
+            print!("{text}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Launch::Empty(message)) => {
+            eprintln!("glog: {message}");
+            return ExitCode::SUCCESS;
+        }
         Err(error) => {
             eprintln!("glog: {error}");
             return ExitCode::FAILURE;
         }
     };
-    let command_args = command_args.as_slice();
-    let (log_format, log_options, git_args) = match if command == Command::Log {
-        log_format::parse_args(command_args)
-    } else {
-        Ok((
-            log_format::LogFormat::default(),
-            log_format::LogOptions::default(),
-            command_args.to_vec(),
-        ))
-    } {
-        Ok(options) => options,
-        Err(error) => {
-            eprintln!("glog: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let watch = log_options.watch || command == Command::Status;
-    let watch_source = match command {
-        Command::Status => Some(app::WatchSource::log(Vec::new())),
-        Command::Log => Some(app::WatchSource::log(git_args.clone())),
-        _ => None,
-    };
-    let watch_snapshot = watch_source
-        .as_ref()
-        .filter(|_| watch)
-        .map(|source| source.snapshot(None));
-    let loaded = match command {
-        Command::Status => status::load_app(command_args),
-        Command::Show => git::load_show_app(command_args),
-        Command::Diff => git::load_diff_app(command_args),
-        Command::RangeDiff => range_diff::load_app(command_args),
-        Command::Grep => grep::load_app(command_args),
-        Command::GithubSearch => github_search::load_app(command_args),
-        Command::GithubReadFile => github_search::load_file_app(command_args),
-        Command::Reflog if io::stdout().is_terminal() => Ok(git::start_reflog_app(command_args)),
-        Command::Reflog => git::load_reflog_app(command_args),
-        Command::Stash => stash::load_app(command_args),
-        Command::Bisect => bisect::load_app(command_args),
-        Command::Branch => match branches::load(command_args) {
-            Ok(branches::Launch::Print(text)) => {
-                print!("{text}");
-                return ExitCode::SUCCESS;
-            }
-            Ok(branches::Launch::Interactive(app)) => Ok(*app),
-            Err(error) => Err(error),
-        },
-        Command::Blame => blame::load_app(command_args),
-        Command::Log => match &watch_source {
-            Some(source) if watch => source.load(None),
-            _ => git::load_log_at(&git_args, None),
-        }
-        .map(App::new),
-    };
-    let mut app = match loaded {
-        Ok(app) => app,
-        Err(error) => {
-            eprintln!("glog: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let watch = watch || app.watch;
-    initialize_views(&mut app, command, &git_args);
-    // Watching waits for content, as Status always does.
-    if !watch && app.pending_reflog.is_none() && app.is_empty() {
-        eprintln!("glog: {}", command.empty_message(app.history));
-        return ExitCode::SUCCESS;
-    }
-
-    if command == Command::Log {
-        app.title_revision = git::log_title_revision(&git_args);
-    }
     app.load_search_history();
-    app.exit_on_esc = exit_on_esc || log_options.exit_on_esc;
-    initialize_log_filters(&mut app, log_options);
-
     let mut terminal = match start_terminal() {
         Ok(terminal) => terminal,
         Err(error) => {
@@ -150,16 +82,6 @@ fn main() -> ExitCode {
     };
     let mut guard = TerminalGuard(true);
     app.enable_images();
-    if command == Command::Log {
-        app.log_format = log_format;
-    }
-    app.watch = watch;
-    if let Some(source) = watch_source {
-        app.set_watch_source(source, watch_snapshot);
-    }
-    if command != Command::GithubReadFile {
-        app.context = args.join(" ");
-    }
     let mut title = terminal_title::Title::new();
     let result = run(&mut terminal, &mut app, &mut title);
     let title_result = title.restore();
@@ -184,6 +106,116 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+enum Launch {
+    Interactive(Box<App>),
+    Print(String),
+    Empty(&'static str),
+}
+
+fn prompt_command(value: &str) -> Result<Box<App>, String> {
+    let args = shell_words::split(value).map_err(|e| e.to_string())?;
+    if help::information(&args).is_some() {
+        return Err("Press h for key help or run glog --help in the shell".into());
+    }
+    match launch(&args, false)? {
+        Launch::Interactive(app) => Ok(app),
+        Launch::Empty(message) => Err(message.into()),
+        Launch::Print(_) => Err("This command only prints output. Run it in the shell.".into()),
+    }
+}
+
+fn launch(args: &[String], startup: bool) -> Result<Launch, String> {
+    let (command, command_args) = parse_command(args);
+    let (exit_on_esc, command_args) = exit_on_esc_option(command, command_args);
+    let (settings, command_args) = if command.takes_patterns() {
+        (patch_options::Options::default(), command_args)
+    } else {
+        patch_options::parse_args(&command_args)?
+    };
+    if startup {
+        patch_options::initialize(settings);
+        blame::initialize_date(if command.takes_patterns() {
+            &[]
+        } else {
+            &command_args
+        });
+    } else if settings != patch_options::Options::default() {
+        return Err("Set color-moved options when starting glog".into());
+    }
+    let command_args = command_args.as_slice();
+    let (log_format, log_options, git_args) = if command == Command::Log {
+        log_format::parse_args(command_args)?
+    } else {
+        (
+            log_format::LogFormat::default(),
+            log_format::LogOptions::default(),
+            command_args.to_vec(),
+        )
+    };
+    let watch = log_options.watch || command == Command::Status;
+    let watch_source = match command {
+        Command::Status => Some(app::WatchSource::log(Vec::new())),
+        Command::Log => Some(app::WatchSource::log(git_args.clone())),
+        _ => None,
+    };
+    let watch_snapshot = watch_source
+        .as_ref()
+        .filter(|_| watch)
+        .map(|source| source.snapshot(None));
+    let loaded = match command {
+        Command::Status => status::load_app(command_args),
+        Command::Show => git::load_show_app(command_args),
+        Command::Diff => git::load_diff_app(command_args),
+        Command::RangeDiff => range_diff::load_app(command_args),
+        Command::Grep => grep::load_app(command_args),
+        Command::GithubSearch => github_search::load_app(command_args),
+        Command::GithubReadFile => github_search::load_file_app(command_args),
+        Command::Reflog if startup && io::stdout().is_terminal() => {
+            Ok(git::start_reflog_app(command_args))
+        }
+        Command::Reflog => git::load_reflog_app(command_args),
+        Command::Stash => stash::load_app(command_args),
+        Command::Bisect => bisect::load_app(command_args),
+        Command::Branch => match branches::load(command_args) {
+            Ok(branches::Launch::Print(text)) => return Ok(Launch::Print(text)),
+            Ok(branches::Launch::Interactive(app)) => Ok(*app),
+            Err(error) => Err(error),
+        },
+        Command::Blame => blame::load_app(command_args),
+        Command::Log => match &watch_source {
+            Some(source) if watch => source.load(None),
+            _ => git::load_log_at(&git_args, None),
+        }
+        .map(App::new),
+    };
+    let mut app = loaded?;
+    let watch = watch || app.watch;
+    initialize_views(&mut app, command, &git_args);
+    // Watching waits for content, as Status always does.
+    if !watch && app.pending_reflog.is_none() && app.is_empty() {
+        return Ok(Launch::Empty(command.empty_message(app.history)));
+    }
+
+    if command == Command::Log {
+        app.title_revision = git::log_title_revision(&git_args);
+    }
+
+    app.exit_on_esc = exit_on_esc || log_options.exit_on_esc;
+    initialize_log_filters(&mut app, log_options);
+
+    if command == Command::Log {
+        app.log_format = log_format;
+    }
+    app.watch = watch;
+    if let Some(source) = watch_source {
+        app.set_watch_source(source, watch_snapshot);
+    }
+    if command != Command::GithubReadFile {
+        app.context = args.join(" ");
+    }
+    Ok(Launch::Interactive(Box::new(app)))
 }
 
 fn initialize_views(app: &mut App, command: Command, git_args: &[String]) {
@@ -274,20 +306,6 @@ impl Command {
             Log | Show | Branch | Status => "no commits matched",
         }
     }
-}
-
-/// Apply the patch and date options a session shares, returning the
-/// arguments left for the command.
-fn initialize_session(command: Command, args: &[String]) -> Result<Vec<String>, String> {
-    if command.takes_patterns() {
-        patch_options::initialize(patch_options::Options::default());
-        blame::initialize_date(&[]);
-        return Ok(args.to_vec());
-    }
-    let (settings, args) = patch_options::parse_args(args)?;
-    patch_options::initialize(settings);
-    blame::initialize_date(&args);
-    Ok(args)
 }
 
 /// Non-Log commands accept the session flag before their arguments, where

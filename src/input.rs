@@ -106,15 +106,15 @@ fn apply(event: Event, app: &mut App) {
             app.redraw = true;
             return;
         }
-        let jumping = app.line_input.is_some();
-        if let Some(input) = app.line_input.as_mut().or(app.search_input.as_mut()) {
+        let entering_command = app.command_input.is_some();
+        if let Some(input) = app.command_input.as_mut().or(app.search_input.as_mut()) {
             match key.code {
-                KeyCode::Esc if jumping => app.line_input = None,
-                KeyCode::Enter if jumping => app.submit_line_jump(),
+                KeyCode::Esc if entering_command => app.command_input = None,
+                KeyCode::Enter if entering_command => app.submit_command(),
                 KeyCode::Esc => app.search_input = None,
                 KeyCode::Enter => app.submit_search(),
-                KeyCode::Up if !jumping => app.recall_search(true),
-                KeyCode::Down if !jumping => app.recall_search(false),
+                KeyCode::Up => app.recall_input(true),
+                KeyCode::Down => app.recall_input(false),
                 // Alt+Backspace can arrive as ESC followed by Ctrl+H (0x08).
                 KeyCode::Char('h')
                     if key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::ALT) =>
@@ -214,6 +214,10 @@ fn apply(event: Event, app: &mut App) {
                 KeyCode::End | KeyCode::Char('G' | '>') => app.help_scroll.bottom(),
                 _ => {}
             }
+            return;
+        }
+        if key.code == KeyCode::Char(':') {
+            app.begin_command();
             return;
         }
         if key.code == KeyCode::Esc
@@ -323,7 +327,7 @@ fn apply(event: Event, app: &mut App) {
                 KeyCode::Char('A') => app.blame_status_line(),
                 KeyCode::Esc if app.exit_on_esc && app.has_reference_back() => app.reference_back(),
                 KeyCode::Tab | KeyCode::Esc => app.switch_mode(),
-                KeyCode::Char('q') => app.quit = true,
+                KeyCode::Char('q') => app.close_command(),
                 KeyCode::Char('h') => app.open_help(),
                 KeyCode::Left if key.modifiers.contains(KeyModifiers::SHIFT) => {
                     show_adjacent(app, -1)
@@ -464,7 +468,7 @@ fn apply(event: Event, app: &mut App) {
             _ => pager_key(key.code, app),
         }
     } else if let Event::Mouse(mouse) = event {
-        if app.view_menu.is_some() || app.show_link_menu.is_some() || app.line_input.is_some() {
+        if app.view_menu.is_some() || app.show_link_menu.is_some() || app.command_input.is_some() {
             return;
         }
         // The views behind the help overlay and search prompt ignore the
@@ -693,8 +697,8 @@ fn wrapped_blame(app: &App) -> bool {
 /// Navigation shared by history, patches, and the range-diff text pager.
 fn pager_key(code: KeyCode, app: &mut App) {
     match code {
-        KeyCode::Esc if app.exit_on_esc => app.quit = true,
-        KeyCode::Char('q') => app.quit = true,
+        KeyCode::Esc if app.exit_on_esc => app.close_command(),
+        KeyCode::Char('q') => app.close_command(),
         KeyCode::Up | KeyCode::Char('k') => app.move_by(-1, 1),
         KeyCode::Down | KeyCode::Char('j') => app.move_by(1, 1),
         KeyCode::PageUp | KeyCode::Char('b') if app.mode == Mode::Show => {
@@ -713,9 +717,6 @@ fn pager_key(code: KeyCode, app: &mut App) {
         KeyCode::PageDown | KeyCode::Char(' ' | 'f') => app.move_by(2, 20),
         KeyCode::Char('g' | '<') | KeyCode::Home => app.top(),
         KeyCode::Char('G' | '>') | KeyCode::End => app.bottom(),
-        KeyCode::Char(':') if blame(app) || app.mode == Mode::GithubFile => {
-            app.line_input = Some(Default::default())
-        }
         KeyCode::Char('/') => app.begin_search(false),
         KeyCode::Char('?') => app.begin_search(true),
         KeyCode::Char('n') => app.repeat_search(false),

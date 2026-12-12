@@ -426,7 +426,7 @@ pub struct App {
     pub(crate) keyboard_layout_hint: Option<KeyboardLayoutHint>,
     pub search: Option<String>,
     pub search_input: Option<Input>,
-    pub line_input: Option<Input>,
+    pub command_input: Option<Input>,
     pub search_reverse: bool,
     pub search_match: Option<(Mode, usize)>,
     // Several hidden gitlink lines share one visible summary row.
@@ -460,8 +460,9 @@ pub struct App {
     editor_diagnosis: Option<EditorDiagnosis>,
     pub pending_editor: Option<std::process::Command>,
     search_history: crate::search_history::SearchHistory,
-    search_history_index: usize,
-    search_draft: Input,
+    command_history: crate::search_history::SearchHistory,
+    history_index: usize,
+    history_draft: Input,
     cache: HashMap<String, CachedShow>,
     cache_order: VecDeque<String>,
     show_files: Vec<FileSection>,
@@ -565,7 +566,7 @@ impl App {
             keyboard_layout_hint: None,
             search: None,
             search_input: None,
-            line_input: None,
+            command_input: None,
             search_reverse: false,
             search_match: None,
             show_search_location: None,
@@ -597,8 +598,9 @@ impl App {
             editor_diagnosis: None,
             pending_editor: None,
             search_history: crate::search_history::SearchHistory::default(),
-            search_history_index: 0,
-            search_draft: Input::default(),
+            command_history: Default::default(),
+            history_index: 0,
+            history_draft: Input::default(),
             cache: HashMap::new(),
             cache_order: VecDeque::new(),
             show_files: Vec::new(),
@@ -4377,8 +4379,13 @@ impl App {
         view.set_show_wrap(self.show_wrap);
         view.set_blame_wrap(self.blame_wrap.enabled);
         view.views = std::mem::take(&mut self.views);
+        self.transfer_terminal(view);
+    }
+
+    fn transfer_terminal(&mut self, view: &mut App) {
         view.images = std::mem::take(&mut self.images);
         view.browser_results = std::mem::take(&mut self.browser_results);
+        view.command_history = std::mem::take(&mut self.command_history);
         view.search_history = std::mem::take(&mut self.search_history);
         // A followed view may have looked up the repository its origin hasn't.
         if self.repository == view.repository && self.github_repository.is_some() {
@@ -4548,14 +4555,53 @@ impl App {
         self.search_input.as_ref().map(Input::value)
     }
 
-    pub fn submit_line_jump(&mut self) {
-        let Some(input) = self.line_input.take() else {
+    pub fn close_command(&mut self) {
+        if let Some(mut previous) = self.views.previous_command.take() {
+            self.transfer_terminal(&mut previous);
+            *self = *previous;
+            self.redraw = true;
+        } else {
+            self.quit = true;
+        }
+    }
+
+    pub fn begin_command(&mut self) {
+        self.command_input = Some(Input::default());
+        self.history_index = self.command_history.queries.len();
+        self.history_draft.reset();
+    }
+
+    pub fn submit_command(&mut self) {
+        let Some(input) = self.command_input.take() else {
             return;
         };
         let value = input.value().trim();
         if value.is_empty() {
             return;
         }
+        let file = self.mode == Mode::GithubFile
+            || (self.mode == Mode::Log && self.history == History::Blame);
+        if file && value.bytes().all(|b| b.is_ascii_digit()) {
+            self.jump_to_line(value);
+            return;
+        }
+        self.command_history.record(value);
+        let mut target = match crate::prompt_command(value) {
+            Ok(target) => target,
+            Err(error) => return self.set_external_error(Some(error)),
+        };
+        self.suspend();
+        self.transfer_terminal(&mut target);
+        if let Some(status) = &mut target.status_view {
+            status.enable_images(target.images.enabled);
+        }
+        target.rebuild_show_rows();
+        std::mem::swap(self, &mut target);
+        self.views.previous_command = Some(target);
+        self.redraw = true;
+    }
+
+    fn jump_to_line(&mut self, value: &str) {
         match value.parse::<usize>() {
             Ok(line) if line > 0 => {
                 if self.mode == Mode::GithubFile {
@@ -4579,32 +4625,37 @@ impl App {
         self.cancel_editor_diagnosis();
         self.cancel_quote_search();
         self.search_input = Some(Input::default());
-        self.search_history_index = self.search_history.queries.len();
-        self.search_draft.reset();
+        self.history_index = self.search_history.queries.len();
+        self.history_draft.reset();
         self.search_reverse = reverse;
     }
-    pub fn recall_search(&mut self, older: bool) {
-        let Some(input) = self.search_input.as_ref() else {
+
+    pub fn recall_input(&mut self, older: bool) {
+        let (input, history) = if let Some(input) = &mut self.command_input {
+            (input, &self.command_history)
+        } else if let Some(input) = &mut self.search_input {
+            (input, &self.search_history)
+        } else {
             return;
         };
-        let end = self.search_history.queries.len();
+        let end = history.queries.len();
         let index = if older {
-            self.search_history_index.saturating_sub(1)
+            self.history_index.saturating_sub(1)
         } else {
-            (self.search_history_index + 1).min(end)
+            (self.history_index + 1).min(end)
         };
-        if index == self.search_history_index {
+        if index == self.history_index {
             return;
         }
-        if self.search_history_index == end {
-            self.search_draft.clone_from(input);
+        if self.history_index == end {
+            self.history_draft.clone_from(input);
         }
-        self.search_history_index = index;
-        self.search_input = Some(if index == end {
-            self.search_draft.clone()
+        self.history_index = index;
+        *input = if index == end {
+            self.history_draft.clone()
         } else {
-            self.search_history.queries[index].as_str().into()
-        });
+            history.queries[index].as_str().into()
+        };
     }
 
     pub fn submit_search(&mut self) {

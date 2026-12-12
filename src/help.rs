@@ -349,6 +349,9 @@ not just the difference in file size. Normal Git line counts remain the default.
 
 const NAVIGATION: &str = "Press h for key help, Tab to switch between Log and its detail view,
 Ctrl-L to redraw the screen, and q or Ctrl-C to quit.
+Type a glog command after : (e.g. :grep 'two words' or :log --author=Alex).
+Enter opens it, Esc cancels, and q returns to the previous command.
+Up/Down at : recalls commands from this session.
 Press V to switch between Status and Log, Branches, Stashes, and Reflog, keeping your place.
 Views opened through V watch by default; W freezes or resumes each view.
 Search history persists between sessions; use Up/Down at / or ? to recall it.";
