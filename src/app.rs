@@ -34,6 +34,13 @@ pub struct ShowRow {
 }
 
 impl ShowRow {
+    /// The file whose patch text this row displays.
+    fn patch_file(&self) -> Option<usize> {
+        self.file.filter(|_| {
+            !self.folded && !self.fold_separator && !self.summary && self.preview.is_none()
+        })
+    }
+
     /// Message entries are keyed by source line and never apply to patch rows.
     pub(crate) fn message_entry<'a, T>(&self, entries: &'a HashMap<usize, T>) -> Option<&'a T> {
         entries.get(&self.source).filter(|_| self.file.is_none())
@@ -2958,7 +2965,6 @@ impl App {
             crate::summary_paths::Groups::default()
         };
         let mut shown_groups = HashSet::new();
-        let repository = std::cell::OnceCell::new();
         for (file_index, file) in self.show_files.iter().enumerate() {
             for (index, line) in lines[source..file.start].iter().enumerate() {
                 rows.push(ShowRow {
@@ -3131,31 +3137,13 @@ impl App {
                 });
             } else {
                 let patch_lines = &lines[file.start..file.end];
-                if !self.hunk_scopes.contains_key(&file_index) {
-                    let scopes = self.patch_sides(file).ok().and_then(|sides| {
-                        let repository = repository
-                            .get_or_init(|| {
-                                self.show_repository()
-                                    .cloned()
-                                    .or_else(|| git::Repository::main().ok())
-                            })
-                            .as_ref()?;
-                        Some(crate::hunk_scopes::headers(
-                            patch_lines,
-                            &file.path_bytes,
-                            &sides,
-                            repository,
-                            self.patch_textconv(file),
-                        ))
-                    });
-                    self.hunk_scopes
-                        .insert(file_index, scopes.unwrap_or_default());
-                }
-                let scopes = &self.hunk_scopes[&file_index];
+                // Scopes are resolved near the viewport when drawn; reuse any
+                // already resolved so rebuilding keeps them.
+                let scopes = self.hunk_scopes.get(&file_index);
                 for (index, line) in patch_lines.iter().enumerate() {
                     rows.push(ShowRow {
                         text: scopes
-                            .get(&index)
+                            .and_then(|scopes| scopes.get(&index))
                             .cloned()
                             .unwrap_or_else(|| patch_text(index, line)),
                         source: file.start + index,
@@ -3337,6 +3325,93 @@ impl App {
         self.show_cursor = self.show_cursor.min(self.show_rows.len().saturating_sub(1));
         self.show_row_starts.clear();
         self.show_continuation = (self.show_cursor, 0);
+    }
+
+    /// Show enclosing scopes in the hunk headers of files with rows in
+    /// `rows`, returning whether any row's text changed. Each file needs its
+    /// snapshots read and parsed, so resolving a large commit's every file up
+    /// front would stall the pager.
+    pub(crate) fn resolve_hunk_scopes(&mut self, rows: std::ops::Range<usize>) -> bool {
+        let rows = rows.start.min(self.show_rows.len())..rows.end.min(self.show_rows.len());
+        let mut pending = Vec::new();
+        let mut children: HashMap<Vec<u8>, std::ops::Range<usize>> = HashMap::new();
+        for index in rows {
+            if let Some((path, child_row)) = self.submodule_rows.get(&index) {
+                let range = children
+                    .entry(path.clone())
+                    .or_insert(*child_row..*child_row + 1);
+                range.start = range.start.min(*child_row);
+                range.end = range.end.max(*child_row + 1);
+                continue;
+            }
+            let row = &self.show_rows[index];
+            if let Some(file) = row
+                .patch_file()
+                .filter(|file| !self.hunk_scopes.contains_key(file))
+            {
+                if !pending.contains(&file) {
+                    pending.push(file);
+                }
+            }
+        }
+        let mut changed = false;
+        for (path, range) in children {
+            let Some(child) = self.submodules.get_mut(&path) else {
+                continue;
+            };
+            if !child.resolve_hunk_scopes(range) {
+                continue;
+            }
+            for (row, (row_path, child_row)) in &self.submodule_rows {
+                if *row_path == path {
+                    self.show_rows[*row].text = format!("  {}", child.show_rows[*child_row].text);
+                }
+            }
+            changed = true;
+        }
+        if pending.is_empty() {
+            return changed;
+        }
+        let lines: Vec<_> = self.show_text.lines().collect();
+        let repository = self
+            .show_repository()
+            .cloned()
+            .or_else(|| git::Repository::main().ok());
+        for file_index in &pending {
+            let file = &self.show_files[*file_index];
+            let scopes = repository
+                .as_ref()
+                .zip(self.patch_sides(file).ok())
+                .map(|(repository, sides)| {
+                    crate::hunk_scopes::headers(
+                        &lines[file.start..file.end],
+                        &file.path_bytes,
+                        &sides,
+                        repository,
+                        self.patch_textconv(file),
+                    )
+                })
+                .unwrap_or_default();
+            self.hunk_scopes.insert(*file_index, scopes);
+        }
+        for (index, row) in self.show_rows.iter_mut().enumerate() {
+            if self.submodule_rows.contains_key(&index) {
+                continue;
+            }
+            let Some(file) = row.patch_file().filter(|file| pending.contains(file)) else {
+                continue;
+            };
+            let start = self.show_files[file].start;
+            if let Some(header) = row
+                .source
+                .checked_sub(start)
+                .and_then(|line| self.hunk_scopes[&file].get(&line))
+            {
+                row.text = header.clone();
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn toggle_show_stat(&mut self) {

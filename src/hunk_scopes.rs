@@ -232,6 +232,10 @@ fn targets(lines: &[&str]) -> Vec<(usize, Option<usize>, usize)> {
         .collect()
 }
 
+/// Larger files, typically generated, would take long enough to parse that
+/// scrolling onto them would stall.
+const MAX_SOURCE_BYTES: usize = 1 << 20;
+
 pub(crate) fn headers(
     lines: &[&str],
     path: &[u8],
@@ -251,7 +255,7 @@ pub(crate) fn headers(
             let (version, path) =
                 blame::patch_file(sides, &patch, parent, path, repository).ok()?;
             let source = blame::snapshot_contents(&version, &path, repository, textconv).ok()?;
-            if source.contains(&0) {
+            if source.len() > MAX_SOURCE_BYTES || source.contains(&0) {
                 return None;
             }
             if markdown(&path) {
@@ -335,6 +339,16 @@ mod tests {
     use super::*;
     use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
 
+    /// Hunk headers as displayed once scopes are resolved for every row.
+    fn resolved_headers(mut app: crate::app::App) -> Vec<String> {
+        app.resolve_hunk_scopes(0..app.show_rows.len());
+        app.show_rows
+            .iter()
+            .map(|row| ansi::plain(&row.text))
+            .filter(|line| line.starts_with("@@"))
+            .collect()
+    }
+
     #[test]
     fn markdown_hunks_include_heading_ancestry_and_bullet_list_intro() {
         let directory = TestDirectory::new();
@@ -351,13 +365,7 @@ mod tests {
                 .replace("Before", "After"),
         )
         .unwrap();
-        let app = git::load_diff_app(&[]).unwrap();
-        let headers: Vec<_> = app
-            .show_rows
-            .iter()
-            .map(|row| ansi::plain(&row.text))
-            .filter(|line| line.starts_with("@@"))
-            .collect();
+        let headers = resolved_headers(git::load_diff_app(&[]).unwrap());
         assert_eq!(headers.len(), 2, "{headers:?}");
         assert!(
             headers[0].ends_with("## Setup / Run these checks:"),
@@ -380,15 +388,49 @@ mod tests {
         git(&["commit", "-qm", "base"]);
         std::fs::write("guide.md", source.replace(" old", " new")).unwrap();
 
-        let app = git::load_diff_app(&[]).unwrap();
-        let headers: Vec<_> = app
-            .show_rows
-            .iter()
-            .map(|row| ansi::plain(&row.text))
-            .filter(|line| line.starts_with("@@"))
+        let headers: Vec<_> = resolved_headers(git::load_diff_app(&[]).unwrap())
+            .into_iter()
             .map(|line| line.split_once(" @@").unwrap().1.trim_start().to_owned())
             .collect();
         assert_eq!(headers, ["", "## Setup / ### First", "", "### Second"]);
+    }
+
+    #[test]
+    fn drawing_resolves_scopes_only_near_the_cursor() {
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        let source = |value| format!("def function():\n    return {value}\n");
+        let paths: Vec<_> = (0..40).map(|index| format!("file {index:02}.py")).collect();
+        for path in &paths {
+            std::fs::write(path, source(0)).unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        for path in &paths {
+            std::fs::write(path, source(1)).unwrap();
+        }
+
+        let mut app = git::load_diff_app(&[]).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        let mut headers = |app: &mut crate::app::App| {
+            terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+            app.show_rows
+                .iter()
+                .map(|row| ansi::plain(&row.text))
+                .filter(|line| line.starts_with("@@"))
+                .map(|line| line.ends_with("def function():"))
+                .collect::<Vec<_>>()
+        };
+        let resolved = headers(&mut app);
+        assert!(resolved[0], "{resolved:?}");
+        assert!(!resolved[resolved.len() - 1], "{resolved:?}");
+
+        app.show_cursor = app.show_rows.len() - 1;
+        let resolved = headers(&mut app);
+        assert!(resolved[resolved.len() - 1], "{resolved:?}");
     }
 
     #[test]
@@ -414,13 +456,8 @@ mod tests {
         git(&["add", "."]);
         git(&["commit", "-qm", "base"]);
 
-        let assert_header = |app: &crate::app::App| {
-            let header = app
-                .show_rows
-                .iter()
-                .map(|row| ansi::plain(&row.text))
-                .find(|line| line.starts_with("@@"))
-                .unwrap();
+        let assert_header = |app| {
+            let header = resolved_headers(app).swap_remove(0);
             assert!(
                 header.ends_with("class CompositeLspServer(LspServer): def __init__("),
                 "{header}"
@@ -428,9 +465,9 @@ mod tests {
         };
 
         std::fs::write("server.py", before.replace("        old = 1\n", "")).unwrap();
-        assert_header(&git::load_diff_app(&[]).unwrap());
+        assert_header(git::load_diff_app(&[]).unwrap());
         git(&["commit", "-qam", "remove local"]);
-        assert_header(&git::load_show_app(&["HEAD".into()]).unwrap());
+        assert_header(git::load_show_app(&["HEAD".into()]).unwrap());
 
         // Committed Show uses its snapshot even as the working file changes.
         std::fs::write(
@@ -438,10 +475,10 @@ mod tests {
             before.replace("self.port = 4", "self.port = 5"),
         )
         .unwrap();
-        assert_header(&git::load_diff_app(&[]).unwrap());
+        assert_header(git::load_diff_app(&[]).unwrap());
         git(&["commit", "-qam", "change port"]);
         std::fs::write("server.py", "unrelated = 0\n").unwrap();
-        assert_header(&git::load_show_app(&["HEAD".into()]).unwrap());
+        assert_header(git::load_show_app(&["HEAD".into()]).unwrap());
     }
 
     #[test]

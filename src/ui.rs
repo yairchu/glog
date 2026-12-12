@@ -2014,6 +2014,26 @@ pub(crate) fn layout_show_rows(app: &mut App, width: u16) {
 }
 
 fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
+    app.ensure_show_rows();
+    // The cursor stays on screen, so the viewport lies within a screen of it.
+    // Reach a page further each way so scrolling finds headers resolved.
+    let reach = 2 * usize::from(area.height).max(1);
+    let nearby = app.show_cursor.saturating_sub(reach)..app.show_cursor + reach;
+    if app.resolve_hunk_scopes(nearby) {
+        // Longer headers can wrap onto more lines; keep the top line in place.
+        let anchor = (app.show_row_starts.len() == app.show_rows.len() + 1).then(|| {
+            let first = app
+                .show_row_starts
+                .partition_point(|&start| start <= app.show_offset)
+                .saturating_sub(1);
+            (first, app.show_offset - app.show_row_starts[first])
+        });
+        app.show_row_starts.clear();
+        layout_show_rows(app, area.width);
+        if let Some((first, within)) = anchor {
+            app.show_offset = app.show_row_starts[first] + within;
+        }
+    }
     layout_show_rows(app, area.width);
     app.show_row_origin = area.y;
     app.visible_show_rows = area.height as usize;
