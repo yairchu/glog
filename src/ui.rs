@@ -2019,7 +2019,7 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
     // Reach a page further each way so scrolling finds headers resolved.
     let reach = 2 * usize::from(area.height).max(1);
     let nearby = app.show_cursor.saturating_sub(reach)..app.show_cursor + reach;
-    if app.resolve_hunk_scopes(nearby) {
+    if !app.searching_hunks() && app.resolve_hunk_scopes(nearby) {
         // Longer headers can wrap onto more lines; keep the top line in place.
         let anchor = (app.show_row_starts.len() == app.show_rows.len() + 1).then(|| {
             let first = app

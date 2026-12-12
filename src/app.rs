@@ -52,6 +52,11 @@ pub(crate) struct ShowLinkMenu {
     pub selected: usize,
 }
 
+struct HunkSearch {
+    reverse: bool,
+    cached_scopes: bool,
+}
+
 #[derive(Clone, Copy)]
 pub enum ShowScroll {
     Cursor,
@@ -473,6 +478,7 @@ pub struct App {
     cache_order: VecDeque<String>,
     show_files: Vec<FileSection>,
     hunk_scopes: HashMap<usize, HashMap<usize, String>>,
+    pending_hunk_search: Option<HunkSearch>,
     // Raw untracked patches stay raw after their lazy placeholders are replaced.
     raw_untracked_files: HashSet<Vec<u8>>,
     expanded_folds: HashSet<Vec<u8>>,
@@ -610,6 +616,7 @@ impl App {
             cache_order: VecDeque::new(),
             show_files: Vec::new(),
             hunk_scopes: HashMap::new(),
+            pending_hunk_search: None,
             raw_untracked_files: HashSet::new(),
             expanded_folds: HashSet::new(),
             submodules: HashMap::new(),
@@ -1489,6 +1496,9 @@ impl App {
         if self.searching_quote() {
             tasks.push(Task::QuoteSearch);
         }
+        if self.searching_hunks() {
+            tasks.push(Task::HunkSearch);
+        }
         if self.pending_branch_diff.is_some() {
             tasks.push(Task::RangeDiff);
         }
@@ -2163,6 +2173,7 @@ impl App {
         self.show_search_location = None;
         self.show_files = diff::file_sections(&self.show_text);
         self.hunk_scopes.clear();
+        self.pending_hunk_search = None;
         self.text_counts = Default::default();
         self.code_counts = Default::default();
         self.raw_untracked_files = self
@@ -3359,22 +3370,35 @@ impl App {
             if !child.resolve_hunk_scopes(range) {
                 continue;
             }
-            for (row, (row_path, child_row)) in &self.submodule_rows {
-                if *row_path == path {
-                    self.show_rows[*row].text = format!("  {}", child.show_rows[*child_row].text);
-                }
-            }
+            self.update_child_patch_rows(&path);
             changed = true;
         }
+        if !pending.is_empty() {
+            self.cache_file_scopes(&pending);
+            changed |= self.update_file_scope_rows();
+        }
+        changed
+    }
+
+    fn update_child_patch_rows(&mut self, path: &[u8]) {
+        let child = &self.submodules[path];
+        for (row, (row_path, child_row)) in &self.submodule_rows {
+            if row_path == path {
+                self.show_rows[*row].text = format!("  {}", child.show_rows[*child_row].text);
+            }
+        }
+    }
+
+    fn cache_file_scopes(&mut self, pending: &[usize]) {
         if pending.is_empty() {
-            return changed;
+            return;
         }
         let lines: Vec<_> = self.show_text.lines().collect();
         let repository = self
             .show_repository()
             .cloned()
             .or_else(|| git::Repository::main().ok());
-        for file_index in &pending {
+        for file_index in pending {
             let file = &self.show_files[*file_index];
             let scopes = repository
                 .as_ref()
@@ -3391,22 +3415,90 @@ impl App {
                 .unwrap_or_default();
             self.hunk_scopes.insert(*file_index, scopes);
         }
+    }
+
+    fn update_file_scope_rows(&mut self) -> bool {
+        let mut changed = false;
         for (index, row) in self.show_rows.iter_mut().enumerate() {
             if self.submodule_rows.contains_key(&index) {
                 continue;
             }
-            let Some(file) = row.patch_file().filter(|file| pending.contains(file)) else {
+            let Some((file, scopes)) = row
+                .patch_file()
+                .and_then(|file| Some((file, self.hunk_scopes.get(&file)?)))
+            else {
                 continue;
             };
             let start = self.show_files[file].start;
             if let Some(header) = row
                 .source
                 .checked_sub(start)
-                .and_then(|line| self.hunk_scopes[&file].get(&line))
+                .and_then(|line| scopes.get(&line))
+                .filter(|&header| header != &row.text)
             {
                 row.text = header.clone();
                 changed = true;
             }
+        }
+        changed
+    }
+
+    /// Resolve searchable snapshots in batches, yielding to input between
+    /// batches. Include collapsed patches and already loaded submodules.
+    fn resolve_search_scopes(&mut self, budget: &mut usize) {
+        let pending: Vec<_> = self
+            .show_files
+            .iter()
+            .enumerate()
+            .filter(|(index, file)| {
+                !self.file_filters.hides(file)
+                    && file.submodule.is_none()
+                    && file.lazy_untracked_path.is_none()
+                    && !self.hunk_scopes.contains_key(index)
+                    && crate::hunk_scopes::supports(&file.path_bytes)
+            })
+            .take(*budget)
+            .map(|(index, _)| index)
+            .collect();
+        *budget -= pending.len();
+        self.cache_file_scopes(&pending);
+        for index in 0..self.show_files.len() {
+            if *budget == 0 {
+                break;
+            }
+            let file = &self.show_files[index];
+            if self.file_filters.hides(file) {
+                continue;
+            }
+            if let Some(child) = self.submodules.get_mut(&file.key) {
+                child.resolve_search_scopes(budget);
+            }
+        }
+    }
+
+    fn update_search_scope_rows(&mut self) -> bool {
+        let mut changed = self.update_file_scope_rows();
+        let children: Vec<_> = self
+            .submodules
+            .iter_mut()
+            .filter_map(|(path, child)| {
+                if child.update_search_scope_rows() {
+                    Some(path.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for path in children {
+            self.update_child_patch_rows(&path);
+            changed = true;
+        }
+        if changed {
+            if self.show_scroll.is_none() && !self.show_row_starts.is_empty() {
+                let position = self.show_cursor_screen() as isize - self.show_offset as isize;
+                self.show_scroll = Some(ShowScroll::PreserveCursorPosition(position));
+            }
+            self.show_row_starts.clear();
         }
         changed
     }
@@ -4420,6 +4512,7 @@ impl App {
     /// Saved views are not polled, so a request they started would otherwise
     /// complete unseen and take over the view when the user returns to it.
     fn suspend(&mut self) {
+        self.cancel_hunk_search();
         self.cancel_editor_diagnosis();
         self.cancel_branch_diff();
         self.cancel_github_file();
@@ -4619,7 +4712,8 @@ impl App {
 
     /// Resolve navigation within this command before returning to its caller.
     pub fn escape(&mut self) {
-        if self.cancel_editor_diagnosis()
+        if self.cancel_hunk_search()
+            || self.cancel_editor_diagnosis()
             || self.cancel_quote_search()
             || self.cancel_branch_diff()
             || (self.mode == Mode::Grep && self.cancel_github_file())
@@ -4702,6 +4796,7 @@ impl App {
     }
 
     pub fn begin_search(&mut self, reverse: bool) {
+        self.cancel_hunk_search();
         self.cancel_editor_diagnosis();
         self.cancel_quote_search();
         self.search_input = Some(Input::default());
@@ -4753,6 +4848,55 @@ impl App {
     }
     pub fn next_match(&mut self, reverse: bool) {
         self.cancel_quote_search();
+        if self.mode == Mode::Show && self.search.is_some() {
+            let pending = self.pending_hunk_search.get_or_insert(HunkSearch {
+                reverse,
+                cached_scopes: false,
+            });
+            pending.reverse = reverse;
+            self.poll_hunk_search();
+        } else {
+            self.find_match(reverse);
+        }
+    }
+
+    pub fn searching_hunks(&self) -> bool {
+        self.pending_hunk_search.is_some()
+    }
+
+    fn cancel_hunk_search(&mut self) -> bool {
+        let Some(search) = self.pending_hunk_search.take() else {
+            return false;
+        };
+        if search.cached_scopes {
+            self.update_search_scope_rows();
+        }
+        true
+    }
+
+    pub fn poll_hunk_search(&mut self) -> bool {
+        let Some(mut search) = self.pending_hunk_search.take() else {
+            return false;
+        };
+        if self.mode != Mode::Show {
+            return search.cached_scopes && self.update_search_scope_rows();
+        }
+        const FILES_PER_BATCH: usize = 4;
+        let mut budget = FILES_PER_BATCH;
+        self.resolve_search_scopes(&mut budget);
+        search.cached_scopes |= budget < FILES_PER_BATCH;
+        if budget == 0 {
+            self.pending_hunk_search = Some(search);
+            return false;
+        }
+        if search.cached_scopes {
+            self.update_search_scope_rows();
+        }
+        self.find_match(search.reverse);
+        true
+    }
+
+    fn find_match(&mut self, reverse: bool) {
         let Some(query) = self.search.as_ref().map(|s| s.to_lowercase()) else {
             return;
         };

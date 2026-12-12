@@ -422,6 +422,7 @@ fn run<B: ratatui::backend::Backend>(
         changed |= app.images.poll();
         changed |= app.poll_github_file();
         changed |= app.poll_quote_search();
+        changed |= app.poll_hunk_search();
         changed |= app.poll_editor_diagnosis();
         changed |= app
             .grep_view
@@ -456,7 +457,9 @@ fn run<B: ratatui::backend::Backend>(
             changed = false;
         }
         app.start_interchanges();
-        let timeout = if app.opening_reflog()
+        let timeout = if app.searching_hunks() {
+            Duration::ZERO
+        } else if app.opening_reflog()
             || app.searching_quote()
             || app.diagnosing_editor_path()
             || app.keyboard_layout_hint.is_some_and(|hint| hint.flashing)

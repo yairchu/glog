@@ -110,6 +110,10 @@ fn markdown(path: &[u8]) -> bool {
     )
 }
 
+pub(crate) fn supports(path: &[u8]) -> bool {
+    markdown(path) || grammar(path).is_some()
+}
+
 fn markdown_definitions(source: &str) -> Vec<Definition> {
     let line_starts: Vec<_> = std::iter::once(0)
         .chain(source.match_indices('\n').map(|(offset, _)| offset + 1))
@@ -243,7 +247,7 @@ pub(crate) fn headers(
     repository: &git::Repository,
     textconv: bool,
 ) -> HashMap<usize, String> {
-    if !markdown(path) && grammar(path).is_none() {
+    if !supports(path) {
         return HashMap::new();
     }
     let mut snapshots = HashMap::new();
@@ -459,7 +463,8 @@ mod tests {
     }
 
     #[test]
-    fn drawing_resolves_scopes_only_near_the_cursor() {
+    fn drawing_stays_lazy_and_patch_search_can_be_cancelled() {
+        use crossterm::event::{Event, KeyCode, KeyEvent};
         use ratatui::{backend::TestBackend, Terminal};
 
         let directory = TestDirectory::new();
@@ -494,6 +499,21 @@ mod tests {
         app.show_cursor = app.show_rows.len() - 1;
         let resolved = headers(&mut app);
         assert!(resolved[resolved.len() - 1], "{resolved:?}");
+
+        app.search = Some("def function():".into());
+        app.repeat_search(false);
+        assert!(app.searching_hunks());
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Esc)), &mut app);
+        assert!(!app.searching_hunks());
+        assert!(!app.poll_hunk_search());
+        assert_eq!(app.search_match, None);
+
+        app.repeat_search(false);
+        while app.searching_hunks() {
+            app.poll_hunk_search();
+        }
+        assert!(app.search_match.is_some());
+        assert!(headers(&mut app).into_iter().all(|resolved| resolved));
     }
 
     #[test]
