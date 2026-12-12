@@ -612,6 +612,15 @@ mod tests {
     }
 
     #[test]
+    fn prompt_accepts_multibyte_whitespace() {
+        // Option+Space on macOS types a no-break space.
+        for value in ["log\u{a0}", "log\u{a0}--s", "log\u{3000}"] {
+            completions(value);
+            usage(value);
+        }
+    }
+
+    #[test]
     fn documented_options_complete_to_bare_flags() {
         let mut pages = vec![
             page(Command::Stash, Some("list")),
