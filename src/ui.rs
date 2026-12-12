@@ -211,6 +211,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             "a command such as grep TODO · help lists commands"
         };
         draw_input_prompt(frame, chunks[2], input, ":", placeholder);
+        if let Some((completions, selected)) = app.prompt_completions() {
+            draw_completions(
+                frame,
+                chunks[2],
+                &app.prompt_usage(),
+                &completions,
+                selected,
+            );
+        }
         return;
     }
     if let Some(input) = &app.search_input {
@@ -433,6 +442,92 @@ fn draw_input_prompt(
         .set_stringn(field.x, field.y, &value[start..], width, style);
     let cursor = cursor.saturating_sub(left).min(width - 1) as u16;
     frame.set_cursor_position((field.x + cursor, field.y));
+}
+
+/// Show the command's usage and completions just above the colon prompt.
+fn draw_completions(
+    frame: &mut Frame,
+    prompt: Rect,
+    usage: &[&str],
+    completions: &[crate::help::Completion],
+    selected: Option<usize>,
+) {
+    let screen = frame.area();
+    let labels = completions
+        .iter()
+        .map(|completion| Span::raw(completion.label).width())
+        .max()
+        .unwrap_or(0);
+    let summaries = completions
+        .iter()
+        .map(|completion| Span::raw(completion.summary).width())
+        .max()
+        .unwrap_or(0);
+    // The highlight symbol, the gap between columns, and a margin; usage
+    // lines align with the labels.
+    let content = usage
+        .iter()
+        .map(|line| Span::raw(*line).width() + 3)
+        .chain((!completions.is_empty()).then_some(labels + summaries + 5))
+        .max();
+    let Some(content) = content else {
+        return;
+    };
+    let width = (content + 2).min(usize::from(prompt.width)) as u16;
+    let above = usize::from(prompt.y - screen.y);
+    let rows = completions.len().min(10);
+    let height = (usage.len() + rows + 2).min(above) as u16;
+    if height < 3 || width < 8 {
+        return;
+    }
+    let area = Rect::new(prompt.x, prompt.y - height, width, height);
+    let title = if completions.is_empty() {
+        " Usage "
+    } else {
+        " Tab completes "
+    };
+    let block = Block::bordered()
+        .title(title)
+        .style(Style::default().fg(Color::White).bg(Color::Black));
+    let inner = block.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    let usage_rows = (usage.len() as u16).min(inner.height);
+    frame.render_widget(
+        Paragraph::new(
+            usage
+                .iter()
+                .map(|line| {
+                    Line::from(format!("  {line}")).style(Style::default().fg(Color::Yellow))
+                })
+                .collect::<Vec<_>>(),
+        ),
+        Rect {
+            height: usage_rows,
+            ..inner
+        },
+    );
+    let items: Vec<_> = completions
+        .iter()
+        .map(|completion| {
+            ListItem::new(Line::from(vec![
+                Span::raw(format!("{:<labels$}  ", completion.label)),
+                Span::styled(completion.summary, Style::default().fg(Color::Gray)),
+            ]))
+        })
+        .collect();
+    frame.render_stateful_widget(
+        List::new(items)
+            .highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan))
+            .highlight_symbol("› ")
+            .highlight_spacing(ratatui::widgets::HighlightSpacing::Always),
+        Rect {
+            y: inner.y + usage_rows,
+            height: inner.height - usage_rows,
+            ..inner
+        },
+        &mut ListState::default().with_selected(selected),
+    );
 }
 
 fn draw_view_menu(frame: &mut Frame, app: &App, selected: usize) {

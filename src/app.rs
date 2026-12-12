@@ -447,6 +447,8 @@ pub struct App {
     pub search: Option<String>,
     pub search_input: Option<Input>,
     pub command_input: Option<Input>,
+    /// While Tab cycles completions: the value they complete, and the one shown.
+    completing: Option<(String, usize)>,
     pub search_reverse: bool,
     pub search_match: Option<(Mode, usize)>,
     // Several hidden gitlink lines share one visible summary row.
@@ -588,6 +590,7 @@ impl App {
             search: None,
             search_input: None,
             command_input: None,
+            completing: None,
             search_reverse: false,
             search_match: None,
             show_search_location: None,
@@ -4740,7 +4743,56 @@ impl App {
         }
     }
 
+    /// Completions for the colon prompt, and which one Tab inserted.
+    pub fn prompt_completions(&self) -> Option<(Vec<crate::help::Completion>, Option<usize>)> {
+        let input = self.command_input.as_ref()?;
+        Some(match &self.completing {
+            Some((original, index)) => (crate::help::completions(original), Some(*index)),
+            None => (crate::help::completions(input.value()), None),
+        })
+    }
+
+    /// The usage of the command at the colon prompt, including one that Tab
+    /// inserted, so cycling through commands shows each one's arguments.
+    pub fn prompt_usage(&self) -> Vec<&'static str> {
+        self.command_input
+            .as_ref()
+            .map_or_else(Vec::new, |input| crate::help::usage(input.value()))
+    }
+
+    /// Insert the next or previous completion. A sole completion is accepted
+    /// outright, so the next Tab completes what follows it.
+    pub fn complete(&mut self, forward: bool) {
+        let Some(input) = &mut self.command_input else {
+            return;
+        };
+        let (original, previous) = match self.completing.take() {
+            Some((original, index)) => (original, Some(index)),
+            None => (input.value().to_owned(), None),
+        };
+        let completions = crate::help::completions(&original);
+        let count = completions.len();
+        if count == 0 {
+            return;
+        }
+        let index = match (previous, forward) {
+            (Some(index), true) => (index + 1) % count,
+            (Some(index), false) => (index + count - 1) % count,
+            (None, true) => 0,
+            (None, false) => count - 1,
+        };
+        *input = completions[index].value.as_str().into();
+        if count > 1 {
+            self.completing = Some((original, index));
+        }
+    }
+
+    pub fn stop_completing(&mut self) {
+        self.completing = None;
+    }
+
     pub fn begin_command(&mut self) {
+        self.completing = None;
         self.command_input = Some(Input::default());
         self.history_index = self.histories.commands.entries.len();
         self.history_draft.reset();

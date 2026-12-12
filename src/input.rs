@@ -107,8 +107,13 @@ fn apply(event: Event, app: &mut App) {
             return;
         }
         let entering_command = app.command_input.is_some();
+        if entering_command && !matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+            app.stop_completing();
+        }
         if let Some(input) = app.command_input.as_mut().or(app.search_input.as_mut()) {
             match key.code {
+                KeyCode::Tab if entering_command => app.complete(true),
+                KeyCode::BackTab if entering_command => app.complete(false),
                 KeyCode::Esc if entering_command => app.command_input = None,
                 KeyCode::Enter if entering_command => app.submit_command(),
                 KeyCode::Esc => app.search_input = None,
@@ -733,6 +738,33 @@ mod tests {
 
     fn key(code: KeyCode) -> Event {
         Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn tab_cycles_prompt_completions_and_typing_continues_from_the_choice() {
+        let mut app = App::new(Vec::new());
+        let value = |app: &App| app.command_input.as_ref().unwrap().value().to_owned();
+        let typed = |app: &mut App, text: &str| {
+            for c in text.chars() {
+                handle(key(KeyCode::Char(c)), app);
+            }
+        };
+        handle(key(KeyCode::Char(':')), &mut app);
+        typed(&mut app, "st");
+        handle(key(KeyCode::Tab), &mut app);
+        assert_eq!(value(&app), "status ");
+        handle(key(KeyCode::Tab), &mut app);
+        assert_eq!(value(&app), "stash ");
+        handle(key(KeyCode::BackTab), &mut app);
+        assert_eq!(value(&app), "status ");
+        handle(key(KeyCode::BackTab), &mut app);
+        assert_eq!(value(&app), "stash show ");
+        assert_eq!(app.prompt_completions().unwrap().1, Some(2));
+        // Typing accepts the choice; the next Tab completes what follows it.
+        typed(&mut app, "--s");
+        assert_eq!(app.prompt_completions().unwrap().1, None);
+        handle(key(KeyCode::Tab), &mut app);
+        assert_eq!(value(&app), "stash show --stat ");
     }
 
     #[test]

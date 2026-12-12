@@ -9,8 +9,9 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - Type a glog command such as `:grep TODO` or `:log --author=Alex` from any
   view. Use Up/Down to recall commands across sessions and repositories.
-  Press Esc to return to where you left off. `:help` lists the commands, and
-  `:help grep` shows a command's options.
+  Press Esc to return to where you left off. The prompt shows each command's
+  arguments, Tab completes commands and their options, and `:help grep` shows
+  a command's full help.
 - Patch hunk headers show enclosing classes and functions for supported source files,
   and heading paths with short bullet-list introductions in Markdown.
 - Press `F` in Show to read the surrounding code without blame columns.

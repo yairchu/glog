@@ -10,7 +10,7 @@ pub fn information(args: &[String]) -> Option<String> {
         }
         [flag] if is_help(flag) => {
             if args.len() == command_args.len() {
-                Some(OVERVIEW.into())
+                Some(overview())
             } else {
                 Some(page(command, None).render())
             }
@@ -32,25 +32,43 @@ fn is_help(arg: &str) -> bool {
     matches!(arg, "--help" | "-h")
 }
 
-const OVERVIEW: &str = "glog — an interactive git log and git show browser
+/// Commands in overview order, with their summaries.
+pub const COMMANDS: &[(&str, &str)] = &[
+    ("log", "Browse commit history (the default)"),
+    ("show", "View a commit or a file at a revision"),
+    ("diff", "View working-tree, staged, or commit differences"),
+    ("branch", "Browse local branches and shared ancestors"),
+    ("status", "Watch working-tree changes"),
+    ("reflog", "Browse local ref updates"),
+    ("blame", "Browse line attribution for a file"),
+    ("stash", "Browse saved work"),
+    ("stash show", "View the changes in a stash"),
+    ("bisect log", "Browse the current bisect session"),
+    ("range-diff", "Compare two versions of a commit series"),
+    ("grep", "Search repository text"),
+    ("gh search code", "Search code on GitHub"),
+    ("gh repo read-file", "View a file from GitHub"),
+];
+
+fn overview() -> String {
+    let mut text = String::from(OVERVIEW_HEAD);
+    for (name, summary) in COMMANDS {
+        text.push_str(&format!("  {name:<19}{summary}\n"));
+    }
+    text.pop();
+    text.push_str(OVERVIEW_TAIL);
+    text
+}
+
+const OVERVIEW_HEAD: &str = "glog — an interactive git log and git show browser
 
 Usage: glog [git log arguments] [--] [pathspec...]
        glog <command> [arguments]
 
 Commands:
-  log                Browse commit history (the default)
-  show               View a commit or a file at a revision
-  diff               View working-tree, staged, or commit differences
-  branch             Browse local branches and shared ancestors
-  status             Watch working-tree changes
-  reflog             Browse local ref updates
-  blame              Browse line attribution for a file
-  stash              Browse saved work
-  bisect log         Browse the current bisect session
-  range-diff         Compare two versions of a commit series
-  grep               Search repository text
-  gh search code     Search code on GitHub
-  gh repo read-file  View a file from GitHub
+";
+
+const OVERVIEW_TAIL: &str = "
 
 Common options:
   --exit-on-esc   Quit when Escape has nowhere to go back
@@ -65,18 +83,153 @@ Inside the TUI, press h for key help, Tab to switch views, and q to quit.";
 
 struct Page {
     usage: &'static str,
-    options: &'static [&'static str],
+    options: &'static [&'static [Opt]],
+    /// Whether the session-wide patch options apply, which only take effect
+    /// when glog starts.
+    patch_options: bool,
     sections: &'static [(&'static str, &'static str)],
+}
+
+/// An option as help documents it, such as `-n COUNT` or `--date=STYLE`.
+/// Alternatives are separated by `, ` or ` / `.
+struct Opt {
+    usage: &'static str,
+    text: &'static str,
+}
+
+impl Opt {
+    fn render(&self) -> String {
+        let mut lines = self.text.lines();
+        let first = lines.next().unwrap_or("");
+        let mut text = if self.usage.len() < 14 {
+            format!("{:<14}{first}", self.usage)
+        } else {
+            format!("{}\n{:14}{first}", self.usage, "")
+        };
+        for line in lines {
+            text.push_str(&format!("\n{:14}{line}", ""));
+        }
+        text
+    }
+
+    /// What typing each alternative starts with: placeholders after a
+    /// space, `=`, `:`, or `[` are left for the user to fill in.
+    fn flags(&self) -> impl Iterator<Item = &'static str> {
+        self.usage.split([',', '/']).map(|alternative| {
+            let flag = alternative.split_whitespace().next().unwrap_or("");
+            let flag = flag.split('[').next().unwrap_or(flag);
+            match flag.rfind(['=', ':']) {
+                Some(end) if flag[end + 1..].bytes().all(|b| b.is_ascii_uppercase()) => {
+                    &flag[..=end]
+                }
+                _ => flag,
+            }
+        })
+    }
+}
+
+/// A completion for the colon prompt: the prompt's new value, and what to
+/// show for it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Completion {
+    pub value: String,
+    pub label: &'static str,
+    pub summary: &'static str,
+}
+
+/// Commands whose names continue what was typed, then, after a command or
+/// at a `-`, its options. Options that only apply at startup are omitted.
+pub fn completions(value: &str) -> Vec<Completion> {
+    if let Some(topic) = value.strip_prefix("help ") {
+        return command_completions(topic)
+            .map(|completion| Completion {
+                value: format!("help {}", completion.value),
+                ..completion
+            })
+            .collect();
+    }
+    let mut completions: Vec<_> = command_completions(value).collect();
+    let start = value
+        .rfind(char::is_whitespace)
+        .map_or(0, |index| index + 1);
+    let (before, token) = value.split_at(start);
+    if token.starts_with('-') || (token.is_empty() && !before.trim().is_empty()) {
+        let words = shell_words::split(before).unwrap_or_default();
+        let (command, args) = parse_command(&words);
+        let page = page(command, args.first().map(String::as_str));
+        for option in page.options.iter().copied().flatten() {
+            let summary = option.text.lines().next().unwrap_or("");
+            for flag in option.flags().filter(|flag| flag.starts_with(token)) {
+                let space = if flag.ends_with(['=', ':']) { "" } else { " " };
+                completions.push(Completion {
+                    value: format!("{before}{flag}{space}"),
+                    label: flag,
+                    summary,
+                });
+            }
+        }
+    }
+    completions
+}
+
+/// The usage of the command typed so far, as typed at the prompt, once
+/// its name is complete.
+pub fn usage(value: &str) -> Vec<&'static str> {
+    let start = value
+        .rfind(char::is_whitespace)
+        .map_or(0, |index| index + 1);
+    let words = shell_words::split(&value[..start]).unwrap_or_default();
+    let typed = words.join(" ");
+    // Wait while the words may still begin a longer command, such as gh.
+    if words.is_empty()
+        || words[0] == "help"
+        || (!COMMANDS.iter().any(|(name, _)| *name == typed)
+            && command_completions(value).next().is_some())
+    {
+        return Vec::new();
+    }
+    let (command, args) = parse_command(&words);
+    page(command, args.first().map(String::as_str))
+        .usage
+        .lines()
+        .map(|line| {
+            let line = line.trim_start();
+            line.strip_prefix("glog ").unwrap_or(line)
+        })
+        .collect()
+}
+
+fn command_completions(value: &str) -> impl Iterator<Item = Completion> + '_ {
+    let typed = value.trim_start();
+    COMMANDS
+        .iter()
+        .filter(move |(name, _)| name.starts_with(typed))
+        .map(|&(name, summary)| Completion {
+            value: format!("{name} "),
+            label: name,
+            summary,
+        })
 }
 
 impl Page {
     fn render(&self) -> String {
         let mut text = format!("Usage: {}\n", self.usage);
         text.push_str("\nOptions:\n");
-        for option in self.options {
-            indent(&mut text, option);
+        let patch_options = if self.patch_options {
+            PATCH_OPTIONS
+        } else {
+            &[]
+        };
+        for option in self
+            .options
+            .iter()
+            .copied()
+            .flatten()
+            .chain(patch_options)
+            .chain(EXIT_ON_ESC)
+        {
+            indent(&mut text, &option.render());
         }
-        indent(&mut text, EXIT_ON_ESC);
         for (title, body) in self
             .sections
             .iter()
@@ -104,77 +257,92 @@ fn page(command: Command, topic: Option<&str>) -> Page {
     match (command, topic) {
         (Log, _) => Page {
             usage: "glog [log] [options] [git log arguments] [--] [pathspec...]",
-            options: &[LOG_OPTIONS, DATE, WATCH, PATCH_OPTIONS],
+            options: &[LOG_OPTIONS, DATE, WATCH],
+            patch_options: true,
             sections: &[("History", LOG), ("Graph", GRAPH)],
         },
         (Branch, _) => Page {
             usage: "glog branch [--watch] [--date=STYLE]",
             options: &[WATCH, DATE],
+            patch_options: false,
             sections: &[("Branches", BRANCH), ("Comparing series", BRANCH_RANGE_DIFF)],
         },
         (Bisect, _) => Page {
             usage: "glog bisect log [--watch] [--date=STYLE]",
             options: &[WATCH, DATE],
+            patch_options: false,
             sections: &[("Bisect graph", BISECT)],
         },
         (Reflog, _) => Page {
             usage: "glog reflog [--watch] [ref] [--all] [-n COUNT] [--date=STYLE]",
-            options: &[WATCH, DATE, "--all         Show updates across all refs\n-n COUNT      Limit the number of entries"],
+            options: &[WATCH, DATE, &[Opt { usage: "--all", text: "Show updates across all refs" }, Opt { usage: "-n COUNT", text: "Limit the number of entries" }]],
+            patch_options: false,
             sections: &[("Ref updates", REFLOG)],
         },
         (Blame, _) => Page {
             usage: "glog blame [-L LINE] [--date=STYLE] [revision] [--] file",
-            options: &["-L LINE       Open Blame at a line", DATE],
+            options: &[&[Opt { usage: "-L LINE", text: "Open Blame at a line" }], DATE],
+            patch_options: false,
             sections: &[("Line attribution", BLAME)],
         },
         (Stash, Some("show")) => Page {
             usage: "glog stash show [--stat] [stash]",
-            options: &["--stat        Start with expandable file summaries", PATCH_OPTIONS],
+            options: &[&[Opt { usage: "--stat", text: "Start with expandable file summaries" }]],
+            patch_options: true,
             sections: &[("Saved changes", STASH_SHOW), ("Moved code", MOVED_CODE), ("Code statistics", STATS)],
         },
         (Stash, Some("list")) => Page {
             usage: "glog stash list [--watch] [-n COUNT] [--date=STYLE]",
-            options: &[WATCH, DATE, "-n COUNT      Limit the number of stashes"],
+            options: &[WATCH, DATE, &[Opt { usage: "-n COUNT", text: "Limit the number of stashes" }]],
+            patch_options: false,
             sections: &[("Saved work", STASH_LIST)],
         },
         (Stash, _) => Page {
             usage: "glog stash [list [--watch] [-n COUNT] [--date=STYLE]]\n       glog stash show [--stat] [stash]",
-            options: &[WATCH, DATE, "-n COUNT      Limit the number of stashes (stash list)"],
+            options: &[WATCH, DATE, &[Opt { usage: "-n COUNT", text: "Limit the number of stashes (stash list)" }]],
+            patch_options: false,
             sections: &[("Saved work", STASH_LIST), ("Saved changes", STASH_SHOW)],
         },
         (Show, _) => Page {
             usage: "glog show [--stat] [commit] [-- pathspec...]\n       glog show REV:path",
-            options: &["--stat        Start with expandable file summaries", PATCH_OPTIONS],
+            options: &[&[Opt { usage: "--stat", text: "Start with expandable file summaries" }]],
+            patch_options: true,
             sections: &[("Commits", SHOW), ("Links", LINKS), ("Files", FILE), ("Summaries", SUMMARY), ("Moved code", MOVED_CODE), ("Code statistics", STATS)],
         },
         (Diff, _) => Page {
             usage: "glog diff [--cached] [--stat] [revision [revision]] [[--] pathspec...]",
-            options: &["--cached      Show staged changes\n--stat        Start with expandable file summaries", PATCH_OPTIONS],
+            options: &[&[Opt { usage: "--cached", text: "Show staged changes" }, Opt { usage: "--stat", text: "Start with expandable file summaries" }]],
+            patch_options: true,
             sections: &[("Differences", DIFF), ("Summaries", SUMMARY), ("Moved code", MOVED_CODE), ("Code statistics", STATS)],
         },
         (RangeDiff, _) => Page {
             usage: "glog range-diff [git range-diff arguments]",
             options: &[],
+            patch_options: false,
             sections: &[("Comparing series", RANGE_DIFF), ("Branch comparison", BRANCH_RANGE_DIFF)],
         },
         (Grep, _) => Page {
             usage: "glog grep [matching options] [-e] pattern [revision...] [-- pathspec...]",
-            options: &["--cached      Search the index\n--untracked   Include untracked files\n-i, -w, -F, -E, -e, -f\n              Matching options passed to git grep"],
+            options: &[&[Opt { usage: "--cached", text: "Search the index" }, Opt { usage: "--untracked", text: "Include untracked files" }, Opt { usage: "-i, -w, -F, -E, -e, -f", text: "Matching options passed to git grep" }]],
+            patch_options: false,
             sections: &[("Text search", GREP)],
         },
         (GithubSearch, _) => Page {
             usage: "glog gh search code [query] [gh search code options]",
-            options: &["--repo REPO, --owner OWNER, --language LANGUAGE, --limit COUNT\n              Search options passed to gh search code"],
+            options: &[&[Opt { usage: "--repo REPO, --owner OWNER, --language LANGUAGE, --limit COUNT", text: "Search options passed to gh search code" }]],
+            patch_options: false,
             sections: &[("GitHub code search", GITHUB)],
         },
         (GithubReadFile, _) => Page {
             usage: "glog gh repo read-file PATH[:LINE] [--repo [HOST/]OWNER/REPO] [--ref REF]",
-            options: &["-R, --repo    Select a GitHub repository (defaults to the current repository)", "--ref REF     Read a branch, tag, or commit (defaults to the default branch)"],
+            options: &[&[Opt { usage: "-R, --repo", text: "Select a GitHub repository (defaults to the current repository)" }], &[Opt { usage: "--ref REF", text: "Read a branch, tag, or commit (defaults to the default branch)" }]],
+            patch_options: false,
             sections: &[("GitHub files", "Uses GitHub CLI's gh repo read-file command (gh 2.95.0 or later). If the exact path is absent, PATH:LINE starts at a line. Use -- to request only the literal path. Press : to jump to a source line and e to open it in your browser.")],
         },
         (Status, _) => Page {
             usage: "glog status",
-            options: &[PATCH_OPTIONS],
+            options: &[],
+            patch_options: true,
             sections: &[("Working tree", "Status opens the Working tree detail view in a watch session.
 Press A to blame the selected file or patch line. Return with Esc or Backspace."), ("Bisect graph", "When bisecting, click the bisect indicator or press B to open its graph.
 Return with Esc or Backspace. See glog bisect log --help for graph details."), ("Moved code", MOVED_CODE), ("Code statistics", STATS)],
@@ -182,29 +350,45 @@ Return with Esc or Backspace. See glog bisect log --help for graph details."), (
     }
 }
 
-const EXIT_ON_ESC: &str = "--exit-on-esc Quit when Escape has nowhere to go back\n              Place immediately after the command or topic";
-const WATCH: &str = "--watch       Refresh automatically; W toggles watching";
-const DATE: &str = "--date=STYLE  Format dates using Git (e.g. short, relative, iso)";
-const LOG_OPTIONS: &str = "--pretty=format:FORMAT / --format=FORMAT
-              Format Log rows (%h %H %ad %an %ae %d %D %s %%)
---oneline     Use the compact hash, refs, and subject layout
---ascii-graph Use Git-style ASCII paths instead of Unicode lines
---fold-merges Start Log with merge histories collapsed; z expands a merge
---hide-merges Hide merge commits; M toggles this filter
---hide-types=TYPES
-              Hide comma-separated commit types (e.g. test,refactor,docs);
-              T clears filters";
-const PATCH_OPTIONS: &str = "--color-moved[=MODE]
-              Highlight moved code for this session (bare flag: zebra).
-              Modes: no, default, plain, blocks, zebra, dimmed-zebra
---no-color-moved
-              Disable moved-code highlighting for this session
---color-moved-ws=MODES
-              Set moved-code whitespace matching (comma-separated):
-              no, ignore-space-at-eol, ignore-space-change, ignore-all-space,
-              or allow-indentation-change (cannot combine with ignore modes)
---no-color-moved-ws
-              Match moved-code whitespace exactly for this session";
+const EXIT_ON_ESC: &[Opt] = &[Opt {
+    usage: "--exit-on-esc",
+    text: "Quit when Escape has nowhere to go back\nPlace immediately after the command or topic",
+}];
+const WATCH: &[Opt] = &[Opt {
+    usage: "--watch",
+    text: "Refresh automatically; W toggles watching",
+}];
+const DATE: &[Opt] = &[Opt {
+    usage: "--date=STYLE",
+    text: "Format dates using Git (e.g. short, relative, iso)",
+}];
+const LOG_OPTIONS: &[Opt] = &[
+    Opt {
+        usage: "--pretty=format:FORMAT / --format=FORMAT",
+        text: "Format Log rows (%h %H %ad %an %ae %d %D %s %%)",
+    },
+    Opt {
+        usage: "--oneline",
+        text: "Use the compact hash, refs, and subject layout",
+    },
+    Opt {
+        usage: "--ascii-graph",
+        text: "Use Git-style ASCII paths instead of Unicode lines",
+    },
+    Opt {
+        usage: "--fold-merges",
+        text: "Start Log with merge histories collapsed; z expands a merge",
+    },
+    Opt {
+        usage: "--hide-merges",
+        text: "Hide merge commits; M toggles this filter",
+    },
+    Opt {
+        usage: "--hide-types=TYPES",
+        text: "Hide comma-separated commit types (e.g. test,refactor,docs);\nT clears filters",
+    },
+];
+const PATCH_OPTIONS: &[Opt] = &[Opt { usage: "--color-moved[=MODE]", text: "Highlight moved code for this session (bare flag: zebra).\nModes: no, default, plain, blocks, zebra, dimmed-zebra" }, Opt { usage: "--no-color-moved", text: "Disable moved-code highlighting for this session" }, Opt { usage: "--color-moved-ws=MODES", text: "Set moved-code whitespace matching (comma-separated):\nno, ignore-space-at-eol, ignore-space-change, ignore-all-space,\nor allow-indentation-change (cannot combine with ignore modes)" }, Opt { usage: "--no-color-moved-ws", text: "Match moved-code whitespace exactly for this session" }];
 
 const BISECT: &str =
     "When bisecting, click the bisect indicator in Status or press B to open its graph.
@@ -374,11 +558,99 @@ mod tests {
     }
 
     #[test]
+    fn prompt_usage_appears_once_a_command_is_named() {
+        assert!(usage("").is_empty());
+        assert!(usage("sho").is_empty());
+        assert_eq!(
+            usage("show "),
+            ["show [--stat] [commit] [-- pathspec...]", "show REV:path"]
+        );
+        assert_eq!(
+            usage("diff HEAD~ --s")[0],
+            "diff [--cached] [--stat] [revision [revision]] [[--] pathspec...]"
+        );
+        assert_eq!(usage("stash show ")[0], "stash show [--stat] [stash]");
+        // Log is the default command; gh may still become gh search code.
+        assert_eq!(
+            usage("main ")[0],
+            "[log] [options] [git log arguments] [--] [pathspec...]"
+        );
+        assert!(usage("gh ").is_empty());
+        assert!(usage("gh search code ")[0].starts_with("gh search code [query]"));
+        assert!(usage("help grep ").is_empty());
+    }
+
+    fn values(value: &str) -> Vec<String> {
+        completions(value)
+            .into_iter()
+            .map(|completion| completion.value)
+            .collect()
+    }
+
+    #[test]
+    fn prompt_completes_commands_topics_and_their_options() {
+        assert_eq!(completions("").len(), COMMANDS.len());
+        assert_eq!(values("gr"), ["grep "]);
+        assert_eq!(values("gh s"), ["gh search code "]);
+        assert_eq!(
+            values("help st"),
+            ["help status ", "help stash ", "help stash show "]
+        );
+        // After a command, its topics and options; while typing a pattern, nothing.
+        let stash = values("stash ");
+        assert!(stash.contains(&"stash show ".into()));
+        assert!(stash.contains(&"stash --watch ".into()));
+        assert!(values("grep TOD").is_empty());
+        assert_eq!(values("grep TODO --c"), ["grep TODO --cached "]);
+        assert_eq!(values("stash show --s"), ["stash show --stat "]);
+        // Log is the default command; placeholders are left to fill in.
+        assert_eq!(values("--da"), ["--date="]);
+        assert_eq!(values("log --pre"), ["log --pretty=format:"]);
+        assert_eq!(values("reflog -n"), ["reflog -n "]);
+        // Patch options only apply when glog starts.
+        assert!(values("show --color").is_empty());
+    }
+
+    #[test]
+    fn documented_options_complete_to_bare_flags() {
+        let mut pages = vec![
+            page(Command::Stash, Some("list")),
+            page(Command::Stash, Some("show")),
+        ];
+        pages.extend(COMMANDS.iter().map(|(name, _)| {
+            let words: Vec<String> = name.split(' ').map(str::to_owned).collect();
+            let (command, args) = parse_command(&words);
+            page(command, args.first().map(String::as_str))
+        }));
+        for page in pages {
+            for option in page.options.iter().copied().flatten() {
+                for flag in option.flags() {
+                    let name = flag.trim_end_matches(['=', ':']);
+                    assert!(
+                        flag.starts_with('-')
+                            && name.len() > 1
+                            && !name.contains([' ', '[', ']'])
+                            && !name.ends_with(|c: char| c.is_ascii_uppercase() && name.len() > 2),
+                        "{flag:?} from {:?}",
+                        option.usage
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn overview_points_to_command_help() {
-        assert_eq!(information_for(&["--help"]).as_deref(), Some(OVERVIEW));
-        assert_eq!(information_for(&["-h"]).as_deref(), Some(OVERVIEW));
-        assert!(OVERVIEW.contains("glog <command> --help"));
-        assert!(!OVERVIEW.contains("--color-moved"));
+        assert_eq!(
+            information_for(&["--help"]).as_deref(),
+            Some(overview().as_str())
+        );
+        assert_eq!(
+            information_for(&["-h"]).as_deref(),
+            Some(overview().as_str())
+        );
+        assert!(overview().contains("glog <command> --help"));
+        assert!(!overview().contains("--color-moved"));
     }
 
     #[test]
@@ -415,7 +687,7 @@ mod tests {
                 let help = information_for(&args).unwrap();
                 assert!(help.starts_with(&format!("Usage: {usage}")), "{args:?}");
                 assert!(help.contains(detail), "{args:?}");
-                assert_ne!(help, OVERVIEW);
+                assert_ne!(help, overview());
                 assert!(help.lines().all(|line| line.is_empty()
                     || line.starts_with(' ')
                     || line.starts_with("Usage:")
