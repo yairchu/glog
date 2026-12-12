@@ -2987,8 +2987,11 @@ impl App {
             } else {
                 ""
             };
+            let scopes = self.hunk_scopes.get(&file_index);
             let patch_text = |index, line: &str| {
-                if index == 0 && !new_file.is_empty() {
+                if let Some(header) = scopes.and_then(|scopes| scopes.get(&index)) {
+                    header.clone()
+                } else if index == 0 && !new_file.is_empty() {
                     format!("{line}{new_file}")
                 } else {
                     diff::display_metadata(line)
@@ -3137,15 +3140,9 @@ impl App {
                 });
             } else {
                 let patch_lines = &lines[file.start..file.end];
-                // Scopes are resolved near the viewport when drawn; reuse any
-                // already resolved so rebuilding keeps them.
-                let scopes = self.hunk_scopes.get(&file_index);
                 for (index, line) in patch_lines.iter().enumerate() {
                     rows.push(ShowRow {
-                        text: scopes
-                            .and_then(|scopes| scopes.get(&index))
-                            .cloned()
-                            .unwrap_or_else(|| patch_text(index, line)),
+                        text: patch_text(index, line),
                         source: file.start + index,
                         file: Some(file_index),
                         folded: false,

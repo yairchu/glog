@@ -396,6 +396,35 @@ mod tests {
     }
 
     #[test]
+    fn reopening_a_patch_in_stat_mode_keeps_its_resolved_breadcrumb() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("guide.md", "## Setup\n\nBefore\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write("guide.md", "## Setup\n\nAfter\n").unwrap();
+        let mut app = git::load_diff_app(&[]).unwrap();
+        app.resolve_hunk_scopes(0..app.show_rows.len());
+        let header = app
+            .show_rows
+            .iter()
+            .find(|row| ansi::plain(&row.text).starts_with("@@"))
+            .unwrap()
+            .text
+            .clone();
+        assert!(header.ends_with("## Setup"));
+        app.toggle_show_stat();
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        crate::input::handle(
+            Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &mut app,
+        );
+        app.resolve_hunk_scopes(0..app.show_rows.len());
+        assert!(app.show_rows.iter().any(|row| row.text == header));
+    }
+
+    #[test]
     fn drawing_resolves_scopes_only_near_the_cursor() {
         use ratatui::{backend::TestBackend, Terminal};
 
