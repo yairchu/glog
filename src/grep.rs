@@ -336,7 +336,13 @@ pub fn load_app(args: &[String]) -> Result<App, String> {
     let repository = git::Repository::main()?;
     let mut args = arguments(args)?;
     let query = args.query.take();
-    let mut view = search(repository, args, git::read_command());
+    let mut command = git::read_command();
+    // The worker spawns Git; pin the directory glog was launched from, which
+    // pathspecs are relative to.
+    if let Ok(directory) = std::env::current_dir() {
+        command.current_dir(directory);
+    }
+    let mut view = search(repository, args, command);
     // Wait for the first files, so that no matches and errors are reported
     // as before; the rest stream in while the view is shown.
     view.wait_for_files()?;
@@ -487,10 +493,6 @@ fn search(
             "--color=always",
         ])
         .args(&args.git);
-    // The worker spawns Git; pin the directory it was launched from.
-    if let Ok(directory) = std::env::current_dir() {
-        command.current_dir(directory);
-    }
     let (sender, updates) = mpsc::channel();
     let cancel = git::Cancel::default();
     let worker_cancel = cancel.clone();
@@ -2234,6 +2236,21 @@ mod tests {
         std::env::set_current_dir(directory.path().join("src")).unwrap();
         let nested = load_app(&args(&["needle", "--", "a.rs"])).unwrap();
         assert_eq!(nested.grep_view.unwrap().files[0].path, b"src/a.rs");
+    }
+    #[test]
+    fn quotes_are_searched_in_the_whole_repository() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::create_dir("src").unwrap();
+        std::fs::write("top.rs", "quoted phrase\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "quote"]);
+        std::env::set_current_dir("src").unwrap();
+        let repository = git::Repository::main().unwrap();
+        let quote =
+            load_quote(repository, "quoted phrase", "HEAD", &git::Cancel::default()).unwrap();
+        assert_eq!(quote.view.match_count(), 1);
     }
     #[test]
     fn revisions_after_an_option_terminator_open_the_pinned_file() {
