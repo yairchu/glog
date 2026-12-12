@@ -141,9 +141,19 @@ mod tests {
         assert_eq!(app.message(), Some("no matches"));
         assert_eq!(app.selected, 1);
         switch(&mut app, View::StatusLog);
-        press(&mut app, KeyCode::Char('q'));
+        press(&mut app, KeyCode::Esc);
         assert_eq!(app.mode, Mode::Grep);
-        press(&mut app, KeyCode::Char('q'));
+        press(&mut app, KeyCode::End);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.history, History::Blame);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Show);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Log);
+        assert_eq!(app.history, History::Blame);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Grep);
+        press(&mut app, KeyCode::Esc);
         assert_eq!(app.mode, Mode::Log);
         assert_eq!(app.selected, 1);
         assert!(!app.quit);
@@ -161,6 +171,10 @@ mod tests {
         press(&mut app, KeyCode::Char('/'));
         press(&mut app, KeyCode::Up);
         assert_eq!(app.search_query(), Some(""));
+        press(&mut app, KeyCode::Esc);
+        command(&mut app, "grep 'two words'");
+        press(&mut app, KeyCode::Char('q'));
+        assert!(app.quit);
     }
 
     #[test]

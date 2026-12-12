@@ -236,24 +236,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else if let Some(message) = app.message() {
         message.to_owned()
     } else if app.mode == Mode::GithubFile {
-        let back = if app.has_reference_back() {
-            "  Esc/Backspace back"
-        } else {
-            ""
-        };
-        format!("↑/k ↓/j  e GitHub{back}  :number line  / ? search")
+        "↑/k ↓/j  e GitHub  :number line  / ? search".to_owned()
     } else if app.mode == Mode::Grep && app.history == History::GithubSearch {
         "←/→ path/pan  Enter file/fold  e GitHub  z fold  Z fold all  t hide extension  T reset  / ? search".to_owned()
     } else if app.mode == Mode::Grep {
         "←/→ path/pan  Enter open/fold  z fold  Z fold all  t hide extension  T reset  / ? search"
             .to_owned()
     } else if app.mode == Mode::RangeDiff {
-        let back = if app.has_reference_back() {
-            "  Esc/Backspace back"
-        } else {
-            ""
-        };
-        format!("↑/k ↓/j  wheel scroll  Space/b page  / ? search{back}")
+        "↑/k ↓/j  wheel scroll  Space/b page  / ? search".to_owned()
     } else if app.history == History::Branches {
         let remote = if app.selected_branch_for_diff().is_ok() {
             "  r remote range-diff"
@@ -271,7 +261,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else if app.mode == Mode::Log && file_view {
         "↑/k ↓/j  ←/→ pan  S wrap  :number line  a author  d date  x hash  / ? search".to_owned()
     } else if app.mode == Mode::Log && app.history == History::Blame {
-        "↑/k ↓/j  ←/→ pan  S wrap  :number line  Shift-←/→ chunk  Enter show  p blame parent  Esc/Backspace back  a author  d date  x hash  / ? search"
+        "↑/k ↓/j  ←/→ pan  S wrap  :number line  Shift-←/→ chunk  Enter show  p blame parent  a author  d date  x hash  / ? search"
             .to_owned()
     } else if app.mode == Mode::Log {
         // Keep the hint short by omitting the row format toggles (x hash,
@@ -287,11 +277,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         "↑/k ↓/j  Shift-←/→ commit  ←/→ pan  S wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
             .to_owned()
     };
-    if app.has_show_reference_back() && app.message().is_none() {
-        help = format!("Esc/Backspace back  {help}");
-    } else if app.mode != Mode::GithubFile && app.has_reference_back() && app.message().is_none() {
-        help = format!("Backspace back  {help}");
-    }
     if app.show_link_menu.is_some() {
         help = "↑/k ↓/j choose  Enter open  Esc cancel".into();
     } else if app.view_menu.is_some() {
@@ -307,12 +292,23 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         {
             help = format!("Enter open link  {help}");
         }
-        let quit = if app.views.previous_command.is_some() {
-            "q back"
+        let back = if app.mode == Mode::Show && app.has_log_view() && !app.has_show_reference_back()
+        {
+            if app.has_reference_back() {
+                "  Esc back  Backspace return"
+            } else {
+                "  Esc back"
+            }
+        } else if app.has_reference_back()
+            || (app.history == History::Blame && app.has_blame_back())
+        {
+            "  Esc/Backspace back"
+        } else if app.views.previous_command.is_some() && app.mode != Mode::Status {
+            "  Esc back"
         } else {
-            "q quit"
+            ""
         };
-        help = format!("V views  h help  {quit}  : command  {help}");
+        help = format!("V views  h help  q quit{back}  : command  {help}");
     }
     if let Some(hint) = app.keyboard_layout_hint {
         help = format!(
@@ -721,7 +717,7 @@ const HELP_ROWS: &[HelpRow] = &[
     pager("", "Views and search"),
     every(
         ":command",
-        "open a glog command (e.g. :grep TODO); q returns",
+        "open a glog command (e.g. :grep TODO); Esc returns",
     ),
     every("V", "open the view menu"),
     (
@@ -917,7 +913,7 @@ const HELP_ROWS: &[HelpRow] = &[
     pager("Ctrl-L", "redraw the screen"),
     pager("", ""),
     pager("h", "close help"),
-    pager("q", "close help, return to previous command, or quit"),
+    pager("q", "quit glog (or close help)"),
     branches("", ""),
     branches("", "  Refs use the same decorations as Log."),
     branches("", "  Branches at the same commit share a node."),

@@ -883,14 +883,6 @@ impl App {
         self.enter_followed(loaded);
     }
 
-    pub fn has_bisect_back(&self) -> bool {
-        self.history == History::Bisect
-            && self
-                .reference_back
-                .as_ref()
-                .is_some_and(|origin| origin.mode == Mode::Status)
-    }
-
     pub fn open_status(&mut self) {
         let view = self.status_view.get_or_insert_with(|| {
             crate::status::StatusView::load().unwrap_or_else(crate::status::StatusView::unavailable)
@@ -3911,12 +3903,6 @@ impl App {
         true
     }
 
-    pub fn has_branch_back(&self) -> bool {
-        self.reference_back
-            .as_ref()
-            .is_some_and(|origin| origin.history == History::Branches)
-    }
-
     /// Retain the last picker snapshot even when quitting from a followed view.
     pub fn branch_picker(&self) -> Option<&App> {
         if self.history == History::Branches {
@@ -4555,12 +4541,30 @@ impl App {
         self.search_input.as_ref().map(Input::value)
     }
 
-    pub fn close_command(&mut self) {
-        if let Some(mut previous) = self.views.previous_command.take() {
+    /// Resolve navigation within this command before returning to its caller.
+    pub fn escape(&mut self) {
+        if self.cancel_editor_diagnosis()
+            || self.cancel_quote_search()
+            || self.cancel_branch_diff()
+            || (self.mode == Mode::Grep && self.cancel_github_file())
+        {
+            return;
+        }
+        if self.has_show_reference_back() {
+            self.reference_back();
+        } else if self.mode == Mode::Show && self.has_log_view() {
+            self.switch_mode();
+        } else if self.history == History::Blame && self.has_blame_back() {
+            self.blame_back();
+        } else if self.has_reference_back() {
+            self.reference_back();
+        } else if self.mode == Mode::Status {
+            self.switch_mode();
+        } else if let Some(mut previous) = self.views.previous_command.take() {
             self.transfer_terminal(&mut previous);
             *self = *previous;
             self.redraw = true;
-        } else {
+        } else if self.exit_on_esc {
             self.quit = true;
         }
     }
