@@ -459,8 +459,7 @@ pub struct App {
     pub redraw: bool,
     editor_diagnosis: Option<EditorDiagnosis>,
     pub pending_editor: Option<std::process::Command>,
-    search_history: crate::search_history::SearchHistory,
-    command_history: crate::search_history::SearchHistory,
+    histories: crate::prompt_history::Histories,
     history_index: usize,
     history_draft: Input,
     cache: HashMap<String, CachedShow>,
@@ -597,8 +596,7 @@ impl App {
             redraw: false,
             editor_diagnosis: None,
             pending_editor: None,
-            search_history: crate::search_history::SearchHistory::default(),
-            command_history: Default::default(),
+            histories: Default::default(),
             history_index: 0,
             history_draft: Input::default(),
             cache: HashMap::new(),
@@ -4371,8 +4369,7 @@ impl App {
     fn transfer_terminal(&mut self, view: &mut App) {
         view.images = std::mem::take(&mut self.images);
         view.browser_results = std::mem::take(&mut self.browser_results);
-        view.command_history = std::mem::take(&mut self.command_history);
-        view.search_history = std::mem::take(&mut self.search_history);
+        view.histories = std::mem::take(&mut self.histories);
         // A followed view may have looked up the repository its origin hasn't.
         if self.repository == view.repository && self.github_repository.is_some() {
             view.github_repository = self.github_repository.clone();
@@ -4532,8 +4529,8 @@ impl App {
         self.cache.insert(key, CachedShow { text, links: None });
     }
 
-    pub fn load_search_history(&mut self) {
-        self.search_history = crate::search_history::SearchHistory::load();
+    pub fn load_histories(&mut self) {
+        self.histories = crate::prompt_history::Histories::load();
     }
 
     #[cfg(test)]
@@ -4571,7 +4568,7 @@ impl App {
 
     pub fn begin_command(&mut self) {
         self.command_input = Some(Input::default());
-        self.history_index = self.command_history.queries.len();
+        self.history_index = self.histories.commands.entries.len();
         self.history_draft.reset();
     }
 
@@ -4589,7 +4586,7 @@ impl App {
             self.jump_to_line(value);
             return;
         }
-        self.command_history.record(value);
+        self.histories.commands.record(value);
         let mut target = match crate::prompt_command(value) {
             Ok(target) => target,
             Err(error) => return self.set_external_error(Some(error)),
@@ -4629,20 +4626,20 @@ impl App {
         self.cancel_editor_diagnosis();
         self.cancel_quote_search();
         self.search_input = Some(Input::default());
-        self.history_index = self.search_history.queries.len();
+        self.history_index = self.histories.searches.entries.len();
         self.history_draft.reset();
         self.search_reverse = reverse;
     }
 
     pub fn recall_input(&mut self, older: bool) {
         let (input, history) = if let Some(input) = &mut self.command_input {
-            (input, &self.command_history)
+            (input, &self.histories.commands)
         } else if let Some(input) = &mut self.search_input {
-            (input, &self.search_history)
+            (input, &self.histories.searches)
         } else {
             return;
         };
-        let end = history.queries.len();
+        let end = history.entries.len();
         let index = if older {
             self.history_index.saturating_sub(1)
         } else {
@@ -4658,14 +4655,14 @@ impl App {
         *input = if index == end {
             self.history_draft.clone()
         } else {
-            history.queries[index].as_str().into()
+            history.entries[index].as_str().into()
         };
     }
 
     pub fn submit_search(&mut self) {
         if let Some(query) = self.search_input.take().map(String::from) {
             if !query.is_empty() {
-                self.search_history.record(&query);
+                self.histories.searches.record(&query);
                 self.search = Some(query);
                 self.search_match = None;
                 self.next_match(self.search_reverse);

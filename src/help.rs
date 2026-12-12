@@ -351,15 +351,16 @@ const NAVIGATION: &str = "Press h for key help, Tab to switch between Log and it
 Ctrl-L to redraw the screen, and q or Ctrl-C to quit.
 Type a glog command after : (e.g. :grep 'two words' or :log --author=Alex).
 Enter opens it. Esc cancels input or goes back one level. q quits glog.
-Up/Down at : recalls commands from this session.
 Press V to switch between Status and Log, Branches, Stashes, and Reflog, keeping your place.
 Views opened through V watch by default; W freezes or resumes each view.
-Search history persists between sessions; use Up/Down at / or ? to recall it.";
+Use Up/Down at : to recall commands or at / and ? to recall searches.
+Each history keeps the last 100 entries across sessions and repositories.";
 
 const ENVIRONMENT: &str = "GLOG_TITLE=0 disables terminal titles.
-GLOG_HISTFILE overrides the history path; set it to - to disable persistence.
-The default is $XDG_STATE_HOME/glog/search_history, or
-$HOME/.local/state/glog/search_history (Windows: %LOCALAPPDATA%/glog/search_history).";
+glog saves search_history and command_history in $XDG_STATE_HOME/glog,
+falling back to $HOME/.local/state/glog (Windows: %LOCALAPPDATA%/glog).
+GLOG_HISTFILE sets the search history path. Commands use that path with
+.commands appended. Set GLOG_HISTFILE=- to disable saving both histories.";
 
 const SUMMARY: &str = "Add --stat to Show or Diff to start with expandable file summaries;
 press s in Show to toggle summary / patch.";

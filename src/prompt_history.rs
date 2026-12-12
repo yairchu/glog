@@ -8,18 +8,41 @@ use std::{
 const LIMIT: usize = 100;
 
 #[derive(Default)]
-pub struct SearchHistory {
-    pub queries: Vec<String>,
+pub struct Histories {
+    pub searches: History,
+    pub commands: History,
+}
+
+impl Histories {
+    pub fn load() -> Self {
+        let (search, command) = if let Some(path) = env::var_os("GLOG_HISTFILE") {
+            if path.is_empty() || path == "-" || path == "/dev/null" {
+                return Self::default();
+            }
+            let mut command = path.clone();
+            command.push(".commands");
+            (PathBuf::from(path), PathBuf::from(command))
+        } else if let Some(dir) = history_dir() {
+            (dir.join("search_history"), dir.join("command_history"))
+        } else {
+            return Self::default();
+        };
+        Self {
+            searches: History::from_path(Some(search)),
+            commands: History::from_path(Some(command)),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct History {
+    pub entries: Vec<String>,
     path: Option<PathBuf>,
 }
 
-impl SearchHistory {
-    pub fn load() -> Self {
-        Self::from_path(history_path())
-    }
-
+impl History {
     fn from_path(path: Option<PathBuf>) -> Self {
-        let queries = path
+        let entries = path
             .as_ref()
             .and_then(|path| {
                 let mut file = File::open(path).ok()?;
@@ -27,19 +50,19 @@ impl SearchHistory {
                 read(&mut file).ok()
             })
             .unwrap_or_default();
-        Self { queries, path }
+        Self { entries, path }
     }
 
-    pub fn record(&mut self, query: &str) {
-        if query.is_empty() || self.queries.last().is_some_and(|last| last == query) {
+    pub fn record(&mut self, entry: &str) {
+        if entry.is_empty() || self.entries.last().is_some_and(|last| last == entry) {
             return;
         }
-        push(&mut self.queries, query);
-        // Missing or unwritable state storage must not interrupt searching.
-        let _ = self.save(query);
+        push(&mut self.entries, entry);
+        // Missing or unwritable state storage must not interrupt prompt use.
+        let _ = self.save(entry);
     }
 
-    fn save(&self, query: &str) -> io::Result<()> {
+    fn save(&self, entry: &str) -> io::Result<()> {
         let Some(path) = &self.path else {
             return Ok(());
         };
@@ -57,46 +80,42 @@ impl SearchHistory {
             options.mode(0o600);
         }
         let mut file = options.open(path)?;
-        // Merge under the same lock used to write, preserving other sessions' searches.
+        // Merge under the same lock used to write, preserving other sessions' entries.
         file.lock()?;
-        let mut queries = read(&mut file)?;
-        push(&mut queries, query);
-        let text = queries.join("\n") + "\n";
+        let mut entries = read(&mut file)?;
+        push(&mut entries, entry);
+        let text = entries.join("\n") + "\n";
         file.seek(SeekFrom::Start(0))?;
         file.set_len(0)?;
         file.write_all(text.as_bytes())
     }
 }
 
-fn push(queries: &mut Vec<String>, query: &str) {
-    if queries.last().is_none_or(|last| last != query) {
-        queries.push(query.to_owned());
+fn push(entries: &mut Vec<String>, entry: &str) {
+    if entries.last().is_none_or(|last| last != entry) {
+        entries.push(entry.to_owned());
     }
-    if queries.len() > LIMIT {
-        queries.drain(..queries.len() - LIMIT);
+    if entries.len() > LIMIT {
+        entries.drain(..entries.len() - LIMIT);
     }
 }
 
-/// Read the saved queries, tolerating invalid UTF-8 so that one bad byte
-/// cannot stop all later searches from being saved.
+/// Read the saved entries, tolerating invalid UTF-8 so that one bad byte
+/// cannot stop later entries from being saved.
 fn read(file: &mut File) -> io::Result<Vec<String>> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
-    let mut queries = Vec::new();
-    for query in String::from_utf8_lossy(&bytes)
+    let mut entries = Vec::new();
+    for entry in String::from_utf8_lossy(&bytes)
         .lines()
-        .filter(|query| !query.is_empty())
+        .filter(|entry| !entry.is_empty())
     {
-        push(&mut queries, query);
+        push(&mut entries, entry);
     }
-    Ok(queries)
+    Ok(entries)
 }
 
-fn history_path() -> Option<PathBuf> {
-    if let Some(path) = env::var_os("GLOG_HISTFILE") {
-        return (!path.is_empty() && path != "-" && path != "/dev/null")
-            .then(|| PathBuf::from(path));
-    }
+fn history_dir() -> Option<PathBuf> {
     // The XDG spec says to ignore relative paths, which would otherwise put
     // the history inside whichever repository glog was started in.
     let state = env::var_os("XDG_STATE_HOME").filter(|path| Path::new(path).is_absolute());
@@ -108,7 +127,7 @@ fn history_path() -> Option<PathBuf> {
             .filter(|path| !path.is_empty())
             .map(|home| PathBuf::from(home).join(".local/state").into_os_string())
     });
-    state.map(|state| PathBuf::from(state).join("glog/search_history"))
+    state.map(|state| PathBuf::from(state).join("glog"))
 }
 
 #[cfg(test)]
@@ -120,15 +139,15 @@ mod tests {
     fn searches_survive_new_sessions_without_overwriting_other_sessions() {
         let directory = TestDirectory::new();
         let path = directory.path().join("state/search_history");
-        let mut first = SearchHistory::from_path(Some(path.clone()));
-        let mut second = SearchHistory::from_path(Some(path.clone()));
+        let mut first = History::from_path(Some(path.clone()));
+        let mut second = History::from_path(Some(path.clone()));
         first.record("older");
         second.record("日本語");
         first.record("newer");
         first.record("newer");
         first.record("");
         assert_eq!(
-            SearchHistory::from_path(Some(path)).queries,
+            History::from_path(Some(path)).entries,
             ["older", "日本語", "newer"]
         );
     }
@@ -137,36 +156,36 @@ mod tests {
     fn persisted_history_stays_bounded() {
         let directory = TestDirectory::new();
         let path = directory.path().join("search_history");
-        let mut history = SearchHistory::from_path(Some(path.clone()));
-        for query in 0..LIMIT + 5 {
-            history.record(&query.to_string());
+        let mut history = History::from_path(Some(path.clone()));
+        for entry in 0..LIMIT + 5 {
+            history.record(&entry.to_string());
         }
-        let reloaded = SearchHistory::from_path(Some(path));
-        assert_eq!(reloaded.queries, history.queries);
-        assert_eq!(reloaded.queries.len(), LIMIT);
-        assert_eq!(reloaded.queries.first().unwrap(), "5");
+        let reloaded = History::from_path(Some(path));
+        assert_eq!(reloaded.entries, history.entries);
+        assert_eq!(reloaded.entries.len(), LIMIT);
+        assert_eq!(reloaded.entries.first().unwrap(), "5");
     }
 
     #[test]
-    fn concurrent_writers_preserve_each_others_queries() {
+    fn concurrent_writers_preserve_each_others_entries() {
         let directory = TestDirectory::new();
         let path = directory.path().join("search_history");
         std::thread::scope(|scope| {
             for session in 0..4 {
                 let path = &path;
                 scope.spawn(move || {
-                    let mut history = SearchHistory::from_path(Some(path.clone()));
-                    for query in 0..10 {
-                        history.record(&format!("{session}-{query}"));
+                    let mut history = History::from_path(Some(path.clone()));
+                    for entry in 0..10 {
+                        history.record(&format!("{session}-{entry}"));
                     }
                 });
             }
         });
-        let history = SearchHistory::from_path(Some(path));
-        assert_eq!(history.queries.len(), 40);
+        let history = History::from_path(Some(path));
+        assert_eq!(history.entries.len(), 40);
         for session in 0..4 {
-            for query in 0..10 {
-                assert!(history.queries.contains(&format!("{session}-{query}")));
+            for entry in 0..10 {
+                assert!(history.entries.contains(&format!("{session}-{entry}")));
             }
         }
     }
@@ -176,11 +195,11 @@ mod tests {
         let directory = TestDirectory::new();
         let path = directory.path().join("search_history");
         fs::write(&path, b"older\n\xff\n").unwrap();
-        let mut history = SearchHistory::from_path(Some(path.clone()));
-        assert_eq!(history.queries, ["older", "\u{fffd}"]);
+        let mut history = History::from_path(Some(path.clone()));
+        assert_eq!(history.entries, ["older", "\u{fffd}"]);
         history.record("newer");
         assert_eq!(
-            SearchHistory::from_path(Some(path)).queries,
+            History::from_path(Some(path)).entries,
             ["older", "\u{fffd}", "newer"]
         );
     }
@@ -188,8 +207,8 @@ mod tests {
     #[test]
     fn unavailable_storage_keeps_in_memory_history_working() {
         let directory = TestDirectory::new();
-        let mut history = SearchHistory::from_path(Some(directory.path().to_owned()));
-        history.record("query");
-        assert_eq!(history.queries, ["query"]);
+        let mut history = History::from_path(Some(directory.path().to_owned()));
+        history.record("entry");
+        assert_eq!(history.entries, ["entry"]);
     }
 }

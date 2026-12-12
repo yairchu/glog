@@ -27,8 +27,8 @@ mod operation;
 mod pager;
 mod patch_options;
 mod path_groups;
+mod prompt_history;
 mod range_diff;
-mod search_history;
 mod stash;
 mod status;
 mod summary_paths;
@@ -72,7 +72,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    app.load_search_history();
+    app.load_histories();
     let mut terminal = match start_terminal() {
         Ok(terminal) => terminal,
         Err(error) => {
