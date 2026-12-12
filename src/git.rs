@@ -2464,7 +2464,7 @@ pub(crate) fn output_cancellable(
     })
 }
 
-fn read_output_cancellable(
+pub(crate) fn read_output_cancellable(
     command: &mut Command,
     cancel: &Cancel,
     read_stdout: impl FnOnce(std::process::ChildStdout, &mut Vec<u8>) -> std::io::Result<usize>,

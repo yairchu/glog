@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 pub enum Task {
     Command,
     GithubFile,
+    Grep,
     QuoteSearch,
     HunkSearch,
     EditorDiagnosis,
@@ -24,6 +25,7 @@ impl Task {
         match self {
             Self::Command => "Loading command… Esc cancels",
             Self::GithubFile => "Loading GitHub file…",
+            Self::Grep => "Searching…",
             Self::EditorDiagnosis => "Checking historical path… Esc cancels",
             Self::QuoteSearch => "Searching quoted text… Esc cancels",
             Self::HunkSearch => "Searching patch… Esc cancels",

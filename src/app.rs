@@ -1505,6 +1505,14 @@ impl App {
         if self.editor_diagnosis.is_some() {
             tasks.push(Task::EditorDiagnosis);
         }
+        if self.mode == Mode::Grep
+            && self
+                .grep_view
+                .as_ref()
+                .is_some_and(crate::grep::View::searching)
+        {
+            tasks.push(Task::Grep);
+        }
         if self.searching_quote() {
             tasks.push(Task::QuoteSearch);
         }

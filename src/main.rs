@@ -425,10 +425,16 @@ fn run<B: ratatui::backend::Backend>(
         changed |= app.poll_quote_search();
         changed |= app.poll_hunk_search();
         changed |= app.poll_editor_diagnosis();
-        changed |= app
-            .grep_view
-            .as_mut()
-            .is_some_and(grep::View::poll_highlighting);
+        if let Some(view) = &mut app.grep_view {
+            match view.poll_search() {
+                Ok(added) => changed |= added,
+                Err(error) => {
+                    app.status = Some(error);
+                    changed = true;
+                }
+            }
+            changed |= view.poll_highlighting();
+        }
         changed |= app.poll_branch_diff();
         if app.history == app::History::Branches {
             changed |= app.branch_pull_requests.poll(&mut app.commits, app.watch);

@@ -133,7 +133,15 @@ pub struct View {
     origin: u16,
     buttons: Vec<(Rect, Action)>,
     fold_buttons: Vec<(Rect, usize)>,
+    /// Tree nodes of each source and directory, for adding files.
+    directories: BTreeMap<(usize, Vec<u8>), usize>,
+    /// Each file's index and header node, by source and path.
+    file_nodes: HashMap<(usize, Vec<u8>), (usize, usize)>,
+    color: bool,
+    /// Files whose syntax colors were requested.
+    highlighted: usize,
     highlighting: Option<Highlighting>,
+    search: Option<Search>,
 }
 
 /// The spans of a row's line that show its path.
@@ -328,12 +336,10 @@ pub fn load_app(args: &[String]) -> Result<App, String> {
     let repository = git::Repository::main()?;
     let mut args = arguments(args)?;
     let query = args.query.take();
-    let view = load(
-        repository,
-        args,
-        git::read_command(),
-        &git::Cancel::default(),
-    )?;
+    let mut view = search(repository, args, git::read_command());
+    // Wait for the first files, so that no matches and errors are reported
+    // as before; the rest stream in while the view is shown.
+    view.wait_for_files()?;
     Ok(grep_app(view, query))
 }
 
@@ -438,9 +444,26 @@ fn load_quote(
 fn load(
     repository: git::Repository,
     args: Arguments,
-    mut command: std::process::Command,
+    command: std::process::Command,
     cancel: &git::Cancel,
 ) -> Result<View, String> {
+    let mut view = search(repository, args, command);
+    while view.search.is_some() {
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        view.wait_for_update(std::time::Duration::from_millis(50))?;
+    }
+    Ok(view)
+}
+
+/// Run Git grep in the background, adding each file to the view once all of
+/// its matches have arrived.
+fn search(
+    repository: git::Repository,
+    args: Arguments,
+    mut command: std::process::Command,
+) -> View {
     command
         .args([
             "-c",
@@ -464,16 +487,196 @@ fn load(
             "--color=always",
         ])
         .args(&args.git);
-    let output = git::output_cancellable(&mut command, cancel)
-        .map_err(|e| format!("could not run git grep: {e}"))?;
-    if !matches!(output.status.code(), Some(0 | 1)) {
-        return Err(git::stderr_message("git grep failed", &output.stderr));
+    // The worker spawns Git; pin the directory it was launched from.
+    if let Ok(directory) = std::env::current_dir() {
+        command.current_dir(directory);
     }
-    let mut view = View::parse(repository, args.sources, &output.stdout)?;
-    if args.color {
-        view.highlighting = Highlighting::start(&view.files);
+    let (sender, updates) = mpsc::channel();
+    let cancel = git::Cancel::default();
+    let worker_cancel = cancel.clone();
+    let mut parser = Parser::new(repository.clone(), args.sources.clone());
+    std::thread::spawn(move || {
+        // `Err(None)` means the view stopped listening.
+        let mut parsed: Result<(), Option<String>> = Ok(());
+        let send = |files: Vec<File>| {
+            if files.is_empty() || sender.send(Update::Files(files)).is_ok() {
+                Ok(())
+            } else {
+                Err(None)
+            }
+        };
+        let output = git::read_output_cancellable(&mut command, &worker_cancel, |stdout, _| {
+            use std::io::BufRead;
+            let mut reader = std::io::BufReader::new(stdout);
+            parsed = (|| {
+                loop {
+                    let chunk = reader
+                        .fill_buf()
+                        .map_err(|e| Some(format!("could not read git grep: {e}")))?;
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    let files = parser.feed(chunk).map_err(Some)?;
+                    let length = chunk.len();
+                    reader.consume(length);
+                    send(files)?;
+                }
+                send(parser.finish().map_err(Some)?)
+            })();
+            if parsed.is_err() {
+                // Stop Git so waiting for it cannot block on a full pipe.
+                worker_cancel.cancel();
+            }
+            Ok(0)
+        });
+        let result = match (parsed, output) {
+            (Err(None), _) => return,
+            (Err(Some(error)), _) => Err(error),
+            (Ok(()), Err(error)) => Err(format!("could not run git grep: {error}")),
+            (Ok(()), Ok(output)) if !matches!(output.status.code(), Some(0 | 1)) => {
+                Err(git::stderr_message("git grep failed", &output.stderr))
+            }
+            (Ok(()), Ok(_)) => Ok(()),
+        };
+        let _ = sender.send(Update::Done(result));
+    });
+    let mut view = View::from_files(Some(repository), args.sources, Vec::new());
+    view.color = args.color;
+    view.search = Some(Search { updates, cancel });
+    view
+}
+
+enum Update {
+    Files(Vec<File>),
+    Done(Result<(), String>),
+}
+
+/// A running Git grep, stopped when the view no longer needs it.
+struct Search {
+    updates: mpsc::Receiver<Update>,
+    cancel: git::Cancel,
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        self.cancel.cancel();
     }
-    Ok(view)
+}
+
+/// Group Git grep's NUL-delimited records into files, releasing each file
+/// once a record for another file shows that all of its matches arrived.
+struct Parser {
+    repository: git::Repository,
+    sources: Vec<Source>,
+    index_blobs: Option<Result<HashMap<Vec<u8>, String>, String>>,
+    /// The start of a record still being received.
+    partial: Vec<u8>,
+    current: Option<File>,
+}
+
+impl Parser {
+    fn new(repository: git::Repository, sources: Vec<Source>) -> Self {
+        Self {
+            repository,
+            sources,
+            index_blobs: None,
+            partial: Vec::new(),
+            current: None,
+        }
+    }
+
+    fn feed(&mut self, input: &[u8]) -> Result<Vec<File>, String> {
+        let mut buffer = std::mem::take(&mut self.partial);
+        buffer.extend_from_slice(input);
+        let mut files = Vec::new();
+        let mut rest = buffer.as_slice();
+        loop {
+            let mut record = rest;
+            let (Ok(name), Ok(number), Ok(text)) = (
+                take(&mut record, 0),
+                take(&mut record, 0),
+                take(&mut record, b'\n'),
+            ) else {
+                break;
+            };
+            rest = record;
+            self.record(name, number, text, &mut files)?;
+        }
+        self.partial = rest.to_vec();
+        Ok(files)
+    }
+
+    fn finish(mut self) -> Result<Vec<File>, String> {
+        if !self.partial.is_empty() {
+            return Err("Malformed Git grep output".into());
+        }
+        Ok(self.current.take().into_iter().collect())
+    }
+
+    fn record(
+        &mut self,
+        name: &[u8],
+        number: &[u8],
+        text: &[u8],
+        files: &mut Vec<File>,
+    ) -> Result<(), String> {
+        let line = std::str::from_utf8(number)
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .ok_or("Malformed Git grep line number")?;
+        let mut source = 0;
+        let mut path = name;
+        for (index, candidate) in self.sources.iter().enumerate() {
+            if let Source::Revision { hash, .. } = candidate {
+                if let Some(rest) = name
+                    .strip_prefix(hash.as_bytes())
+                    .and_then(|rest| rest.strip_prefix(b":"))
+                {
+                    source = index;
+                    path = rest;
+                    break;
+                }
+            }
+        }
+        if !self
+            .current
+            .as_ref()
+            .is_some_and(|file| file.source == source && file.path == path)
+        {
+            let target = FileTarget::Local(match &self.sources[source] {
+                Source::Worktree => crate::editor::Source::Worktree,
+                Source::Index => crate::editor::Source::Index(
+                    self.index_blobs
+                        .get_or_insert_with(|| index_blobs(&self.repository))
+                        .as_ref()
+                        .map_err(Clone::clone)
+                        .and_then(|blobs| {
+                            blobs.get(path).cloned().ok_or_else(|| {
+                                "Could not resolve the matched file in the index".into()
+                            })
+                        }),
+                ),
+                Source::Revision { hash, .. } => crate::editor::Source::Revision(hash.clone()),
+                Source::Github(_) => unreachable!("Git grep only has local sources"),
+            });
+            files.extend(self.current.replace(File {
+                source,
+                path: path.to_vec(),
+                extension: extension(path),
+                target,
+                hits: Vec::new(),
+                number_width: 1,
+            }));
+        }
+        let file = self.current.as_mut().unwrap();
+        file.number_width = file.number_width.max(line.to_string().len());
+        file.hits.push(Hit::new(
+            Location::Line(line),
+            &String::from_utf8_lossy(text),
+        ));
+        Ok(())
+    }
 }
 
 fn grep_app(view: View, query: Option<String>) -> App {
@@ -551,13 +754,14 @@ struct Highlighting {
 }
 
 impl Highlighting {
-    fn start(files: &[File]) -> Option<Self> {
+    /// Color the files from `first` on.
+    fn start(files: &[File], first: usize) -> Option<Self> {
         if !git::delta_enabled() {
             return None;
         }
         let mut targets = Vec::new();
         let mut sources = Vec::new();
-        for (index, file) in files.iter().enumerate() {
+        for (index, file) in files.iter().enumerate().skip(first) {
             // The synthetic diff only needs a filename for language detection.
             let path =
                 crate::diff::display_path(file.path.rsplit(|&byte| byte == b'/').next().unwrap());
@@ -637,76 +841,15 @@ impl Highlighting {
 }
 
 impl View {
+    #[cfg(test)]
     fn parse(
         repository: git::Repository,
         sources: Vec<Source>,
-        mut input: &[u8],
+        input: &[u8],
     ) -> Result<Self, String> {
-        let index_blobs =
-            if !input.is_empty() && sources.iter().any(|source| matches!(source, Source::Index)) {
-                index_blobs(&repository)
-            } else {
-                Ok(HashMap::new())
-            };
-        let mut files: Vec<File> = Vec::new();
-        let mut indices = HashMap::new();
-        while !input.is_empty() {
-            let name = take(&mut input, 0)?;
-            let number = take(&mut input, 0)?;
-            let line = std::str::from_utf8(number)
-                .ok()
-                .and_then(|n| n.parse::<usize>().ok())
-                .filter(|n| *n > 0)
-                .ok_or("Malformed Git grep line number")?;
-            let text = take(&mut input, b'\n')?;
-            let mut source = 0;
-            let mut path = name;
-            for (index, candidate) in sources.iter().enumerate() {
-                if let Source::Revision { hash, .. } = candidate {
-                    if let Some(rest) = name
-                        .strip_prefix(hash.as_bytes())
-                        .and_then(|rest| rest.strip_prefix(b":"))
-                    {
-                        source = index;
-                        path = rest;
-                        break;
-                    }
-                }
-            }
-            let index = *indices.entry((source, path.to_vec())).or_insert_with(|| {
-                files.push(File {
-                    source,
-                    path: path.to_vec(),
-                    extension: extension(path),
-                    target: FileTarget::Local(match &sources[source] {
-                        Source::Worktree => crate::editor::Source::Worktree,
-                        Source::Index => crate::editor::Source::Index(
-                            index_blobs
-                                .as_ref()
-                                .map_err(Clone::clone)
-                                .and_then(|blobs| {
-                                    blobs.get(path).cloned().ok_or_else(|| {
-                                        "Could not resolve the matched file in the index".into()
-                                    })
-                                }),
-                        ),
-                        Source::Revision { hash, .. } => {
-                            crate::editor::Source::Revision(hash.clone())
-                        }
-                        Source::Github(_) => unreachable!("Git grep only has local sources"),
-                    }),
-                    hits: Vec::new(),
-                    number_width: 1,
-                });
-                files.len() - 1
-            });
-            let file = &mut files[index];
-            file.number_width = file.number_width.max(line.to_string().len());
-            file.hits.push(Hit::new(
-                Location::Line(line),
-                &String::from_utf8_lossy(text),
-            ));
-        }
+        let mut parser = Parser::new(repository.clone(), sources.clone());
+        let mut files = parser.feed(input)?;
+        files.extend(parser.finish()?);
         Ok(Self::from_files(Some(repository), sources, files))
     }
 
@@ -729,8 +872,9 @@ impl View {
                 hits,
             });
         }
-        let mut view = Self::from_files(None, sources, files);
-        view.highlighting = Highlighting::start(&view.files);
+        let mut view = Self::from_files(None, sources, Vec::new());
+        view.color = true;
+        view.extend(files);
         view
     }
 
@@ -739,15 +883,11 @@ impl View {
         sources: Vec<Source>,
         files: Vec<File>,
     ) -> Self {
-        let mut extensions = BTreeMap::new();
-        for file in &files {
-            *extensions.entry(file.extension.clone()).or_default() += 1;
-        }
         let mut view = Self {
             repository,
             sources,
-            files,
-            extensions,
+            files: Vec::new(),
+            extensions: BTreeMap::new(),
             nodes: Vec::new(),
             roots: Vec::new(),
             rows: Vec::new(),
@@ -764,12 +904,81 @@ impl View {
             origin: 0,
             buttons: Vec::new(),
             fold_buttons: Vec::new(),
+            directories: BTreeMap::new(),
+            file_nodes: HashMap::new(),
+            color: false,
+            highlighted: 0,
             highlighting: None,
+            search: None,
         };
-        view.build();
-        view.rebuild();
+        view.extend(files);
         view
     }
+
+    /// Whether Git grep may still find more matches.
+    pub fn searching(&self) -> bool {
+        self.search.is_some()
+    }
+
+    /// Add files that arrived since the last poll, keeping the selection.
+    pub fn poll_search(&mut self) -> Result<bool, String> {
+        let mut files = Vec::new();
+        let mut done = None;
+        while let Some(search) = &self.search {
+            match search.updates.try_recv() {
+                Ok(Update::Files(more)) => files.extend(more),
+                Ok(Update::Done(result)) => done = Some(result),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    done = Some(Err("git grep stopped unexpectedly".into()))
+                }
+            }
+            if done.is_some() {
+                self.search = None;
+            }
+        }
+        let changed = !files.is_empty() || done.is_some();
+        self.extend(files);
+        done.unwrap_or(Ok(())).map(|()| changed)
+    }
+
+    /// Block until the search adds files or ends.
+    fn wait_for_files(&mut self) -> Result<(), String> {
+        while self.searching() && self.files.is_empty() {
+            self.wait_for_update(std::time::Duration::MAX)?;
+        }
+        Ok(())
+    }
+
+    fn wait_for_update(&mut self, timeout: std::time::Duration) -> Result<(), String> {
+        let Some(search) = &self.search else {
+            return Ok(());
+        };
+        let update = match search.updates.recv_timeout(timeout) {
+            Ok(update) => update,
+            Err(mpsc::RecvTimeoutError::Timeout) => return Ok(()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Update::Done(Err("git grep stopped unexpectedly".into()))
+            }
+        };
+        match update {
+            Update::Files(files) => self.extend(files),
+            Update::Done(result) => {
+                self.search = None;
+                result?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Wait for the whole search, as if `poll_search` ran until it ended.
+    #[cfg(test)]
+    pub fn settle_search(&mut self) {
+        while self.searching() {
+            self.wait_for_update(std::time::Duration::MAX).unwrap();
+        }
+    }
+
     /// Apply syntax colors once delta has finished computing them.
     pub fn poll_highlighting(&mut self) -> bool {
         let Some(highlighting) = &self.highlighting else {
@@ -782,14 +991,24 @@ impl View {
         };
         let highlighting = self.highlighting.take().unwrap();
         highlighting.apply(colored, &mut self.files);
+        self.highlight_new_files();
         true
     }
     /// Wait for syntax colors, as if `poll_highlighting` ran once they completed.
     #[cfg(all(test, unix))]
     pub fn settle_highlighting(&mut self) {
-        if let Some(highlighting) = self.highlighting.take() {
+        while let Some(highlighting) = self.highlighting.take() {
             let colored = highlighting.receiver.recv().ok().flatten();
             highlighting.apply(colored, &mut self.files);
+            self.highlight_new_files();
+        }
+    }
+    /// Color one batch at a time, so streamed files do not start a delta
+    /// process each.
+    fn highlight_new_files(&mut self) {
+        if self.color && self.highlighting.is_none() && self.highlighted < self.files.len() {
+            self.highlighting = Highlighting::start(&self.files, self.highlighted);
+            self.highlighted = self.files.len();
         }
     }
     pub fn match_count(&self) -> usize {
@@ -807,38 +1026,57 @@ impl View {
         }
         index
     }
-    fn build(&mut self) {
-        let mut directories = BTreeMap::new();
-        for file in 0..self.files.len() {
-            let source = self.files[file].source;
-            let root = if let Some(&root) = directories.get(&(source, Vec::new())) {
+    /// Add files to the tree. Files are added in order, so streamed results
+    /// form the same tree as loading them at once.
+    fn extend(&mut self, files: Vec<File>) {
+        if files.is_empty() && !self.nodes.is_empty() {
+            return;
+        }
+        for file in files {
+            let key = (file.source, file.path.clone());
+            if let Some(&(index, header)) = self.file_nodes.get(&key) {
+                let existing = &mut self.files[index];
+                existing.number_width = existing.number_width.max(file.number_width);
+                let start = existing.hits.len();
+                existing.hits.extend(file.hits);
+                for hit in start..self.files[index].hits.len() {
+                    self.node(Kind::Match { file: index, hit }, Some(header));
+                }
+                continue;
+            }
+            let index = self.files.len();
+            *self.extensions.entry(file.extension.clone()).or_default() += 1;
+            let root = if let Some(&root) = self.directories.get(&(file.source, Vec::new())) {
                 root
             } else {
-                let root = self.node(Kind::Source(source), None);
-                directories.insert((source, Vec::new()), root);
+                let root = self.node(Kind::Source(file.source), None);
+                self.directories.insert((file.source, Vec::new()), root);
                 self.roots.push(root);
                 root
             };
-            let path = self.files[file].path.clone();
             let mut parent = root;
-            for prefix in crate::path_groups::directories(&path) {
+            for prefix in crate::path_groups::directories(&file.path) {
                 let prefix = prefix[..prefix.len() - 1].to_vec();
-                parent = if let Some(&index) = directories.get(&(source, prefix.clone())) {
-                    index
+                parent = if let Some(&node) = self.directories.get(&(file.source, prefix.clone())) {
+                    node
                 } else {
-                    let index = self.node(
+                    let node = self.node(
                         Kind::Directory(crate::diff::display_path(&prefix)),
                         Some(parent),
                     );
-                    directories.insert((source, prefix.clone()), index);
-                    index
+                    self.directories.insert((file.source, prefix), node);
+                    node
                 };
             }
-            let header = self.node(Kind::File(file), Some(parent));
-            for hit in 0..self.files[file].hits.len() {
-                self.node(Kind::Match { file, hit }, Some(header));
+            let header = self.node(Kind::File(index), Some(parent));
+            for hit in 0..file.hits.len() {
+                self.node(Kind::Match { file: index, hit }, Some(header));
             }
+            self.file_nodes.insert(key, (index, header));
+            self.files.push(file);
         }
+        self.rebuild();
+        self.highlight_new_files();
     }
     fn visible_rows(&self, expanded: bool) -> Vec<Row> {
         fn visit(view: &View, node: usize, depth: usize, expanded: bool, rows: &mut Vec<Row>) {
@@ -1548,6 +1786,43 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).into()).collect()
+    }
+    /// Load every result, as the UI would by polling until Git finishes.
+    fn load_app(args: &[String]) -> Result<App, String> {
+        let mut app = super::load_app(args)?;
+        app.grep_view.as_mut().unwrap().settle_search();
+        Ok(app)
+    }
+
+    #[test]
+    fn streamed_records_form_the_same_files_however_they_are_split() {
+        let input: &[u8] = b"a\nb\x001\0one\na\nb\x002\0two\nc\x003\0three\n";
+        let repository = git::Repository::checked_out(std::path::PathBuf::from("."));
+        let summary = |files: Vec<File>| -> Vec<(Vec<u8>, Vec<String>)> {
+            files
+                .into_iter()
+                .map(|file| {
+                    let hits = file.hits.iter().map(|hit| hit.text.to_string()).collect();
+                    (file.path, hits)
+                })
+                .collect()
+        };
+        let expected = vec![
+            (b"a\nb".to_vec(), vec!["one".to_owned(), "two".to_owned()]),
+            (b"c".to_vec(), vec!["three".to_owned()]),
+        ];
+        for split in 0..=input.len() {
+            let mut parser = Parser::new(repository.clone(), vec![Source::Worktree]);
+            let mut files = parser.feed(&input[..split]).unwrap();
+            // A file is released only once a later file starts.
+            assert!(files.iter().all(|file| file.path == b"a\nb"), "{split}");
+            files.extend(parser.feed(&input[split..]).unwrap());
+            files.extend(parser.finish().unwrap());
+            assert_eq!(summary(files), expected, "split at {split}");
+        }
+        let mut truncated = Parser::new(repository, vec![Source::Worktree]);
+        truncated.feed(&input[..input.len() - 1]).unwrap();
+        assert!(truncated.finish().is_err());
     }
     fn key(app: &mut App, code: KeyCode) {
         input::handle(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)), app);

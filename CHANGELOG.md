@@ -24,6 +24,7 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 - Files added by a commit or staged as new now start expanded, like other
   patches. Only untracked files start folded. Added files are labeled in
   patch headers and file summaries.
+- Grep shows matches as Git finds them, so large searches open right away.
 
 ### Fixed
 
