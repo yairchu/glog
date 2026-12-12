@@ -2290,11 +2290,27 @@ pub(crate) fn delta_enabled() -> bool {
     )
 }
 
+fn delta_command() -> Command {
+    // Even with piped stdio, delta can open the controlling terminal to
+    // query colors. Its reads race glog's input and leave fragments of
+    // terminal replies in the pager. Older versions lack this option.
+    const NO_QUERY: &str = "--detect-dark-light=never";
+    static SUPPORTS_NO_QUERY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let mut command = Command::new("delta");
+    command.args(["--paging=never", "--color-only"]);
+    if *SUPPORTS_NO_QUERY.get_or_init(|| {
+        Command::new("delta")
+            .args([NO_QUERY, "--version"])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }) {
+        command.arg(NO_QUERY);
+    }
+    command
+}
+
 pub(crate) fn run_delta(input: &[u8]) -> Option<String> {
-    pipe_through(
-        Command::new("delta").args(["--paging=never", "--color-only"]),
-        input,
-    )
+    pipe_through(&mut delta_command(), input)
 }
 
 /// Highlight independent snippets as context hunks in a single delta process.
@@ -2325,10 +2341,7 @@ pub(crate) fn highlight_sources<'a>(
     if snippets.is_empty() {
         return None;
     }
-    let output = pipe_through(
-        Command::new("delta").args(["--paging=never", "--color-only", "--tabs=0"]),
-        diff.as_bytes(),
-    )?;
+    let output = pipe_through(delta_command().arg("--tabs=0"), diff.as_bytes())?;
     let mut formatted = output.lines();
     let mut colored = Vec::with_capacity(snippets.len());
     for lines in snippets {
@@ -2528,6 +2541,18 @@ pub(crate) fn stderr_message(prefix: &str, stderr: &[u8]) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn delta_highlighting_disables_terminal_queries_when_supported() {
+        let Ok(help) = Command::new("delta").arg("--help").output() else {
+            return;
+        };
+        if String::from_utf8_lossy(&help.stdout).contains("--detect-dark-light") {
+            assert!(delta_command()
+                .get_args()
+                .any(|arg| arg == "--detect-dark-light=never"));
+        }
+    }
+
     #[test]
     fn cancelling_a_read_stops_its_process() {
         let cancel = super::Cancel::default();

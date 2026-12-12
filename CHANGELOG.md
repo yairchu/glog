@@ -23,6 +23,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   patches. Only untracked files start folded. Added files are labeled in
   patch headers and file summaries.
 
+### Fixed
+
+- Prevent delta's terminal color queries from swallowing keystrokes or
+  leaving stray text in the prompt while highlighting results and patches.
+
 ## 1.2.0 - 2026-12-08
 
 ### Added

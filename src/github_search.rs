@@ -930,11 +930,14 @@ mod tests {
         executable(
             &root.join("delta"),
             r#"#!/bin/sh
-if test "$3" != --tabs=0; then
+case " $* " in
+  *" --tabs=0 "*) ;;
+  *)
     PATH="$GLOG_TEST_DELTA_PATH"
     if command -v delta >/dev/null; then exec delta "$@"; fi
     exec cat
-fi
+    ;;
+esac
 if test -f "$GLOG_TEST_DELTA_FAIL"; then
     cat >/dev/null
     echo invalid output
