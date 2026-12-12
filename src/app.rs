@@ -52,6 +52,13 @@ pub(crate) struct ShowLinkMenu {
     pub selected: usize,
 }
 
+struct SearchableShowLine<'a> {
+    route: Vec<Vec<u8>>,
+    source: usize,
+    text: &'a str,
+    unresolved_file: Option<(usize, &'a [u8])>,
+}
+
 struct HunkSearch {
     reverse: bool,
     cached_scopes: bool,
@@ -3443,36 +3450,14 @@ impl App {
         changed
     }
 
-    /// Resolve searchable snapshots in batches, yielding to input between
-    /// batches. Include collapsed patches and already loaded submodules.
-    fn resolve_search_scopes(&mut self, budget: &mut usize) {
-        let pending: Vec<_> = self
-            .show_files
-            .iter()
-            .enumerate()
-            .filter(|(index, file)| {
-                !self.file_filters.hides(file)
-                    && file.submodule.is_none()
-                    && file.lazy_untracked_path.is_none()
-                    && !self.hunk_scopes.contains_key(index)
-                    && crate::hunk_scopes::supports(&file.path_bytes)
-            })
-            .take(*budget)
-            .map(|(index, _)| index)
-            .collect();
-        *budget -= pending.len();
-        self.cache_file_scopes(&pending);
-        for index in 0..self.show_files.len() {
-            if *budget == 0 {
-                break;
-            }
-            let file = &self.show_files[index];
-            if self.file_filters.hides(file) {
-                continue;
-            }
-            if let Some(child) = self.submodules.get_mut(&file.key) {
-                child.resolve_search_scopes(budget);
-            }
+    fn cache_search_scopes(&mut self, route: &[Vec<u8>], file: usize) {
+        if let Some((path, rest)) = route.split_first() {
+            self.submodules
+                .get_mut(path)
+                .unwrap()
+                .cache_search_scopes(rest, file);
+        } else {
+            self.cache_file_scopes(&[file]);
         }
     }
 
@@ -3587,7 +3572,7 @@ impl App {
         self.show_scroll = Some(ShowScroll::Cursor);
     }
 
-    fn searchable_show_lines(&self) -> Vec<(Vec<Vec<u8>>, usize, &str)> {
+    fn searchable_show_lines(&self) -> Vec<SearchableShowLine<'_>> {
         let mut result = Vec::new();
         let children: HashMap<_, _> = self
             .show_files
@@ -3603,34 +3588,35 @@ impl App {
             while files.peek().is_some_and(|(_, file)| file.end <= source) {
                 files.next();
             }
-            let mut line = line;
+            let mut text = line;
+            let mut unresolved_file = None;
             if let Some(&(index, file)) = files.peek().filter(|(_, file)| file.start <= source) {
                 if self.file_filters.hides(file) {
                     continue;
                 }
-                // Search the header as rendered once its breadcrumb is available.
-                if let Some(header) = self
-                    .hunk_scopes
-                    .get(&index)
-                    .and_then(|scopes| scopes.get(&(source - file.start)))
-                {
-                    line = header;
+                if let Some(scopes) = self.hunk_scopes.get(&index) {
+                    if let Some(header) = scopes.get(&(source - file.start)) {
+                        text = header;
+                    }
+                } else if file.submodule.is_none() && file.lazy_untracked_path.is_none() {
+                    unresolved_file = Some((index, file.path_bytes.as_slice()));
                 }
             }
             // The placeholder for unloaded untracked contents is internal.
-            if !(line.contains("glog-lazy-untracked:")
-                && crate::ansi::plain(line).starts_with("glog-lazy-untracked:"))
+            if !(text.contains("glog-lazy-untracked:")
+                && crate::ansi::plain(text).starts_with("glog-lazy-untracked:"))
             {
-                result.push((
-                    Vec::new(),
+                result.push(SearchableShowLine {
+                    route: Vec::new(),
                     source,
-                    diff::stash_section(line).map_or(line, |layer| layer.label()),
-                ));
+                    text: diff::stash_section(text).map_or(text, |layer| layer.label()),
+                    unresolved_file,
+                });
             }
             if let Some((path, child)) = children.get(&(source + 1)) {
-                for (mut route, source, line) in child.searchable_show_lines() {
-                    route.insert(0, (*path).clone());
-                    result.push((route, source, line));
+                for mut line in child.searchable_show_lines() {
+                    line.route.insert(0, (*path).clone());
+                    result.push(line);
                 }
             }
         }
@@ -4881,19 +4867,70 @@ impl App {
         if self.mode != Mode::Show {
             return search.cached_scopes && self.update_search_scope_rows();
         }
-        const FILES_PER_BATCH: usize = 4;
-        let mut budget = FILES_PER_BATCH;
-        self.resolve_search_scopes(&mut budget);
-        search.cached_scopes |= budget < FILES_PER_BATCH;
-        if budget == 0 {
-            self.pending_hunk_search = Some(search);
+        let Some(query) = self.search.as_ref().map(|text| text.to_lowercase()) else {
             return false;
+        };
+        let previous = self.search_match.filter(|(mode, _)| *mode == Mode::Show);
+        let (route, source) = previous
+            .and(self.show_search_location.clone())
+            .unwrap_or_else(|| {
+                self.show_location(previous.map_or(self.show_cursor, |(_, index)| index))
+            });
+        const FILES_PER_BATCH: usize = 4;
+        let mut remaining = FILES_PER_BATCH;
+        let mut checked = 0;
+        loop {
+            let lines = self.searchable_show_lines();
+            let start = lines
+                .iter()
+                .position(|line| line.route == route && line.source == source)
+                .unwrap_or(0);
+            let next = crate::pager::search_order(lines.len(), start, search.reverse)
+                .enumerate()
+                .skip(checked)
+                .find_map(|(step, index)| {
+                    let line = &lines[index];
+                    let plain = crate::ansi::plain(line.text);
+                    let pending = line
+                        .unresolved_file
+                        .filter(|&(_, path)| {
+                            plain.starts_with("@@") && crate::hunk_scopes::supports(path)
+                        })
+                        .map(|(file, _)| file);
+                    (pending.is_some() || plain.to_lowercase().contains(&query))
+                        .then(|| (step, line.route.clone(), line.source, pending))
+                });
+            match next {
+                Some((step, route, _, Some(file))) => {
+                    if remaining == 0 {
+                        self.pending_hunk_search = Some(search);
+                        return false;
+                    }
+                    self.cache_search_scopes(&route, file);
+                    search.cached_scopes = true;
+                    remaining -= 1;
+                    // Recheck this header with its resolved breadcrumb.
+                    checked = step;
+                }
+                found => {
+                    if search.cached_scopes {
+                        self.update_search_scope_rows();
+                    }
+                    if let Some((_, route, source, _)) = found {
+                        if let Some(visible) = self.reveal_show_location(&route, source) {
+                            self.show_cursor = visible;
+                            self.search_match = Some((Mode::Show, visible));
+                            self.show_search_location = Some((route, source));
+                            self.show_scroll = Some(ShowScroll::Search);
+                        }
+                        self.status = None;
+                    } else {
+                        self.status = Some(format!("Pattern not found: {query}"));
+                    }
+                    return true;
+                }
+            }
         }
-        if search.cached_scopes {
-            self.update_search_scope_rows();
-        }
-        self.find_match(search.reverse);
-        true
     }
 
     fn find_match(&mut self, reverse: bool) {
@@ -4936,35 +4973,7 @@ impl App {
                     }
                 }
             }
-            Mode::Show => {
-                let lines = self.searchable_show_lines();
-                let previous = self.search_match.filter(|(mode, _)| *mode == Mode::Show);
-                let (route, source) = previous
-                    .and(self.show_search_location.clone())
-                    .unwrap_or_else(|| {
-                        self.show_location(previous.map_or(self.show_cursor, |(_, index)| index))
-                    });
-                let start = lines
-                    .iter()
-                    .position(|(r, s, _)| *r == route && *s == source)
-                    .unwrap_or(0);
-                let found = crate::pager::search_order(lines.len(), start, reverse).find_map(|i| {
-                    crate::ansi::plain(lines[i].2)
-                        .to_lowercase()
-                        .contains(&query)
-                        .then(|| (lines[i].0.clone(), lines[i].1))
-                });
-                if let Some((route, source)) = found {
-                    if let Some(visible) = self.reveal_show_location(&route, source) {
-                        self.show_cursor = visible;
-                        self.search_match = Some((Mode::Show, visible));
-                        self.show_search_location = Some((route, source));
-                        self.show_scroll = Some(ShowScroll::Search);
-                    }
-                    self.status = None;
-                    return;
-                }
-            }
+            Mode::Show => unreachable!("Show searches resolve breadcrumbs"),
         }
         self.status = Some(format!("Pattern not found: {query}"));
     }

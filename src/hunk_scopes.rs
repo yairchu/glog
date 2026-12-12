@@ -455,11 +455,26 @@ mod tests {
         assert_eq!(headers.len(), 2);
 
         app.search = Some("## Setup".into());
-        for header in headers {
-            app.repeat_search(false);
-            assert_eq!(app.search_match, Some((crate::app::Mode::Show, header)));
-            assert_eq!(app.show_cursor, header);
-        }
+        let first = headers[0];
+        let second = headers[1];
+        let unresolved = app.show_rows[second].text.clone();
+        app.repeat_search(false);
+        assert_eq!(app.search_match, Some((crate::app::Mode::Show, first)));
+        assert_eq!(app.show_cursor, first);
+        assert_eq!(app.show_rows[second].text, unresolved);
+
+        app.repeat_search(false);
+        assert_eq!(app.search_match, Some((crate::app::Mode::Show, second)));
+        assert_eq!(app.show_cursor, second);
+        assert_ne!(app.show_rows[second].text, unresolved);
+
+        let mut app = git::load_diff_app(&[]).unwrap();
+        app.show_cursor = app.show_rows.len() - 1;
+        app.search = Some("Before".into());
+        app.repeat_search(true);
+        assert!(app.show_cursor > second);
+        assert!(ansi::plain(&app.show_rows[app.show_cursor].text).starts_with("-Before"));
+        assert_eq!(app.show_rows[second].text, unresolved);
     }
 
     #[test]
@@ -500,7 +515,7 @@ mod tests {
         let resolved = headers(&mut app);
         assert!(resolved[resolved.len() - 1], "{resolved:?}");
 
-        app.search = Some("def function():".into());
+        app.search = Some("no such text".into());
         app.repeat_search(false);
         assert!(app.searching_hunks());
         crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Esc)), &mut app);
@@ -512,7 +527,7 @@ mod tests {
         while app.searching_hunks() {
             app.poll_hunk_search();
         }
-        assert!(app.search_match.is_some());
+        assert_eq!(app.message(), Some("Pattern not found: no such text"));
         assert!(headers(&mut app).into_iter().all(|resolved| resolved));
     }
 
