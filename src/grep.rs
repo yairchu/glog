@@ -1160,9 +1160,8 @@ impl View {
                     ));
                     spans.push(Span::styled(":", Style::default().fg(Color::Yellow)));
                 } else {
-                    let start = spans.iter().map(|span| span.content.len()).sum::<usize>();
                     let blank = " ".repeat(2 + Span::raw(&name).width() + 1);
-                    stand_ins.push(start..start + blank.len(), format!("{name}:"));
+                    stand_ins.push_undrawn(format!("{name}:"));
                     spans.push(Span::raw(blank));
                 }
                 let width = self.files[*file].number_width;
@@ -2375,6 +2374,31 @@ mod tests {
         key(&mut app, KeyCode::Left);
         key(&mut app, KeyCode::Char('q'));
         assert!(app.quit);
+    }
+
+    #[test]
+    fn repeated_hits_leave_hidden_filename_padding_unmarked() {
+        let directory = TestDirectory::new();
+        let mut view = View::parse(
+            git::Repository::checked_out(directory.path().to_owned()),
+            vec![Source::Worktree],
+            b"needle.ts\0\x31\0const needle = 1\nneedle.ts\0\x32\0export default needle\n",
+        )
+        .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(60, 5)).unwrap();
+        terminal
+            .draw(|frame| view.draw(frame, frame.area(), Some("needle"), None))
+            .unwrap();
+        let marked: String = (0..60)
+            .filter_map(|x| {
+                let cell = &terminal.backend().buffer()[(x, view.origin + 1)];
+                cell.modifier
+                    .contains(Modifier::UNDERLINED)
+                    .then(|| cell.symbol())
+            })
+            .collect();
+        assert_eq!(marked, "needle");
+        assert!(view.matches(view.rows[1], "needle.ts"));
     }
 
     #[test]

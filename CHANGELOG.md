@@ -27,6 +27,7 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Fixed
 
+- Grep no longer underlines blank space beneath a matching filename.
 - Prevent delta's terminal color queries from swallowing keystrokes or
   leaving stray text in the prompt while highlighting results and patches.
 
