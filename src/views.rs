@@ -256,6 +256,56 @@ mod tests {
     }
 
     #[test]
+    fn escape_in_status_after_following_a_fixup_switches_to_log() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        git(&["commit", "--allow-empty", "-qm", "fixup! base"]);
+        fs::write("file.txt", "dirty\n").unwrap();
+        let mut app = View::StatusLog.load().unwrap();
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode, Mode::Log);
+        let fixup = app
+            .commits
+            .iter()
+            .position(|commit| commit.subject == "fixup! base")
+            .unwrap();
+        let target = app.fixup_label(fixup).unwrap().target.unwrap();
+        app.follow_fixup(crate::app::LogLink {
+            from: fixup,
+            target,
+        });
+        assert!(app.has_reference_back());
+        press(&mut app, KeyCode::Home);
+        assert_eq!(
+            app.commits[app.selected].kind,
+            crate::git::CommitKind::WorkingTree
+        );
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Status);
+
+        let mut terminal = Terminal::new(TestBackend::new(400, 12)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains("Tab/Esc Log"), "{screen}");
+        assert!(screen.contains("Backspace back"), "{screen}");
+        assert!(!screen.contains("Esc/Backspace back"), "{screen}");
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Log);
+        assert_eq!(
+            app.commits[app.selected].kind,
+            crate::git::CommitKind::WorkingTree
+        );
+    }
+
+    #[test]
     fn switching_to_clean_status_log_resolves_autosquash_links() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
