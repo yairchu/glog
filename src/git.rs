@@ -1027,9 +1027,13 @@ pub(crate) fn github_repository() -> Option<String> {
     github_repository_at(None)
 }
 
+pub(crate) fn github_repository_at(repository: Option<&Repository>) -> Option<String> {
+    github_remote_at(repository).map(|(_, url)| url)
+}
+
 /// Use origin if it exists; otherwise the sole GitHub repository among the remotes.
 /// Preserve a stored GitHub URL even if transport is rewritten; resolve aliases locally.
-pub(crate) fn github_repository_at(repository: Option<&Repository>) -> Option<String> {
+pub(crate) fn github_remote_at(repository: Option<&Repository>) -> Option<(String, String)> {
     let output = read_command_at(repository)
         .args(["config", "--get-regexp", r"^remote\..*\.url$"])
         .output()
@@ -1048,7 +1052,7 @@ pub(crate) fn github_repository_at(repository: Option<&Repository>) -> Option<St
             remotes.push((remote, url));
         }
     }
-    let repository = |(remote, stored): (&str, &str)| {
+    let github_url = |(remote, stored): (&str, &str)| {
         github_repository_url(stored).or_else(|| {
             let output = read_command_at(repository)
                 .args(["remote", "get-url", remote])
@@ -1062,13 +1066,15 @@ pub(crate) fn github_repository_at(repository: Option<&Repository>) -> Option<St
         })
     };
     if let Some(&origin) = remotes.iter().find(|(remote, _)| *remote == "origin") {
-        return repository(origin);
+        return github_url(origin).map(|url| (origin.0.to_owned(), url));
     }
-    let repositories: std::collections::HashSet<_> =
-        remotes.into_iter().filter_map(repository).collect();
-    (repositories.len() == 1)
-        .then(|| repositories.into_iter().next())
-        .flatten()
+    let mut repositories = remotes
+        .into_iter()
+        .filter_map(|remote| github_url(remote).map(|url| (remote.0, url)));
+    let (remote, url) = repositories.next()?;
+    repositories
+        .all(|(_, other)| other == url)
+        .then(|| (remote.to_owned(), url))
 }
 
 pub(crate) fn github_repository_url(remote: &str) -> Option<String> {

@@ -13,6 +13,7 @@ mod editor;
 mod file_filters;
 mod fixups;
 mod git;
+mod github_pull_request;
 mod github_search;
 mod grep;
 mod help;
@@ -466,7 +467,7 @@ fn run<B: ratatui::backend::Backend>(
         }
         changed |= app.images.poll();
         changed |= app.poll_github_file();
-        changed |= app.poll_quote_search();
+        changed |= app.poll_message_link();
         changed |= app.poll_hunk_search();
         changed |= app.poll_editor_diagnosis();
         if let Some(view) = &mut app.grep_view {
@@ -512,7 +513,7 @@ fn run<B: ratatui::backend::Backend>(
             Duration::ZERO
         } else if app.opening_reflog()
             || app.loading_command()
-            || app.searching_quote()
+            || app.loading_message_link()
             || app.diagnosing_editor_path()
             || app.keyboard_layout_hint.is_some_and(|hint| hint.flashing)
         {

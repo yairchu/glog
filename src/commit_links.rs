@@ -18,6 +18,10 @@ pub enum Target {
         line: Option<usize>,
     },
     Quote(Arc<str>),
+    PullRequest {
+        repository: String,
+        number: u64,
+    },
     Url(String),
 }
 
@@ -53,7 +57,29 @@ pub fn collect_at(
         .take(message.len())
         .map(crate::ansi::plain)
         .collect();
+    let pull_request = revision.and_then(|_| {
+        let subject = lines.first()?.trim_end();
+        let (title, number) = subject.strip_suffix(')')?.rsplit_once(" (#")?;
+        if title.trim().is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let number: u64 = number.parse().ok().filter(|&number| number > 0)?;
+        let repository = repository
+            .get_or_insert_with(|| crate::git::github_repository_at(git_repository))
+            .as_ref()?;
+        Some(Link {
+            range: title.len() + 1..subject.len(),
+            target: Target::PullRequest {
+                repository: repository.clone(),
+                number,
+            },
+        })
+    });
     for (index, plain) in lines.iter().enumerate() {
+        let plain = match &pull_request {
+            Some(link) if index == 0 => &plain[..link.range.start],
+            _ => plain.as_str(),
+        };
         let urls = urls(plain);
         let mut start = 0;
         // Treat an entire word as one token so identifiers containing hex aren't links.
@@ -158,6 +184,11 @@ pub fn collect_at(
         add_file_links(&lines, message.start, &mut links, revision, git_repository);
     }
     add_quote_links(&lines, message.start, &mut links);
+    if let Some(link) = pull_request {
+        let subject = links.entry(message.start).or_default();
+        subject.retain(|other| other.range.end <= link.range.start);
+        subject.push(link);
+    }
     links
 }
 
@@ -584,7 +615,7 @@ mod tests {
 
     fn finish_quote_search(app: &mut crate::app::App) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !app.poll_quote_search() {
+        while !app.poll_message_link() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "quote search timed out"
@@ -999,8 +1030,8 @@ mod tests {
                 .contains("Searching quoted text"));
 
             input::handle(key(code), &mut app);
-            assert!(!app.searching_quote());
-            assert!(!app.poll_quote_search());
+            assert!(!app.loading_message_link());
+            assert!(!app.poll_message_link());
             app.poll_activity(now + Duration::from_millis(201));
             assert!(app.activity.text().is_none());
             if code != KeyCode::Char('n') {
@@ -1015,21 +1046,21 @@ mod tests {
             &mut app,
         );
         assert_eq!(app.commits[app.selected].hash, older);
-        assert!(!app.searching_quote());
+        assert!(!app.loading_message_link());
         input::handle(
             Event::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT)),
             &mut app,
         );
         assert_eq!(app.commits[app.selected].hash, revision);
-        assert!(!app.poll_quote_search());
+        assert!(!app.poll_message_link());
 
         app.follow_link(&quote);
         input::handle(key(KeyCode::Tab), &mut app);
         assert_eq!(app.mode, Mode::Log);
-        assert!(!app.searching_quote());
+        assert!(!app.loading_message_link());
         input::handle(key(KeyCode::Tab), &mut app);
         assert_eq!(app.mode, Mode::Show);
-        assert!(!app.poll_quote_search());
+        assert!(!app.poll_message_link());
     }
 
     #[test]
@@ -1087,10 +1118,10 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
 
         app.follow_link(&Target::Quote("keep this [rule]".into()));
-        assert!(app.searching_quote());
+        assert!(app.loading_message_link());
         input::handle(Event::Key(KeyEvent::from(KeyCode::Esc)), &mut app);
-        assert!(!app.searching_quote());
-        assert!(!app.poll_quote_search());
+        assert!(!app.loading_message_link());
+        assert!(!app.poll_message_link());
         assert_eq!(app.mode, Mode::Show);
 
         for (phrase, source) in [

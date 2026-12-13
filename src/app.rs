@@ -313,6 +313,12 @@ impl App {
     }
 }
 
+struct PendingMessageLink {
+    revision: String,
+    task: crate::activity::Task,
+    read: git::BackgroundRead<Result<Box<App>, String>>,
+}
+
 /// Links are resolved on first display, so revisiting a commit runs no Git process.
 struct CachedShow {
     text: String,
@@ -384,7 +390,7 @@ pub struct App {
     pub github_file_view: Option<crate::github_search::FileView>,
     pending_command: Option<crate::git::BackgroundRead<Result<Box<App>, String>>>,
     pending_github_file: Option<crate::github_search::Pending>,
-    pending_quote: Option<crate::grep::PendingQuote>,
+    pending_message_link: Option<PendingMessageLink>,
     pub(crate) branch_pull_requests: crate::branches::pull_requests::State,
     pub(crate) branch_similarity: crate::branches::similarity::State,
     pending_branch_diff:
@@ -536,7 +542,7 @@ impl App {
             github_file_view: None,
             pending_command: None,
             pending_github_file: None,
-            pending_quote: None,
+            pending_message_link: None,
             branch_pull_requests: Default::default(),
             branch_similarity: Default::default(),
             pending_branch_diff: None,
@@ -1537,8 +1543,8 @@ impl App {
         {
             tasks.push(Task::Grep);
         }
-        if self.searching_quote() {
-            tasks.push(Task::QuoteSearch);
+        if let Some(pending) = &self.pending_message_link {
+            tasks.push(pending.task);
         }
         if self.searching_hunks() {
             tasks.push(Task::HunkSearch);
@@ -4215,27 +4221,55 @@ impl App {
         let Some(row) = self.show_rows.get(self.show_cursor) else {
             return;
         };
-        match row.message_entry(&self.show_links).map(Vec::as_slice) {
-            None | Some([]) => self.toggle_show_file(),
-            Some([link]) => self.follow_link(&link.target.clone()),
-            Some(links) => {
-                let text = crate::ansi::plain(&row.text);
-                let mut options = Vec::new();
-                for link in links {
-                    if !options.iter().any(|(_, target)| target == &link.target) {
-                        let label = text.get(link.range.clone()).unwrap_or_default();
-                        options.push((label.to_owned(), link.target.clone()));
-                    }
-                }
-                if let [(_, target)] = options.as_slice() {
-                    self.follow_link(target);
-                } else {
-                    self.show_link_menu = Some(ShowLinkMenu {
-                        options,
-                        selected: 0,
-                    });
-                }
+        let Some(links) = row
+            .message_entry(&self.show_links)
+            .filter(|links| !links.is_empty())
+        else {
+            self.toggle_show_file();
+            return;
+        };
+        let text = crate::ansi::plain(&row.text);
+        let links: Vec<_> = links
+            .iter()
+            .map(|link| {
+                let label = text.get(link.range.clone()).unwrap_or_default();
+                (label.to_owned(), link.target.clone())
+            })
+            .collect();
+        self.choose_show_link(links);
+    }
+
+    pub(crate) fn click_show_link(&mut self, target: crate::commit_links::Target) {
+        self.choose_show_link([(String::new(), target)]);
+    }
+
+    fn choose_show_link(
+        &mut self,
+        links: impl IntoIterator<Item = (String, crate::commit_links::Target)>,
+    ) {
+        use crate::commit_links::Target;
+        let mut options = Vec::new();
+        for (label, target) in links {
+            if options.iter().any(|(_, existing)| existing == &target) {
+                continue;
             }
+            if let Target::PullRequest { repository, number } = &target {
+                options.push((format!("Browse PR #{number} commits"), target.clone()));
+                options.push((
+                    format!("Open PR #{number} on GitHub"),
+                    Target::Url(format!("{repository}/pull/{number}")),
+                ));
+            } else {
+                options.push((label, target));
+            }
+        }
+        if let [(_, target)] = options.as_slice() {
+            self.follow_link(target);
+        } else {
+            self.show_link_menu = Some(ShowLinkMenu {
+                options,
+                selected: 0,
+            });
         }
     }
 
@@ -4278,19 +4312,36 @@ impl App {
                 self.enter_followed(loaded);
             }
             Target::Quote(phrase) => {
-                let Some(revision) = self
-                    .commits
-                    .get(self.selected)
-                    .map(|commit| commit.hash.clone())
-                else {
-                    return;
-                };
-                self.cancel_quote_search();
-                self.pending_quote = Some(crate::grep::PendingQuote::start(
-                    self.repository.clone(),
-                    phrase.clone(),
-                    revision,
-                ));
+                let phrase = phrase.clone();
+                self.load_message_link(
+                    crate::activity::Task::QuoteSearch,
+                    move |repository, revision, cancel| {
+                        let repository = repository.map_or_else(git::Repository::main, Ok)?;
+                        crate::grep::load_quote(repository, &phrase, revision, cancel)
+                            .map(crate::grep::LoadedQuote::into_app)
+                    },
+                );
+            }
+            Target::PullRequest { repository, number } => {
+                let url = repository.clone();
+                let number = *number;
+                self.load_message_link(
+                    crate::activity::Task::PullRequestCommits,
+                    move |repository, revision, cancel| {
+                        let commits = crate::github_pull_request::commits(
+                            &url,
+                            number,
+                            revision,
+                            repository.as_ref(),
+                            cancel,
+                        )?;
+                        let mut target = App::new(commits);
+                        target.set_repository(repository);
+                        target.context = format!("{url}/pull/{number}");
+                        target.title_revision = Some(format!("PR #{number}"));
+                        Ok(target)
+                    },
+                );
             }
             Target::Url(url) => match crate::commit_links::open_url(url) {
                 Ok(result) => {
@@ -4302,44 +4353,69 @@ impl App {
         }
     }
 
-    pub fn cancel_quote_search(&mut self) -> bool {
-        self.pending_quote.take().is_some()
+    fn load_message_link(
+        &mut self,
+        task: crate::activity::Task,
+        load: impl FnOnce(Option<git::Repository>, &str, &git::Cancel) -> Result<App, String>
+            + Send
+            + 'static,
+    ) {
+        let Some(commit) = self.commits.get(self.selected) else {
+            return;
+        };
+        let revision = commit.hash.clone();
+        let repository = self.repository.clone();
+        let source = revision.clone();
+        self.pending_message_link = Some(PendingMessageLink {
+            revision,
+            task,
+            read: git::BackgroundRead::start(move |cancel| {
+                load(repository, &source, cancel).map(Box::new)
+            }),
+        });
     }
 
-    pub fn searching_quote(&self) -> bool {
-        self.pending_quote.is_some()
+    pub fn cancel_message_link(&mut self) -> bool {
+        self.pending_message_link.take().is_some()
+    }
+
+    pub fn loading_message_link(&self) -> bool {
+        self.pending_message_link.is_some()
     }
 
     pub(crate) fn diagnosing_editor_path(&self) -> bool {
         self.editor_diagnosis.is_some()
     }
 
-    pub(crate) fn cancel_stale_quote_search(&mut self) -> bool {
-        let stale = self.pending_quote.as_ref().is_some_and(|pending| {
+    pub(crate) fn cancel_stale_message_link(&mut self) -> bool {
+        let stale = self.pending_message_link.as_ref().is_some_and(|pending| {
             self.mode != Mode::Show
                 || self
                     .commits
                     .get(self.selected)
                     .is_none_or(|commit| commit.hash != pending.revision)
         });
-        stale && self.cancel_quote_search()
+        stale && self.cancel_message_link()
     }
 
-    pub fn poll_quote_search(&mut self) -> bool {
+    pub fn poll_message_link(&mut self) -> bool {
         use std::sync::mpsc::TryRecvError;
-        if self.cancel_stale_quote_search() {
+        if self.cancel_stale_message_link() {
             return true;
         }
-        let Some(pending) = &self.pending_quote else {
+        if self.overlay_open() {
+            return false;
+        }
+        let Some(pending) = &self.pending_message_link else {
             return false;
         };
         let result = match pending.read.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => Err("Could not search for quoted text".into()),
+            Err(TryRecvError::Disconnected) => Err("Could not load commit message link".into()),
         };
-        self.pending_quote = None;
-        self.enter_followed(result.map(crate::grep::LoadedQuote::into_app));
+        self.pending_message_link = None;
+        self.enter_followed(result.map(|app| *app));
         true
     }
 
@@ -4574,7 +4650,7 @@ impl App {
         self.cancel_editor_diagnosis();
         self.cancel_branch_diff();
         self.cancel_github_file();
-        self.cancel_quote_search();
+        self.cancel_message_link();
     }
 
     /// Move state that belongs to the session, rather than to a view, into the
@@ -4608,7 +4684,7 @@ impl App {
 
     pub fn open_view_menu(&mut self) {
         self.cancel_editor_diagnosis();
-        self.cancel_quote_search();
+        self.cancel_message_link();
         self.help = None;
         self.view_menu = self
             .views
@@ -4619,7 +4695,7 @@ impl App {
 
     pub fn open_help(&mut self) {
         self.cancel_editor_diagnosis();
-        self.cancel_quote_search();
+        self.cancel_message_link();
         self.help_scroll = crate::ui::HelpScroll::default();
         self.help = Some(crate::ui::Help::Keys);
     }
@@ -4781,7 +4857,7 @@ impl App {
         if self.cancel_command()
             || self.cancel_hunk_search()
             || self.cancel_editor_diagnosis()
-            || self.cancel_quote_search()
+            || self.cancel_message_link()
             || self.cancel_branch_diff()
             || (self.mode == Mode::Grep && self.cancel_github_file())
         {
@@ -4982,7 +5058,7 @@ impl App {
     pub fn begin_search(&mut self, reverse: bool) {
         self.cancel_hunk_search();
         self.cancel_editor_diagnosis();
-        self.cancel_quote_search();
+        self.cancel_message_link();
         self.search_input = Some(Input::default());
         self.history_index = self.histories.searches.entries.len();
         self.history_draft.reset();
@@ -5031,7 +5107,7 @@ impl App {
         self.next_match(self.search_reverse ^ opposite);
     }
     pub fn next_match(&mut self, reverse: bool) {
-        self.cancel_quote_search();
+        self.cancel_message_link();
         if self.mode == Mode::Show && self.search.is_some() {
             if self.pending_hunk_search.is_none() {
                 let previous = self.search_match.filter(|(mode, _)| *mode == Mode::Show);

@@ -1,0 +1,309 @@
+//! Read the original commits of a merged GitHub pull request on demand.
+use crate::git;
+use serde::Deserialize;
+use std::process::Command;
+
+#[derive(Deserialize)]
+struct PullRequest {
+    merged: bool,
+    merge_commit_sha: Option<String>,
+    commits: usize,
+}
+
+#[derive(Deserialize)]
+struct Revision {
+    sha: String,
+}
+
+pub(crate) fn commits(
+    url: &str,
+    number: u64,
+    merge: &str,
+    repository: Option<&git::Repository>,
+    cancel: &git::Cancel,
+) -> Result<Vec<git::Commit>, String> {
+    let slug = url
+        .strip_prefix("https://github.com/")
+        .ok_or("Expected a GitHub repository")?;
+    let endpoint = format!("repos/{slug}/pulls/{number}");
+    let response = crate::github_search::run(Command::new("gh").args(["api", &endpoint]), cancel)?;
+    let pull: PullRequest = serde_json::from_slice(&response)
+        .map_err(|error| format!("Could not read PR #{number}: {error}"))?;
+    if !pull.merged || pull.merge_commit_sha.as_deref() != Some(merge) {
+        return Err(format!(
+            "This commit is not the merge result of PR #{number}"
+        ));
+    }
+    if pull.commits < 2 {
+        return Err(format!("PR #{number} has no individual commits to expand"));
+    }
+    // GitHub's pull request commits endpoint serves at most 250 commits.
+    if pull.commits > 250 {
+        return Err(format!(
+            "PR #{number} exceeds GitHub's 250-commit listing limit"
+        ));
+    }
+    let response = crate::github_search::run(
+        Command::new("gh").args([
+            "api",
+            "--paginate",
+            "--slurp",
+            &format!("{endpoint}/commits?per_page=100"),
+        ]),
+        cancel,
+    )?;
+    let pages: Vec<Vec<Revision>> = serde_json::from_slice(&response)
+        .map_err(|error| format!("Could not read commits of PR #{number}: {error}"))?;
+    let revisions: Vec<_> = pages
+        .into_iter()
+        .flatten()
+        .map(|commit| commit.sha)
+        .collect();
+    if revisions.len() != pull.commits
+        || revisions.iter().any(|sha| {
+            sha.len() != merge.len() || !sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        || revisions
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            != revisions.len()
+    {
+        return Err(format!(
+            "GitHub returned an incomplete or invalid commit list for PR #{number}"
+        ));
+    }
+    let mut args = vec!["--no-graph".to_owned(), "--no-walk=unsorted".to_owned()];
+    args.extend(revisions.into_iter().rev());
+    args.push("--".to_owned());
+    let load = || git::load_log_cancellable(&args, repository, cancel).map(|log| log.commits);
+    match load() {
+        Ok(commits) if commits.len() == pull.commits => return Ok(commits),
+        _ => cancel.check()?,
+    }
+
+    let (remote, _) = git::github_remote_at(repository)
+        .filter(|(_, current_url)| current_url == url)
+        .ok_or("The GitHub remote changed; reopen the commit and try again")?;
+    // The PR head ref can survive deletion of its source branch.
+    // Use the configured remote for authentication without updating refs.
+    let output = git::output_cancellable(
+        git::read_command_at(repository)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args([
+                "fetch",
+                "--no-tags",
+                "--no-prune",
+                "--no-prune-tags",
+                "--no-write-fetch-head",
+                "--no-auto-maintenance",
+                "--no-recurse-submodules",
+                "--refmap=",
+                "--",
+                &remote,
+                &format!("refs/pull/{number}/head"),
+            ]),
+        cancel,
+    )
+    .map_err(|error| format!("Could not fetch PR #{number}: {error}"))?;
+    cancel.check()?;
+    if !output.status.success() {
+        return Err(git::stderr_message(
+            &format!("Could not fetch PR #{number}"),
+            &output.stderr,
+        ));
+    }
+
+    let commits = load()?;
+    if commits.len() != pull.commits {
+        return Err(format!(
+            "Could not find all original commits of PR #{number}"
+        ));
+    }
+    Ok(commits)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use crate::{
+        app::Mode,
+        git::{
+            self,
+            tests::{git, CurrentDirGuard, TestDirectory},
+        },
+        input,
+    };
+    use crossterm::event::{
+        Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+    use ratatui::{backend::TestBackend, Terminal};
+    use std::{
+        env, fs,
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn show_opens_verified_pr_commits_missing_from_the_clone() {
+        let directory = TestDirectory::new();
+        let root = directory.path();
+        let _cwd = CurrentDirGuard::enter(root);
+        let upstream = root.join("upstream");
+        git(&["init", "-q", "-b", "main", upstream.to_str().unwrap()]);
+        let in_upstream = |args: &[&str]| {
+            let mut command = vec!["-C", upstream.to_str().unwrap()];
+            command.extend_from_slice(args);
+            git(&command)
+        };
+        in_upstream(&["commit", "--allow-empty", "-qm", "base"]);
+        in_upstream(&["switch", "-qc", "feature"]);
+        fs::write(upstream.join("file.rs"), "fn first() {}\n").unwrap();
+        in_upstream(&["add", "file.rs"]);
+        in_upstream(&["commit", "-qm", "first change"]);
+        let first = in_upstream(&["rev-parse", "HEAD"]);
+        fs::write(upstream.join("file.rs"), "fn first() {}\nfn second() {}\n").unwrap();
+        in_upstream(&["commit", "-qam", "second change"]);
+        let second = in_upstream(&["rev-parse", "HEAD"]);
+        in_upstream(&["update-ref", "refs/pull/123456/head", &second]);
+        in_upstream(&["switch", "-q", "main"]);
+        in_upstream(&["merge", "--squash", "feature"]);
+        in_upstream(&["commit", "-qm", "Combine changes (#123456)"]);
+        let squash = in_upstream(&["rev-parse", "HEAD"]);
+
+        git(&[
+            "clone",
+            "-q",
+            "--no-local",
+            "--single-branch",
+            "upstream",
+            "checkout",
+        ]);
+        env::set_current_dir(root.join("checkout")).unwrap();
+        const URL: &str = "https://github.com/example/glog-fixture";
+        git(&["remote", "set-url", "origin", URL]);
+        git(&[
+            "config",
+            &format!("url.{}.insteadOf", upstream.display()),
+            URL,
+        ]);
+        assert!(git::tests::git_command(&["cat-file", "-e", &first])
+            .status()
+            .is_ok_and(|status| !status.success()));
+        let refs = git(&["show-ref"]);
+        let fetch_head = fs::read(".git/FETCH_HEAD").ok();
+        let metadata = |hash: &str| {
+            fs::write(
+                "../metadata",
+                serde_json::json!({
+                    "merged": true, "merge_commit_sha": hash, "commits": 2
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+        metadata(&first);
+        fs::write(
+            "../commits",
+            serde_json::json!([[{"sha": first}], [{"sha": second}]]).to_string(),
+        )
+        .unwrap();
+        let gh = root.join("gh");
+        fs::write(&gh, r#"#!/bin/sh
+case "$*" in
+  'api repos/example/glog-fixture/pulls/123456') cat ../metadata ;;
+  'api --paginate --slurp repos/example/glog-fixture/pulls/123456/commits?per_page=100') cat ../commits ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let original_path = env::var_os("PATH").unwrap();
+        struct RestorePath(std::ffi::OsString);
+        impl Drop for RestorePath {
+            fn drop(&mut self) {
+                env::set_var("PATH", &self.0);
+            }
+        }
+        let _path = RestorePath(original_path.clone());
+        env::set_var(
+            "PATH",
+            env::join_paths(
+                std::iter::once(root.to_owned()).chain(env::split_paths(&original_path)),
+            )
+            .unwrap(),
+        );
+
+        let mut app = git::load_show_app(std::slice::from_ref(&squash)).unwrap();
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text.contains("Combine changes"))
+            .unwrap();
+        let cursor = app.show_cursor;
+        let press = |app: &mut crate::app::App, key| {
+            input::handle(Event::Key(KeyEvent::from(key)), app);
+        };
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let (rect, _) = app
+            .visible_show_links
+            .iter()
+            .find(|(_, target)| matches!(target, crate::commit_links::Target::PullRequest { .. }))
+            .unwrap();
+        let click = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        input::handle(click, &mut app);
+        assert_eq!(app.show_link_menu.as_ref().unwrap().options.len(), 2);
+        press(&mut app, KeyCode::Esc);
+
+        let open = |app: &mut crate::app::App| {
+            press(app, KeyCode::Enter);
+            let menu = app.show_link_menu.as_ref().unwrap();
+            assert_eq!(menu.options.len(), 2);
+            assert_eq!(menu.options[menu.selected].0, "Browse PR #123456 commits");
+            assert_eq!(
+                menu.options[1].1,
+                crate::commit_links::Target::Url(format!("{URL}/pull/123456"))
+            );
+            press(app, KeyCode::Enter);
+            assert!(app.loading_message_link());
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !app.poll_message_link() {
+                assert!(Instant::now() < deadline, "loading PR commits timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        open(&mut app);
+        assert_eq!(app.mode, Mode::Show);
+        assert!(app
+            .message()
+            .unwrap_or_default()
+            .contains("not the merge result"));
+
+        metadata(&squash);
+        open(&mut app);
+        assert_eq!(app.mode, Mode::Log, "{:?}", app.message());
+        assert_eq!(
+            app.commits
+                .iter()
+                .map(|commit| commit.hash.as_str())
+                .collect::<Vec<_>>(),
+            [&second, &first]
+        );
+        press(&mut app, KeyCode::Enter);
+        assert!(crate::ansi::plain(&app.show_text).contains("+fn second() {}"));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Log);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Show);
+        assert_eq!(app.commits[app.selected].hash, squash);
+        assert_eq!(app.show_cursor, cursor);
+        assert_eq!(git(&["show-ref"]), refs);
+        assert_eq!(fs::read(".git/FETCH_HEAD").ok(), fetch_head);
+    }
+}

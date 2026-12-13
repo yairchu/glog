@@ -5,6 +5,12 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ## Unreleased
 
+### Added
+
+- Follow a trailing `(#123)` on a squash commit's subject in Show to browse the
+  original commits or open the pull request on GitHub. Press Esc to return to the
+  squash after browsing its commits.
+
 ## 1.3.0 - 2026-12-13
 
 ### Added

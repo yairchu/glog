@@ -90,7 +90,7 @@ pub fn handle(event: Event, app: &mut App) -> bool {
         }
         apply(event, app);
         // Input bursts can leave a commit or view and return before the next poll.
-        app.cancel_stale_quote_search();
+        app.cancel_stale_message_link();
         app.cancel_stale_editor_diagnosis();
     }
     !ignored
@@ -667,7 +667,7 @@ fn apply(event: Event, app: &mut App) {
                         .find(|(rect, _)| rect.contains((mouse.column, mouse.row).into()))
                         .map(|(_, target)| target.clone());
                     if let Some(target) = reference {
-                        app.follow_link(&target);
+                        app.click_show_link(target);
                     } else {
                         app.click_show_row(row);
                     }

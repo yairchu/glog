@@ -170,7 +170,7 @@ fn gh_output(command: &mut Command, cancel: &git::Cancel) -> Result<std::process
     })
 }
 
-fn run(command: &mut Command, cancel: &git::Cancel) -> Result<Vec<u8>, String> {
+pub(crate) fn run(command: &mut Command, cancel: &git::Cancel) -> Result<Vec<u8>, String> {
     let output = gh_output(command, cancel)?;
     successful_stdout(output)
 }

@@ -15,7 +15,7 @@ use ratatui::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    sync::{mpsc, Arc},
+    sync::mpsc,
 };
 
 #[derive(Clone, Debug)]
@@ -345,23 +345,6 @@ pub fn load_app(args: &[String], cancel: &git::Cancel) -> Result<App, String> {
     Ok(grep_app(view, query))
 }
 
-pub(crate) struct PendingQuote {
-    pub revision: String,
-    pub read: git::BackgroundRead<Result<LoadedQuote, String>>,
-}
-
-impl PendingQuote {
-    pub fn start(repository: Option<git::Repository>, phrase: Arc<str>, revision: String) -> Self {
-        let worker_revision = revision.clone();
-        let read = git::BackgroundRead::start(move |cancel| {
-            repository
-                .map_or_else(git::Repository::main, Ok)
-                .and_then(|repository| load_quote(repository, &phrase, &worker_revision, cancel))
-        });
-        Self { revision, read }
-    }
-}
-
 pub(crate) struct LoadedQuote {
     view: View,
     phrase: String,
@@ -376,7 +359,7 @@ impl LoadedQuote {
     }
 }
 
-fn load_quote(
+pub(crate) fn load_quote(
     repository: git::Repository,
     phrase: &str,
     revision: &str,
