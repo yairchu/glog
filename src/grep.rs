@@ -1856,6 +1856,22 @@ mod tests {
         truncated.feed(&input[..input.len() - 1]).unwrap();
         assert!(truncated.finish().is_err());
     }
+    #[test]
+    fn a_huge_matched_line_parses_without_rescanning_each_chunk() {
+        let mut input = b"app.min.js\x001\0".to_vec();
+        input.resize(input.len() + (4 << 20), b'x');
+        input.push(b'\n');
+        let repository = git::Repository::checked_out(std::path::PathBuf::from("."));
+        let mut parser = Parser::new(repository, vec![Source::Worktree]);
+        let started = std::time::Instant::now();
+        // Git's output arrives in pipe-sized chunks.
+        for chunk in input.chunks(8192) {
+            assert!(parser.feed(chunk).unwrap().is_empty());
+        }
+        let elapsed = started.elapsed();
+        assert_eq!(parser.finish().unwrap().len(), 1);
+        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+    }
     fn key(app: &mut App, code: KeyCode) {
         input::handle(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)), app);
     }
