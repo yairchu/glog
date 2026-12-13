@@ -4829,8 +4829,8 @@ impl App {
         let value = value.to_owned();
         // Loading may wait on the network or a large repository; keep the
         // current view responsive, and replace any command still loading.
-        self.pending_command = Some(crate::git::BackgroundRead::start(move |_| {
-            crate::prompt_command(&value)
+        self.pending_command = Some(crate::git::BackgroundRead::start(move |cancel| {
+            crate::prompt_command(&value, cancel)
         }));
     }
 

@@ -335,7 +335,7 @@ fn names_path(arg: &str) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
-pub fn load_app(args: &[String]) -> Result<App, String> {
+pub fn load_app(args: &[String], cancel: &git::Cancel) -> Result<App, String> {
     let repository = git::Repository::main()?;
     let mut args = arguments(args)?;
     let query = args.query.take();
@@ -348,7 +348,7 @@ pub fn load_app(args: &[String]) -> Result<App, String> {
     let mut view = search(repository, args, command);
     // Wait for the first files, so that no matches and errors are reported
     // as before; the rest stream in while the view is shown.
-    view.wait_for_files()?;
+    view.wait_for_files(cancel)?;
     Ok(grep_app(view, query))
 }
 
@@ -1011,10 +1011,14 @@ impl View {
         (files, None)
     }
 
-    /// Block until the search adds files or ends.
-    fn wait_for_files(&mut self) -> Result<(), String> {
+    /// Block until the search adds files or ends, or `cancel` fires. The
+    /// search stops along with the view, which is dropped once cancelled.
+    fn wait_for_files(&mut self, cancel: &git::Cancel) -> Result<(), String> {
         while self.searching() && self.files.is_empty() {
-            self.wait_for_update(std::time::Duration::MAX)?;
+            if cancel.is_cancelled() {
+                return Err("Grep cancelled".into());
+            }
+            self.wait_for_update(std::time::Duration::from_millis(50))?;
         }
         Ok(())
     }
@@ -1863,7 +1867,7 @@ mod tests {
     }
     /// Load every result, as the UI would by polling until Git finishes.
     fn load_app(args: &[String]) -> Result<App, String> {
-        let mut app = super::load_app(args)?;
+        let mut app = super::load_app(args, &git::Cancel::default())?;
         app.grep_view.as_mut().unwrap().settle_search();
         Ok(app)
     }

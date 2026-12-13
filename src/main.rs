@@ -57,7 +57,7 @@ fn main() -> ExitCode {
         println!("{information}");
         return ExitCode::SUCCESS;
     }
-    let mut app = match launch(&args, true) {
+    let mut app = match launch(&args, true, &git::Cancel::default()) {
         Ok(Launch::Interactive(app)) => app,
         Ok(Launch::Print(text)) => {
             print!("{text}");
@@ -131,16 +131,17 @@ fn prompt_help(value: &str) -> Option<Result<String, String>> {
     }
 }
 
-fn prompt_command(value: &str) -> Result<Box<App>, String> {
+/// Load a command typed at the prompt, stopping early once `cancel` fires.
+fn prompt_command(value: &str, cancel: &git::Cancel) -> Result<Box<App>, String> {
     let args = shell_words::split(value).map_err(|e| e.to_string())?;
-    match launch(&args, false)? {
+    match launch(&args, false, cancel)? {
         Launch::Interactive(app) => Ok(app),
         Launch::Empty(message) => Err(message.into()),
         Launch::Print(_) => Err("This command only prints output. Run it in the shell.".into()),
     }
 }
 
-fn launch(args: &[String], startup: bool) -> Result<Launch, String> {
+fn launch(args: &[String], startup: bool, cancel: &git::Cancel) -> Result<Launch, String> {
     let (command, command_args) = parse_command(args);
     let (exit_on_esc, command_args) = exit_on_esc_option(command, command_args);
     let (settings, command_args) = if command.takes_patterns() {
@@ -183,7 +184,7 @@ fn launch(args: &[String], startup: bool) -> Result<Launch, String> {
         Command::Show => git::load_show_app(command_args),
         Command::Diff => git::load_diff_app(command_args),
         Command::RangeDiff => range_diff::load_app(command_args),
-        Command::Grep => grep::load_app(command_args),
+        Command::Grep => grep::load_app(command_args, cancel),
         Command::GithubSearch => github_search::load_app(command_args),
         Command::GithubReadFile => github_search::load_file_app(command_args),
         Command::Reflog if startup && io::stdout().is_terminal() => {

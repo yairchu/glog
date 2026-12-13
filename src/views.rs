@@ -121,7 +121,7 @@ mod tests {
         fs::write("two words.txt", "one\ntwo words\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "second"]);
-        let mut app = crate::prompt_command("log").unwrap();
+        let mut app = crate::prompt_command("log", &crate::git::Cancel::default()).unwrap();
         press(&mut app, KeyCode::Down);
         assert_eq!(app.selected, 1);
         let command = |app: &mut App, text: &str| {
