@@ -53,6 +53,24 @@ struct Definition {
     hidden: bool,
 }
 
+/// The full extent of a tagged definition. C and C++ tag a function by its
+/// declarator, which covers only the name and parameters, so a definition
+/// widens to include its body.
+fn definition_extent(node: tree_sitter::Node) -> tree_sitter::Node {
+    if node.kind() != "function_declarator" {
+        return node;
+    }
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        match parent.kind() {
+            "function_definition" => return parent,
+            kind if kind.ends_with("_declarator") => current = parent,
+            _ => break,
+        }
+    }
+    node
+}
+
 fn definitions(source: &[u8], language: &Language, tags: &str) -> Option<Vec<Definition>> {
     let mut parser = Parser::new();
     parser.set_language(language).ok()?;
@@ -79,7 +97,7 @@ fn definitions(source: &[u8], language: &Language, tags: &str) -> Option<Vec<Def
             ) {
                 continue;
             }
-            let node = capture.node;
+            let node = definition_extent(capture.node);
             let first_line = node
                 .utf8_text(source)
                 .ok()
