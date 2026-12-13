@@ -193,15 +193,8 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
         let mut pattern = None;
         let mut attached_value = None;
         if arg.starts_with("--") && arg != "--" {
-            let (name, value) = arg
-                .split_once('=')
-                .map_or((arg.as_str(), None), |(name, value)| (name, Some(value)));
+            let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
             match name {
-                "--regexp" | "--file" => {
-                    pattern = Some(if name == "--regexp" { PatternOption::Expression } else { PatternOption::File });
-                    attached_value = value;
-                    takes_value = value.is_none();
-                }
                 "--max-depth" | "--max-count" | "--threads" => takes_value = !arg.contains('='),
                 "--cached" => sources[0] = Source::Index,
                 "--untracked" | "--exclude-standard" | "--no-exclude-standard" |
