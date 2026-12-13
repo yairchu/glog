@@ -582,8 +582,7 @@ struct Parser {
     repository: git::Repository,
     sources: Vec<Source>,
     index_blobs: Option<Result<HashMap<Vec<u8>, String>, String>>,
-    /// The start of a record still being received.
-    partial: Vec<u8>,
+    records: Records,
     current: Option<File>,
 }
 
@@ -593,34 +592,26 @@ impl Parser {
             repository,
             sources,
             index_blobs: None,
-            partial: Vec::new(),
+            records: Records::default(),
             current: None,
         }
     }
 
     fn feed(&mut self, input: &[u8]) -> Result<Vec<File>, String> {
-        let mut buffer = std::mem::take(&mut self.partial);
-        buffer.extend_from_slice(input);
+        let mut records = std::mem::take(&mut self.records);
+        records.buffer.extend_from_slice(input);
         let mut files = Vec::new();
-        let mut rest = buffer.as_slice();
-        loop {
-            let mut record = rest;
-            let (Ok(name), Ok(number), Ok(text)) = (
-                take(&mut record, 0),
-                take(&mut record, 0),
-                take(&mut record, b'\n'),
-            ) else {
-                break;
-            };
-            rest = record;
-            self.record(name, number, text, &mut files)?;
+        while let Some([name, number, text]) = records.next() {
+            let buffer = &records.buffer;
+            self.record(&buffer[name], &buffer[number], &buffer[text], &mut files)?;
         }
-        self.partial = rest.to_vec();
+        records.consume();
+        self.records = records;
         Ok(files)
     }
 
     fn finish(mut self) -> Result<Vec<File>, String> {
-        if !self.partial.is_empty() {
+        if !self.records.buffer.is_empty() {
             return Err("Malformed Git grep output".into());
         }
         Ok(self.current.take().into_iter().collect())
@@ -743,6 +734,57 @@ fn take<'a>(input: &mut &'a [u8], delimiter: u8) -> Result<&'a [u8], String> {
     let result = &input[..end];
     *input = &input[end + 1..];
     Ok(result)
+}
+
+/// Git grep's `name\0line\0text\n` records, as their bytes arrive.
+/// Searches resume where they stopped, so a long record is scanned once
+/// rather than again with every chunk.
+#[derive(Default)]
+struct Records {
+    buffer: Vec<u8>,
+    /// Where the next record starts in `buffer`.
+    start: usize,
+    /// The delimiters found so far in the next record.
+    delimiters: Vec<usize>,
+    /// How far `buffer` was searched for the next delimiter.
+    scanned: usize,
+}
+
+impl Records {
+    const DELIMITERS: [u8; 3] = [0, 0, b'\n'];
+
+    /// The ranges of the next complete record's name, line number and text.
+    fn next(&mut self) -> Option<[std::ops::Range<usize>; 3]> {
+        while let Some(&delimiter) = Self::DELIMITERS.get(self.delimiters.len()) {
+            let Some(offset) = self.buffer[self.scanned..]
+                .iter()
+                .position(|byte| *byte == delimiter)
+            else {
+                self.scanned = self.buffer.len();
+                return None;
+            };
+            self.delimiters.push(self.scanned + offset);
+            self.scanned += offset + 1;
+        }
+        let [name, number, text] = self.delimiters[..] else {
+            unreachable!()
+        };
+        let ranges = [self.start..name, name + 1..number, number + 1..text];
+        self.start = text + 1;
+        self.delimiters.clear();
+        Some(ranges)
+    }
+
+    /// Drop the records already returned. Only the bytes after the last of
+    /// them remain to move, all from the latest input.
+    fn consume(&mut self) {
+        self.buffer.drain(..self.start);
+        self.scanned -= self.start;
+        for delimiter in &mut self.delimiters {
+            *delimiter -= self.start;
+        }
+        self.start = 0;
+    }
 }
 fn extension(path: &[u8]) -> Vec<u8> {
     let path = git::raw_path(path);
