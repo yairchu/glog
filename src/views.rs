@@ -194,6 +194,65 @@ mod tests {
         assert!(app.quit);
     }
 
+    fn run_command(app: &mut App, text: &str) {
+        press(app, KeyCode::Char(':'));
+        for c in text.chars() {
+            press(app, KeyCode::Char(c));
+        }
+        press(app, KeyCode::Enter);
+        while app.loading_command() {
+            app.poll_command();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(app.message(), None, ":{text}");
+    }
+
+    fn blame_date(app: &App) -> &str {
+        &app.commits[app.selected].blame().unwrap().file.date
+    }
+
+    #[test]
+    fn nested_commands_inherit_view_settings_unless_they_override_them() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        let mut app = crate::prompt_command("log", &crate::git::Cancel::default()).unwrap();
+        switch(&mut app, View::Branches);
+        switch(&mut app, View::StatusLog);
+        app.show_wrap = false;
+
+        run_command(&mut app, "blame --date=relative file.txt");
+        assert_eq!(blame_date(&app), "relative");
+        assert!(!app.show_wrap);
+        assert!(app.views.saved.contains_key(&View::Branches));
+        // Blames opened from it, directly or through other commands, keep
+        // its date style.
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Show);
+        app.show_cursor = app.show_rows.len() - 1;
+        app.blame_show_line();
+        assert_eq!(blame_date(&app), "relative");
+        run_command(&mut app, "log");
+        run_command(&mut app, "blame file.txt");
+        assert_eq!(blame_date(&app), "relative");
+        run_command(&mut app, "blame --date=short file.txt");
+        assert_eq!(blame_date(&app), "short");
+
+        // Returning restores the date style of the view returned to, and
+        // keeps session settings changed meanwhile.
+        app.show_wrap = true;
+        for _ in 0..10 {
+            if app.views.previous_command.is_none() && !app.has_reference_back() {
+                break;
+            }
+            press(&mut app, KeyCode::Esc);
+        }
+        assert_eq!((app.mode, app.history), (Mode::Log, History::Log));
+        assert!(app.show_wrap);
+        run_command(&mut app, "blame file.txt");
+        assert_ne!(blame_date(&app), "relative");
+    }
+
     #[test]
     fn loaded_commands_wait_for_open_prompts() {
         let directory = TestDirectory::new();

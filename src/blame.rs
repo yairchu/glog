@@ -802,7 +802,7 @@ pub struct BlameFile {
     /// Paths in Git's blame output are relative to the repository root.
     /// In bare repositories, run historical queries from the Git directory.
     pub repository: git::Repository,
-    date: String,
+    pub(crate) date: String,
     pub textconv: bool,
     path: Vec<u8>,
     editor_source: crate::editor::Source,
