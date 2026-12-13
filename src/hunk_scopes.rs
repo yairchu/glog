@@ -430,6 +430,25 @@ mod tests {
     }
 
     #[test]
+    fn markdown_hunks_name_the_parent_they_return_to() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        let gap = "filler\n\n".repeat(5);
+        let source = format!("## Setup\n\nRun these:\n\n- One old\n- Two\n\n{gap}Last old\n");
+        std::fs::write("guide.md", &source).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write("guide.md", source.replace(" old", " new")).unwrap();
+
+        let headers: Vec<_> = resolved_headers(git::load_diff_app(&[]).unwrap())
+            .into_iter()
+            .map(|line| line.split_once(" @@").unwrap().1.trim_start().to_owned())
+            .collect();
+        assert_eq!(headers, ["## Setup / Run these:", "## Setup"]);
+    }
+
+    #[test]
     fn reopening_a_patch_in_stat_mode_keeps_its_resolved_breadcrumb() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
