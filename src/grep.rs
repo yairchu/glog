@@ -2542,6 +2542,15 @@ mod tests {
         assert!(error.contains("names a tree"), "{error}");
     }
 
+    #[test]
+    fn long_pattern_options_git_lacks_are_rejected() {
+        // Git grep only has the short -e and -f forms.
+        for option in ["--regexp=needle", "--file=patterns", "--regexp", "--file"] {
+            let error = arguments(&args(&[option, "needle"])).err();
+            assert!(error.is_some_and(|e| e.contains("unsupported")), "{option}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn nul_delimited_paths_keep_colons_newlines_and_non_utf8_bytes() {
