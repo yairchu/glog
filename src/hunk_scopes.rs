@@ -77,6 +77,7 @@ fn definitions(source: &[u8], language: &Language, tags: &str) -> Option<Vec<Def
     let tree = parser.parse(source, None)?;
     let query = Query::new(language, tags).ok()?;
     let captures = query.capture_names();
+    let name_capture = query.capture_index_for_name("name");
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(&query, tree.root_node(), source);
     let mut definitions = Vec::new();
@@ -98,9 +99,18 @@ fn definitions(source: &[u8], language: &Language, tags: &str) -> Option<Vec<Def
                 continue;
             }
             let node = definition_extent(capture.node);
-            let first_line = node
-                .utf8_text(source)
-                .ok()
+            // Decorators, annotations, attributes, and template parameters
+            // can precede a definition on lines of their own. Label it from
+            // the line that names it.
+            let label_start = found
+                .captures
+                .iter()
+                .find(|name| Some(name.index) == name_capture)
+                .filter(|name| name.node.start_position().row > node.start_position().row)
+                .map_or(node.start_byte(), |name| {
+                    name.node.start_byte() - name.node.start_position().column
+                });
+            let first_line = std::str::from_utf8(&source[label_start..node.end_byte()])
                 .unwrap_or_default()
                 .lines()
                 .next()
