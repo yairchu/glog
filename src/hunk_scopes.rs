@@ -649,6 +649,12 @@ mod tests {
     }
 
     #[test]
+    fn labels_collapse_tabs_in_signatures() {
+        let source = "static\tint\tadd(void) {\n\treturn 1;\n}\n";
+        assert_eq!(labels_at("add.c", source, 2), ["static int add(void) {"]);
+    }
+
+    #[test]
     fn c_and_cpp_functions_enclose_their_bodies() {
         let source = "int add(int a, int b) {\n    int sum = a + b;\n    return sum;\n}\n";
         assert_eq!(labels_at("math.c", source, 3), ["int add(int a, int b) {"]);
