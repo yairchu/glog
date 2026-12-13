@@ -579,20 +579,38 @@ mod tests {
         assert_header(git::load_show_app(&["HEAD".into()]).unwrap());
     }
 
+    /// Labels of the definitions enclosing a 1-based line of a source file.
+    fn labels_at(path: &str, source: &str, line: usize) -> Vec<String> {
+        let (language, query) = grammar(path.as_bytes()).unwrap();
+        definitions(source.as_bytes(), &language, &query)
+            .unwrap()
+            .into_iter()
+            .filter(|scope| scope.start <= line && line <= scope.end)
+            .map(|scope| scope.label)
+            .collect()
+    }
+
     #[test]
     fn typescript_includes_class_and_method_definitions() {
-        let (language, query) = grammar(b"source.ts").unwrap();
-        let scopes = definitions(
-            b"class Example {\n  method(): number {\n    return 1;\n  }\n}\n",
-            &language,
-            &query,
-        )
-        .unwrap();
-        let labels: Vec<_> = scopes
-            .iter()
-            .filter(|scope| scope.start <= 3 && 3 <= scope.end)
-            .map(|scope| scope.label.as_str())
-            .collect();
-        assert_eq!(labels, ["class Example {", "method(): number {"]);
+        let source = "class Example {\n  method(): number {\n    return 1;\n  }\n}\n";
+        assert_eq!(
+            labels_at("source.ts", source, 3),
+            ["class Example {", "method(): number {"]
+        );
+    }
+
+    #[test]
+    fn c_and_cpp_functions_enclose_their_bodies() {
+        let source = "int add(int a, int b) {\n    int sum = a + b;\n    return sum;\n}\n";
+        assert_eq!(labels_at("math.c", source, 3), ["int add(int a, int b) {"]);
+        let source = "class Example {\n  void run() {\n    work();\n  }\n};\n\nvoid Example::stop() {\n  rest();\n}\n";
+        assert_eq!(
+            labels_at("example.cpp", source, 3),
+            ["class Example {", "void run() {"]
+        );
+        assert_eq!(
+            labels_at("example.cpp", source, 8),
+            ["void Example::stop() {"]
+        );
     }
 }
