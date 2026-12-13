@@ -57,7 +57,7 @@ fn main() -> ExitCode {
         println!("{information}");
         return ExitCode::SUCCESS;
     }
-    let mut app = match launch(&args, true, &git::Cancel::default()) {
+    let mut app = match launch(&args, true, None, &git::Cancel::default()) {
         Ok(Launch::Interactive(app)) => app,
         Ok(Launch::Print(text)) => {
             print!("{text}");
@@ -132,7 +132,13 @@ fn prompt_help(value: &str) -> Option<Result<String, String>> {
 }
 
 /// Load a command typed at the prompt, stopping early once `cancel` fires.
-fn prompt_command(value: &str, cancel: &git::Cancel) -> Result<Box<App>, String> {
+/// Blames opened from it use the `blame_date` of the view it was typed in,
+/// unless the command requests a date style of its own.
+fn prompt_command(
+    value: &str,
+    blame_date: Option<&str>,
+    cancel: &git::Cancel,
+) -> Result<Box<App>, String> {
     let args = shell_words::split(value).map_err(|e| e.to_string())?;
     // Unlike on the command line, Log isn't implied, so a mistyped command
     // or `:q` from other pagers isn't taken as a revision.
@@ -142,14 +148,19 @@ fn prompt_command(value: &str, cancel: &git::Cancel) -> Result<Box<App>, String>
             "Unknown command {typed}; type help to list commands"
         ));
     }
-    match launch(&args, false, cancel)? {
+    match launch(&args, false, blame_date, cancel)? {
         Launch::Interactive(app) => Ok(app),
         Launch::Empty(message) => Err(message.into()),
         Launch::Print(_) => Err("This command only prints output. Run it in the shell.".into()),
     }
 }
 
-fn launch(args: &[String], startup: bool, cancel: &git::Cancel) -> Result<Launch, String> {
+fn launch(
+    args: &[String],
+    startup: bool,
+    inherited_blame_date: Option<&str>,
+    cancel: &git::Cancel,
+) -> Result<Launch, String> {
     let (command, command_args) = parse_command(args);
     let (exit_on_esc, command_args) = exit_on_esc_option(command, command_args);
     let (settings, command_args) = if command.takes_patterns() {
@@ -157,13 +168,14 @@ fn launch(args: &[String], startup: bool, cancel: &git::Cancel) -> Result<Launch
     } else {
         patch_options::parse_args(&command_args)?
     };
+    let blame_date = if command.takes_patterns() {
+        None
+    } else {
+        blame::date_style(&command_args)
+    };
+    let blame_date = blame_date.or_else(|| inherited_blame_date.map(str::to_owned));
     if startup {
         patch_options::initialize(settings);
-        blame::initialize_date(if command.takes_patterns() {
-            &[]
-        } else {
-            &command_args
-        });
     } else if settings != patch_options::Options::default() {
         return Err("Set color-moved options when starting glog".into());
     }
@@ -206,7 +218,7 @@ fn launch(args: &[String], startup: bool, cancel: &git::Cancel) -> Result<Launch
             Ok(branches::Launch::Interactive(app)) => Ok(*app),
             Err(error) => Err(error),
         },
-        Command::Blame => blame::load_app(command_args),
+        Command::Blame => blame::load_app(command_args, blame_date.as_deref()),
         Command::Log => match &watch_source {
             Some(source) if watch => source.load(None),
             _ => git::load_log_at(&git_args, None),
@@ -214,6 +226,7 @@ fn launch(args: &[String], startup: bool, cancel: &git::Cancel) -> Result<Launch
         .map(App::new),
     };
     let mut app = loaded?;
+    app.blame_date = blame_date;
     let watch = watch || app.watch;
     initialize_views(&mut app, command, &git_args);
     // Watching waits for content, as Status always does.
@@ -602,9 +615,11 @@ mod tests {
     #[test]
     fn prompt_commands_are_named_explicitly() {
         let cancel = git::Cancel::default();
-        let error = prompt_command("HEAD~3", &cancel).err().unwrap();
+        let error = prompt_command("HEAD~3", None, &cancel).err().unwrap();
         assert!(error.contains("HEAD~3"), "{error}");
-        let error = prompt_command("--author=Alex", &cancel).err().unwrap();
+        let error = prompt_command("--author=Alex", None, &cancel)
+            .err()
+            .unwrap();
         assert!(error.contains("--author=Alex"), "{error}");
     }
 

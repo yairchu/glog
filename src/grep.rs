@@ -1534,7 +1534,8 @@ impl View {
         })
     }
 
-    pub fn open(&self) -> Option<Result<App, String>> {
+    /// Blame the selected match's file in the `date` style.
+    pub fn open(&self, date: Option<&str>) -> Option<Result<App, String>> {
         let node = self.rows.get(self.cursor)?.node;
         let Kind::Match { file, hit } = self.nodes[node].kind else {
             return None;
@@ -1564,6 +1565,7 @@ impl View {
             &file.path,
             self.repository.clone()?,
             file.hits[hit].location.line()?,
+            date,
         ))
     }
     /// Click a path or row to focus it; click it again to fold or open it.

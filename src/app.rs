@@ -411,6 +411,12 @@ pub struct App {
     pub show_message_styles: HashMap<usize, crate::message_format::Ranges>,
     pub visible_show_links: Vec<(ratatui::layout::Rect, crate::commit_links::Target)>,
     reference_back: Option<Box<App>>,
+    /// The view a command typed at the prompt was entered from, for Escape.
+    pub(crate) previous_command: Option<Box<App>>,
+    /// The date style of Blames opened from this view, or None for Git's
+    /// configured one. Views opened from this one inherit it unless their
+    /// command requests another.
+    pub(crate) blame_date: Option<String>,
     followed_show_reference: bool,
     log_back: Vec<LogBookmark>,
     pub visible_log_links: Vec<(ratatui::layout::Rect, LogLink)>,
@@ -560,6 +566,8 @@ impl App {
             show_message_styles: HashMap::new(),
             visible_show_links: Vec::new(),
             reference_back: None,
+            previous_command: None,
+            blame_date: None,
             followed_show_reference: false,
             log_back: Vec::new(),
             visible_log_links: Vec::new(),
@@ -742,7 +750,7 @@ impl App {
         let Some(file) = &self.pending_blame else {
             return true;
         };
-        match file.blame() {
+        match file.blame(self.blame_date.as_deref()) {
             Ok(commits) => {
                 self.commits = commits;
                 self.selected = self.selected.min(self.commits.len().saturating_sub(1));
@@ -2344,7 +2352,7 @@ impl App {
     }
 
     pub fn blame_show_line(&mut self) {
-        self.enter_source_view(self.show_blame(self.show_cursor));
+        self.enter_source_view(self.show_blame(self.show_cursor, self.blame_date.as_deref()));
     }
 
     pub fn open_show_file(&mut self) {
@@ -2383,7 +2391,7 @@ impl App {
             .status_view
             .as_ref()
             .ok_or_else(|| "No file selected".to_owned())
-            .and_then(crate::status::StatusView::blame);
+            .and_then(|view| view.blame(self.blame_date.as_deref()));
         self.enter_source_view(loaded);
     }
 
@@ -2395,7 +2403,8 @@ impl App {
         self.enter_followed(loaded);
     }
 
-    pub(crate) fn show_blame(&self, cursor: usize) -> Result<App, String> {
+    /// Blame the patch line at `cursor` in the `date` style.
+    pub(crate) fn show_blame(&self, cursor: usize, date: Option<&str>) -> Result<App, String> {
         let selected = self.show_file(cursor)?;
         let app = selected.app;
         let repository = match app.show_repository() {
@@ -2409,6 +2418,7 @@ impl App {
             selected.line,
             &selected.file.path_bytes,
             repository,
+            date,
         )
     }
 
@@ -4016,7 +4026,8 @@ impl App {
             self.request_github_file(crate::github_search::Action::Open);
             return;
         }
-        let loaded = self.grep_view.as_ref().and_then(crate::grep::View::open);
+        let date = self.blame_date.as_deref();
+        let loaded = self.grep_view.as_ref().and_then(|view| view.open(date));
         if let Some(loaded) = loaded {
             let loaded = loaded.map(|mut target| {
                 target.search.clone_from(&self.search);
@@ -4453,6 +4464,7 @@ impl App {
                 return;
             }
         };
+        target.blame_date.clone_from(&self.blame_date);
         self.hand_over(&mut target);
         target.rebuild_show_rows();
         let mut origin = std::mem::replace(self, target);
@@ -4602,6 +4614,14 @@ impl App {
             return;
         }
         use std::collections::hash_map::Entry;
+        // Views loaded afresh are opened from this one; saved views keep
+        // their own settings.
+        let load = || {
+            view.load().map(|mut app| {
+                app.blame_date.clone_from(&self.blame_date);
+                app
+            })
+        };
         let target = match self.views.saved.entry(view) {
             Entry::Occupied(saved)
                 if branches_from_blame
@@ -4609,14 +4629,14 @@ impl App {
                         || saved.get().mode != Mode::Log) =>
             {
                 // Load first so an error leaves the saved drill-down available.
-                view.load().map(|graph| {
+                load().map(|graph| {
                     let mut review = *saved.remove();
                     review.enter_followed(Ok(graph));
                     review
                 })
             }
             Entry::Occupied(saved) => Ok(*saved.remove()),
-            Entry::Vacant(_) => view.load(),
+            Entry::Vacant(_) => load(),
         };
         let mut target = match target {
             Ok(app) => app,
@@ -4747,8 +4767,8 @@ impl App {
             self.blame_back();
         } else if self.has_reference_back() {
             self.reference_back();
-        } else if let Some(mut previous) = self.views.previous_command.take() {
-            self.transfer_terminal(&mut previous);
+        } else if let Some(mut previous) = self.previous_command.take() {
+            self.hand_over(&mut previous);
             *self = *previous;
             self.redraw = true;
         } else if self.exit_on_esc {
@@ -4839,10 +4859,11 @@ impl App {
             None => {}
         }
         let value = value.to_owned();
+        let blame_date = self.blame_date.clone();
         // Loading may wait on the network or a large repository; keep the
         // current view responsive, and replace any command still loading.
         self.pending_command = Some(crate::git::BackgroundRead::start(move |cancel| {
-            crate::prompt_command(&value, cancel)
+            crate::prompt_command(&value, blame_date.as_deref(), cancel)
         }));
     }
 
@@ -4893,15 +4914,17 @@ impl App {
         true
     }
 
+    /// Replace this view with a command's, which takes over its view slot,
+    /// keeping it to return to with Escape.
     fn enter_command(&mut self, mut target: Box<App>) {
         self.suspend();
-        self.transfer_terminal(&mut target);
+        self.hand_over(&mut target);
         if let Some(status) = &mut target.status_view {
             status.enable_images(target.images.enabled);
         }
         target.rebuild_show_rows();
         std::mem::swap(self, &mut target);
-        self.views.previous_command = Some(target);
+        self.previous_command = Some(target);
         self.redraw = true;
     }
 

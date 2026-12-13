@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     io::{Read, Write},
     process::Stdio,
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 
 #[cfg(test)]
@@ -28,18 +28,9 @@ const UNCOMMITTED_AUTHOR: &str = "Not committed yet";
 const MAX_AUTHOR_WIDTH: usize = 20;
 const USAGE: &str = "use glog blame [-L LINE] [--date=STYLE] [revision] [--] file";
 
-// Fixed at startup, so Blames opened from other views keep the session's dates.
-static SESSION_DATE: OnceLock<Option<String>> = OnceLock::new();
-
-pub fn initialize_date(args: &[String]) {
-    SESSION_DATE
-        .set(date_style(args))
-        .expect("blame date initialized once");
-}
-
-/// The date style a session's arguments request. As in Git, the last
-/// `--date` or `--relative-date` before `--` wins.
-fn date_style(args: &[String]) -> Option<String> {
+/// The date style a command's arguments request for Blames opened from its
+/// view. As in Git, the last `--date` or `--relative-date` before `--` wins.
+pub(crate) fn date_style(args: &[String]) -> Option<String> {
     let mut style = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -58,9 +49,10 @@ fn date_style(args: &[String]) -> Option<String> {
     style
 }
 
-fn date_at(repository: Option<&git::Repository>) -> Result<String, String> {
-    match SESSION_DATE.get().cloned().flatten() {
-        Some(date) => Ok(date),
+/// The date style to blame with: the view's, or else Git's configured one.
+fn date_at(style: Option<&str>, repository: Option<&git::Repository>) -> Result<String, String> {
+    match style {
+        Some(date) => Ok(date.to_owned()),
         None => git::configured_log_date_at("format-local:%Y-%m-%d", repository),
     }
 }
@@ -75,8 +67,8 @@ pub struct FileRevision {
 }
 
 impl FileRevision {
-    pub fn blame(&self) -> Result<Vec<Commit>, String> {
-        let date = date_at(Some(&self.repository))?;
+    pub fn blame(&self, date: Option<&str>) -> Result<Vec<Commit>, String> {
+        let date = date_at(date, Some(&self.repository))?;
         try_blame(
             Some(&self.revision),
             &self.path,
@@ -156,11 +148,12 @@ pub fn load_patch(
     row: usize,
     path: &[u8],
     repository: git::Repository,
+    date: Option<&str>,
 ) -> Result<crate::app::App, String> {
     let (parent, number) =
         patch_position(patch, row).ok_or("Select a code line or hunk to blame")?;
     let (version, path) = patch_file(&sides, patch, parent, path, &repository)?;
-    load_version_at_line(version, textconv, number, &path, repository)
+    load_version_at_line(version, textconv, number, &path, repository, date)
 }
 
 pub(crate) fn patch_file(
@@ -196,12 +189,13 @@ pub fn load_version_at_line(
     number: usize,
     path: &[u8],
     repository: git::Repository,
+    date: Option<&str>,
 ) -> Result<crate::app::App, String> {
     let version = match version {
         Version::ConflictStage(stage) => conflict_version(stage, path, &repository),
         version => version,
     };
-    let date = date_at(Some(&repository))?;
+    let date = date_at(date, Some(&repository))?;
     let rows = blame_version(&version, path, &repository, &date, textconv)?;
     if rows.is_empty() {
         return Err("The file is empty at this revision".into());
@@ -853,8 +847,9 @@ pub fn load_grep_file(
     path: &[u8],
     repository: git::Repository,
     line: usize,
+    date: Option<&str>,
 ) -> Result<crate::app::App, String> {
-    let date = date_at(Some(&repository))?;
+    let date = date_at(date, Some(&repository))?;
     let rows = blame_version(&version, path, &repository, &date, false)?;
     if rows.is_empty() {
         return Err("The matched file is empty".into());
@@ -871,9 +866,10 @@ pub fn load_grep_file(
     Ok(app)
 }
 
-/// The view for `glog blame` arguments.
-pub fn load_app(args: &[String]) -> Result<crate::app::App, String> {
-    let (rows, selected) = load(args)?;
+/// The view for `glog blame` arguments, dated as they request or else in
+/// the inherited `date` style.
+pub fn load_app(args: &[String], date: Option<&str>) -> Result<crate::app::App, String> {
+    let (rows, selected) = load(args, date)?;
     let mut app = crate::app::App::new(rows);
     // Blame resolved its repository for the rows.
     app.set_repository(
@@ -888,7 +884,7 @@ pub fn load_app(args: &[String]) -> Result<crate::app::App, String> {
 }
 
 /// Rows for `glog blame` arguments, and the row to select.
-fn load(args: &[String]) -> Result<(Vec<Commit>, usize), String> {
+fn load(args: &[String], inherited_date: Option<&str>) -> Result<(Vec<Commit>, usize), String> {
     let mut line = None;
     let mut date = None;
     let mut positional = Vec::new();
@@ -933,7 +929,7 @@ fn load(args: &[String]) -> Result<(Vec<Commit>, usize), String> {
     };
     let date = match date {
         Some(date) => date,
-        None => date_at(None)?,
+        None => date_at(inherited_date, None)?,
     };
     let rows = if let Some((file, number)) = split_path_line(path).filter(|_| !literal_path) {
         match try_blame(
@@ -1802,8 +1798,8 @@ mod tests {
 
         let original = std::env::var_os("LC_ALL");
         std::env::set_var("LC_ALL", "POSIX");
-        let ordinary = load(&["HEAD".into(), "sample.dat".into()]);
-        let with_suffix = load(&["HEAD".into(), "sample.dat:1".into()]);
+        let ordinary = load(&["HEAD".into(), "sample.dat".into()], None);
+        let with_suffix = load(&["HEAD".into(), "sample.dat:1".into()], None);
         match original {
             Some(value) => std::env::set_var("LC_ALL", value),
             None => std::env::remove_var("LC_ALL"),
@@ -1828,7 +1824,7 @@ mod tests {
         git(&["add", "."]);
         git(&["commit", "-qm", "add"]);
 
-        let mut app = load_app(&["HEAD".into(), "source file.txt:2".into()]).unwrap();
+        let mut app = load_app(&["HEAD".into(), "source file.txt:2".into()], None).unwrap();
         assert_eq!(app.selected, 1);
         assert_eq!(app.commits.len(), 3);
 
@@ -1880,26 +1876,26 @@ mod tests {
         git(&["commit", "-qm", "add"]);
         fs::remove_file("file:2").unwrap();
 
-        let (rows, selected) = load(&["file:2".into()]).unwrap();
+        let (rows, selected) = load(&["file:2".into()], None).unwrap();
         assert_eq!((rows.len(), selected), (3, 1));
-        let (rows, selected) = load(&["HEAD".into(), "file:2".into()]).unwrap();
+        let (rows, selected) = load(&["HEAD".into(), "file:2".into()], None).unwrap();
         assert_eq!((rows.len(), selected), (2, 0));
-        let (rows, selected) = load(&["HEAD".into(), "file:3".into()]).unwrap();
+        let (rows, selected) = load(&["HEAD".into(), "file:3".into()], None).unwrap();
         assert_eq!((rows.len(), selected), (3, 2));
 
         git(&["restore", "file:2"]);
-        let (rows, selected) = load(&["^HEAD".into(), "file:2".into()]).unwrap();
+        let (rows, selected) = load(&["^HEAD".into(), "file:2".into()], None).unwrap();
         assert_eq!((rows.len(), selected), (2, 0));
-        let Err(error) = load(&["invalid-revision".into(), "file:0".into()]) else {
+        let Err(error) = load(&["invalid-revision".into(), "file:0".into()], None) else {
             panic!("expected Git to reject the revision");
         };
         assert!(error.contains("bad revision"), "{error}");
-        let (rows, selected) = load(&["file:2".into()]).unwrap();
+        let (rows, selected) = load(&["file:2".into()], None).unwrap();
         assert_eq!((rows.len(), selected), (2, 0));
-        let (rows, selected) = load(&["--".into(), "file:2".into()]).unwrap();
+        let (rows, selected) = load(&["--".into(), "file:2".into()], None).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(selected, 0);
-        let (_, selected) = load(&["-L2".into(), "--".into(), "file:2".into()]).unwrap();
+        let (_, selected) = load(&["-L2".into(), "--".into(), "file:2".into()], None).unwrap();
         assert_eq!(selected, 1);
     }
 
@@ -1925,7 +1921,7 @@ mod tests {
             "HEAD^@",
             "HEAD~1^-",
         ] {
-            let (rows, selected) = load(&[revision.into(), "file:2".into()]).unwrap();
+            let (rows, selected) = load(&[revision.into(), "file:2".into()], None).unwrap();
             assert_eq!(
                 code(rows[selected].blame().unwrap()),
                 "literal file",
@@ -1933,7 +1929,7 @@ mod tests {
             );
             assert_eq!(selected, 0, "{revision}");
 
-            let (rows, selected) = load(&[revision.into(), "file:3".into()]).unwrap();
+            let (rows, selected) = load(&[revision.into(), "file:3".into()], None).unwrap();
             assert_eq!(code(rows[selected].blame().unwrap()), "third", "{revision}");
             assert_eq!(selected, 2, "{revision}");
         }
@@ -1950,7 +1946,7 @@ mod tests {
         git(&["add", "."]);
         git(&["commit", "-qm", "add"]);
 
-        let (rows, selected) = load(&["nonexistent/../file:2".into()]).unwrap();
+        let (rows, selected) = load(&["nonexistent/../file:2".into()], None).unwrap();
         assert_eq!(code(rows[selected].blame().unwrap()), "literal file");
         assert_eq!(selected, 0);
     }
@@ -1961,9 +1957,9 @@ mod tests {
         // Isolate repository environment variables from concurrent tests.
         const CHILD: &str = "GLOG_TEST_BLAME_EXPLICIT_WORKTREE_CHILD";
         if std::env::var_os(CHILD).is_some() {
-            let (rows, selected) = load(&["file:2".into()]).unwrap();
+            let (rows, selected) = load(&["file:2".into()], None).unwrap();
             assert_eq!(code(rows[selected].blame().unwrap()), "literal file");
-            let (rows, selected) = load(&["file:3".into()]).unwrap();
+            let (rows, selected) = load(&["file:3".into()], None).unwrap();
             assert_eq!(code(rows[selected].blame().unwrap()), "third");
             return;
         }
@@ -2007,7 +2003,7 @@ mod tests {
         git(&["commit", "-qm", "add"]);
 
         for args in [vec!["file:2".into()], vec!["HEAD".into(), "file:2".into()]] {
-            let (rows, selected) = load(&args).unwrap();
+            let (rows, selected) = load(&args, None).unwrap();
             assert_eq!(selected, 1);
             assert_eq!(code(rows[selected].blame().unwrap()), "second");
         }
@@ -2026,7 +2022,7 @@ mod tests {
         fs::remove_file("notes:2").unwrap();
         fs::create_dir("notes:2").unwrap();
 
-        let (rows, selected) = load(&["notes:2".into()]).unwrap();
+        let (rows, selected) = load(&["notes:2".into()], None).unwrap();
         assert_eq!(selected, 1);
         assert_eq!(code(rows[selected].blame().unwrap()), "second");
     }
@@ -2044,7 +2040,7 @@ mod tests {
         git(&["commit", "-qm", "add"]);
 
         let path = crate::git::repository_root().unwrap().join("sub/../file:2");
-        let (rows, selected) = load(&["HEAD".into(), path.to_str().unwrap().into()]).unwrap();
+        let (rows, selected) = load(&["HEAD".into(), path.to_str().unwrap().into()], None).unwrap();
         assert_eq!((rows.len(), selected), (2, 0));
     }
 
@@ -2062,7 +2058,7 @@ mod tests {
         git(&["clone", "--bare", "-q", ".", "../bare.git"]);
         std::env::set_current_dir("../bare.git").unwrap();
 
-        let (rows, selected) = load(&["HEAD".into(), "file:2".into()]).unwrap();
+        let (rows, selected) = load(&["HEAD".into(), "file:2".into()], None).unwrap();
         assert_eq!((rows.len(), selected), (1, 0));
         assert_eq!(code(rows[0].blame().unwrap()), "exact");
     }
@@ -2084,7 +2080,7 @@ mod tests {
         let alias = root.parent().unwrap().join("alias");
         std::os::unix::fs::symlink(&root, &alias).unwrap();
         let path = alias.join("file:2");
-        let (rows, selected) = load(&["HEAD".into(), path.to_str().unwrap().into()]).unwrap();
+        let (rows, selected) = load(&["HEAD".into(), path.to_str().unwrap().into()], None).unwrap();
         assert_eq!((rows.len(), selected), (1, 0));
         assert_eq!(code(rows[0].blame().unwrap()), "exact");
     }
@@ -2097,7 +2093,7 @@ mod tests {
         fs::write("file.txt", format!("{}needle\nend\n", "abcdefgh".repeat(8))).unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "add"]);
-        let mut app = load_app(&["file.txt".into()]).unwrap();
+        let mut app = load_app(&["file.txt".into()], None).unwrap();
         let press = |app: &mut App, code| input::handle(Event::Key(KeyEvent::from(code)), app);
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 5)).unwrap();
@@ -2182,7 +2178,7 @@ mod tests {
         .unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "add"]);
-        let mut app = load_app(&["--date=short".into(), "file.txt".into()]).unwrap();
+        let mut app = load_app(&["--date=short".into(), "file.txt".into()], None).unwrap();
         app.toggle_text_wrap();
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(10, 7)).unwrap();
@@ -2224,7 +2220,7 @@ mod tests {
         .unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "add"]);
-        let mut app = load_app(&["--date=short".into(), "file.txt".into()]).unwrap();
+        let mut app = load_app(&["--date=short".into(), "file.txt".into()], None).unwrap();
         app.toggle_text_wrap();
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(10, 5)).unwrap();
@@ -2254,7 +2250,7 @@ mod tests {
         git(&["commit", "-qm", "old"]);
         fs::write("file.txt", format!("{}\n", "new ".repeat(30))).unwrap();
         git(&["commit", "-qam", "new"]);
-        let mut app = load_app(&["file.txt".into()]).unwrap();
+        let mut app = load_app(&["file.txt".into()], None).unwrap();
         app.toggle_text_wrap();
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 5)).unwrap();
@@ -2289,7 +2285,7 @@ mod tests {
         fs::write("file.txt", "first\nhello world\nthird\nfourth\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "add"]);
-        let mut app = load_app(&["--date=short".into(), "file.txt".into()]).unwrap();
+        let mut app = load_app(&["--date=short".into(), "file.txt".into()], None).unwrap();
         app.selected = 1;
         app.log_offset = 1;
         app.center_selection = false;
@@ -2343,7 +2339,7 @@ mod tests {
                 .env("GIT_COMMITTER_NAME", "Margaret Hamilton")
                 .env("GIT_COMMITTER_EMAIL", "margaret@example.com"),
         );
-        let mut app = load_app(&["file.txt".into()]).unwrap();
+        let mut app = load_app(&["file.txt".into()], None).unwrap();
         app.selected = 1;
         app.search = Some("hamilton".into());
         app.next_match(false);
@@ -2382,7 +2378,7 @@ mod tests {
                 .env("GIT_COMMITTER_NAME", author)
                 .env("GIT_COMMITTER_EMAIL", "max@example.com"),
         );
-        let mut app = load_app(&["file.txt".into()]).unwrap();
+        let mut app = load_app(&["file.txt".into()], None).unwrap();
         app.search = Some("g f.".into());
         app.next_match(false);
         assert_eq!(app.search_match, Some((Mode::Log, 0)));
@@ -2572,7 +2568,7 @@ mod tests {
         press(&mut staged, KeyCode::Char('B'));
 
         fs::write("file.txt", "first\nworktree\nlast\nextra\n").unwrap();
-        let mut worktree = load_app(&["file.txt".into()]).unwrap();
+        let mut worktree = load_app(&["file.txt".into()], None).unwrap();
         worktree.selected = 1;
 
         // Moving HEAD and replacing the index and working tree must leave both
@@ -2594,7 +2590,7 @@ mod tests {
 
         fs::write("new.txt", "new\n").unwrap();
         git(&["add", "new.txt"]);
-        let mut new_file = load_app(&["new.txt".into()]).unwrap();
+        let mut new_file = load_app(&["new.txt".into()], None).unwrap();
         press(&mut new_file, KeyCode::Char('p'));
         assert_eq!(
             new_file.status.as_deref(),
@@ -2619,7 +2615,7 @@ mod tests {
         let mut mapped = Vec::new();
         for path in ["binary.txt", "assumed.txt"] {
             fs::write(path, "inserted\nfirst\nchanged\nlast\n").unwrap();
-            let mut app = load_app(&[path.into()]).unwrap();
+            let mut app = load_app(&[path.into()], None).unwrap();
             app.selected = 2;
             assert_eq!(code(app.commits[app.selected].blame().unwrap()), "changed");
             press(&mut app, KeyCode::Char('p'));
@@ -2732,7 +2728,8 @@ mod tests {
                 git(&["commit", "-qm", "initial"]);
             }
             let repository = git::Repository::main().unwrap();
-            let mut app = load_grep_file(Version::Index, path.as_bytes(), repository, 2).unwrap();
+            let mut app =
+                load_grep_file(Version::Index, path.as_bytes(), repository, 2, None).unwrap();
             fs::write(path, "inserted\nbefore\nneedle\nafter\n").unwrap();
             git(&["add", "."]);
             let command = edit(&mut app);
@@ -2758,7 +2755,7 @@ mod tests {
         git(&["commit", "-qm", "rename"]);
         let head = trimmed(succeed(&mut git_command(&["rev-parse", "HEAD"])));
         std::env::set_current_dir("nested").unwrap();
-        let mut blamed = load_app(&["HEAD".into(), "new name.txt".into()]).unwrap();
+        let mut blamed = load_app(&["HEAD".into(), "new name.txt".into()], None).unwrap();
         assert_eq!(
             blamed.commits[1].blame().unwrap().source_path,
             b"old name.txt"
@@ -2786,7 +2783,7 @@ mod tests {
             assert_eq!(app.pending_blame.is_some(), pending);
         }
         // The same line in working-tree blame needs no historical translation.
-        let mut working = load_app(&["new name.txt".into()]).unwrap();
+        let mut working = load_app(&["new name.txt".into()], None).unwrap();
         working.selected = 3;
         assert_eq!(
             edit(&mut working).get_args().collect::<Vec<_>>(),
@@ -2794,7 +2791,7 @@ mod tests {
         );
         let absolute = git::repository_root().unwrap().join("nested/new name.txt");
         let mut absolute_view =
-            load_app(&["HEAD".into(), absolute.to_str().unwrap().into()]).unwrap();
+            load_app(&["HEAD".into(), absolute.to_str().unwrap().into()], None).unwrap();
         absolute_view.selected = 2;
         assert_eq!(
             edit(&mut absolute_view).get_args().collect::<Vec<_>>(),
@@ -2814,7 +2811,7 @@ mod tests {
         .unwrap();
         let repository = git::Repository::main().unwrap();
         let mut staged =
-            load_grep_file(Version::Index, b"nested/new name.txt", repository, 1).unwrap();
+            load_grep_file(Version::Index, b"nested/new name.txt", repository, 1, None).unwrap();
         let mut expected = git::repository_root()
             .unwrap()
             .join("nested/new name.txt")
@@ -2835,7 +2832,7 @@ mod tests {
         git(&["commit", "-qm", "initial"]);
         let head = trimmed(succeed(&mut git_command(&["rev-parse", "HEAD"])));
         for mut app in [
-            load_app(&["config".into()]).unwrap(),
+            load_app(&["config".into()], None).unwrap(),
             load_file(head.clone(), "config").unwrap(),
         ] {
             let command = edit(&mut app);
@@ -2847,7 +2844,7 @@ mod tests {
         git(&["clone", "--bare", "-q", ".", "bare.git"]);
         std::env::set_current_dir("bare.git").unwrap();
         for mut app in [
-            load_app(&["HEAD".into(), "config".into()]).unwrap(),
+            load_app(&["HEAD".into(), "config".into()], None).unwrap(),
             load_file(head, "config").unwrap(),
         ] {
             press(&mut app, KeyCode::Char('e'));
@@ -2867,7 +2864,7 @@ mod tests {
         git(&["clone", "--bare", "-q", "work", "bare.git"]);
         std::env::set_current_dir("bare.git").unwrap();
 
-        let mut app = load_app(&["HEAD".into(), "config".into()]).unwrap();
+        let mut app = load_app(&["HEAD".into(), "config".into()], None).unwrap();
         press(&mut app, KeyCode::Enter);
         let mut app = select_line(app, "+line");
         app.request_editor();
@@ -3650,7 +3647,7 @@ mod tests {
         // Isolate repository environment variables from concurrent tests.
         const CHILD: &str = "GLOG_TEST_BLAME_REPOSITORY_ENV_CHILD";
         if std::env::var_os(CHILD).is_some() {
-            let (rows, _) = load(&["../file.txt".into()]).unwrap();
+            let (rows, _) = load(&["../file.txt".into()], None).unwrap();
             assert_eq!(code(rows[2].blame().unwrap()), "B");
             if historical_only {
                 // Exercise the second command independently of the parent diff.
@@ -3715,7 +3712,7 @@ mod tests {
         // Each child has its own environment and cached repository identity.
         const CHILD: &str = "GLOG_TEST_BARE_BLAME_OBJECT_ENV_CHILD";
         if std::env::var_os(CHILD).is_some() {
-            let (rows, _) = load(&["HEAD".into(), "file.txt".into()]).unwrap();
+            let (rows, _) = load(&["HEAD".into(), "file.txt".into()], None).unwrap();
             assert_eq!(code(rows[2].blame().unwrap()), "B");
             if historical_only {
                 let line = rows[2].blame().unwrap();
@@ -3789,7 +3786,7 @@ mod tests {
         git(&["clone", "--bare", "-q", ".", "../bare.git"]);
         std::env::set_current_dir("../bare.git").unwrap();
 
-        let (rows, _) = load(&["HEAD".into(), "file.txt".into()]).unwrap();
+        let (rows, _) = load(&["HEAD".into(), "file.txt".into()], None).unwrap();
         let mut app = App::new(rows);
         app.selected = 1;
         assert_eq!(code(app.commits[1].blame().unwrap()), "B");
@@ -3833,7 +3830,7 @@ mod tests {
             history.as_bytes(),
         )
         .is_some());
-        let (rows, _) = load(&["review".into(), "new.txt".into()]).unwrap();
+        let (rows, _) = load(&["review".into(), "new.txt".into()], None).unwrap();
         let mut app = App::new(rows);
         app.selected = 1;
         app.blame_parent();
@@ -3859,7 +3856,7 @@ mod tests {
         git(&["commit", "-qm", "initial"]);
         fs::write("file.txt", "a\nB\n").unwrap();
 
-        let (rows, _) = load(&["--date=short".into(), "file.txt".into()]).unwrap();
+        let (rows, _) = load(&["--date=short".into(), "file.txt".into()], None).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].kind, CommitKind::Revision);
         assert_eq!(rows[0].hash.len(), 64);
@@ -3885,7 +3882,7 @@ mod tests {
         fs::write("file.txt", format!("{stationary}{moved}")).unwrap();
         git(&["commit", "-qam", "move block"]);
 
-        let (rows, _) = load(&["file.txt".into()]).unwrap();
+        let (rows, _) = load(&["file.txt".into()], None).unwrap();
         let mut app = App::new(rows);
         app.selected = 21;
         assert_eq!(
@@ -3929,7 +3926,7 @@ mod tests {
             fs::create_dir("sub").unwrap();
             std::env::set_current_dir("sub").unwrap();
 
-            let (rows, _) = load(&["../target.txt".into()]).unwrap();
+            let (rows, _) = load(&["../target.txt".into()], None).unwrap();
             let mut app = App::new(rows);
             app.selected = 2;
             app.blame_parent();
@@ -3964,7 +3961,7 @@ mod tests {
         fs::write("file.txt", "a\nb\nC\nd\ne\n").unwrap();
         git(&["commit", "-qam", "edit"]);
 
-        let (rows, _) = load(&["file.txt".into()]).unwrap();
+        let (rows, _) = load(&["file.txt".into()], None).unwrap();
         let commit = &rows[2];
         assert_eq!(code(commit.blame().unwrap()), "C");
         let ParentBlame {
@@ -3996,7 +3993,7 @@ mod tests {
         fs::write("other.dat", "new\n").unwrap();
         git(&["commit", "-qam", "edit"]);
 
-        let (rows, _) = load(&["file.txt".into()]).unwrap();
+        let (rows, _) = load(&["file.txt".into()], None).unwrap();
         let commit = &rows[1];
         assert_eq!(code(commit.blame().unwrap()), "B");
         let ParentBlame {
@@ -4027,7 +4024,7 @@ mod tests {
         git(&["add", "."]);
         git(&["commit", "-qm", "add"]);
 
-        let (rows, _) = load(&["new.txt".into()]).unwrap();
+        let (rows, _) = load(&["new.txt".into()], None).unwrap();
         let commit = &rows[0];
         let Err(error) = load_parent(commit, commit.blame().unwrap()) else {
             panic!("a new file has nothing earlier to blame");
@@ -4050,7 +4047,7 @@ mod tests {
         git(&["commit", "-qam", "edit"]);
         git(&["config", "diff.interHunkContext", "10"]);
 
-        let (rows, _) = load(&["file.txt".into()]).unwrap();
+        let (rows, _) = load(&["file.txt".into()], None).unwrap();
         let commit = &rows[3];
         let ParentBlame {
             commits: parent,
@@ -4163,7 +4160,7 @@ mod tests {
         // The guard restores the original directory.
         std::env::set_current_dir("sub").unwrap();
 
-        let (rows, selected) = load(&["-L".into(), "4".into(), "../new.txt".into()]).unwrap();
+        let (rows, selected) = load(&["-L".into(), "4".into(), "../new.txt".into()], None).unwrap();
         assert_eq!(selected, 3);
         let lines: Vec<_> = rows.iter().map(|row| row.blame().unwrap()).collect();
         assert_eq!(
@@ -4264,7 +4261,7 @@ mod tests {
             vec!["--watch", "a"],
         ] {
             let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
-            assert!(load(&args).is_err(), "{args:?}");
+            assert!(load(&args, None).is_err(), "{args:?}");
         }
     }
 }

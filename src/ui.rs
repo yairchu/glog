@@ -325,7 +325,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             || (app.history == History::Blame && app.has_blame_back())
         {
             "  Esc/Backspace back"
-        } else if app.views.previous_command.is_some() && app.mode != Mode::Status {
+        } else if app.previous_command.is_some() && app.mode != Mode::Status {
             "  Esc back"
         } else {
             ""

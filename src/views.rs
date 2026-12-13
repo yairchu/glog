@@ -15,7 +15,6 @@ pub(crate) enum View {
 
 #[derive(Default)]
 pub(crate) struct Session {
-    pub previous_command: Option<Box<App>>,
     pub active: View,
     pub saved: HashMap<View, Box<App>>,
     pub original_label: Option<&'static str>,
@@ -121,7 +120,7 @@ mod tests {
         fs::write("two words.txt", "one\ntwo words\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "second"]);
-        let mut app = crate::prompt_command("log", &crate::git::Cancel::default()).unwrap();
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
         press(&mut app, KeyCode::Down);
         assert_eq!(app.selected, 1);
         let command = |app: &mut App, text: &str| {
@@ -216,7 +215,7 @@ mod tests {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
         repository();
-        let mut app = crate::prompt_command("log", &crate::git::Cancel::default()).unwrap();
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
         switch(&mut app, View::Branches);
         switch(&mut app, View::StatusLog);
         app.show_wrap = false;
@@ -242,7 +241,7 @@ mod tests {
         // keeps session settings changed meanwhile.
         app.show_wrap = true;
         for _ in 0..10 {
-            if app.views.previous_command.is_none() && !app.has_reference_back() {
+            if app.previous_command.is_none() && !app.has_reference_back() {
                 break;
             }
             press(&mut app, KeyCode::Esc);
@@ -258,7 +257,7 @@ mod tests {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
         repository();
-        let mut app = crate::prompt_command("log", &crate::git::Cancel::default()).unwrap();
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
         for c in ":grep base".chars() {
             press(&mut app, KeyCode::Char(c));
         }
@@ -529,7 +528,8 @@ mod tests {
         git(&["commit", "-qam", "remove branch test"]);
         let tip = git(&["rev-parse", "HEAD"]);
 
-        let mut app = crate::blame::load_app(&["feature^".into(), "file.txt".into()]).unwrap();
+        let mut app =
+            crate::blame::load_app(&["feature^".into(), "file.txt".into()], None).unwrap();
         crate::initialize_views(&mut app, crate::Command::Blame, &[]);
         app.selected = 1;
         assert_eq!(app.commits[app.selected].hash, shared);
@@ -602,7 +602,8 @@ mod tests {
 
         // A commit already displayed should remain an exact match.
         git(&["branch", "landmark", &unique]);
-        let mut exact = crate::blame::load_app(&["feature^".into(), "file.txt".into()]).unwrap();
+        let mut exact =
+            crate::blame::load_app(&["feature^".into(), "file.txt".into()], None).unwrap();
         crate::initialize_views(&mut exact, crate::Command::Blame, &[]);
         exact.selected = 2;
         switch(&mut exact, View::Branches);
@@ -621,7 +622,7 @@ mod tests {
         let abandoned = git(&["rev-parse", "HEAD"]);
         git(&["checkout", "-q", "-"]);
         git(&["branch", "-D", "abandoned"]);
-        let mut app = crate::blame::load_app(&[abandoned, "file.txt".into()]).unwrap();
+        let mut app = crate::blame::load_app(&[abandoned, "file.txt".into()], None).unwrap();
         crate::initialize_views(&mut app, crate::Command::Blame, &[]);
         let mut branches = View::Branches.load().unwrap();
         branches.watch = false;
