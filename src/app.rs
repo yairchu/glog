@@ -4823,6 +4823,10 @@ impl App {
             self.jump_to_line(value);
             return;
         }
+        if matches!(value, "q" | "quit") {
+            self.quit = true;
+            return;
+        }
         self.histories.commands.record(value);
         match crate::prompt_help(value) {
             Some(Ok(text)) => {

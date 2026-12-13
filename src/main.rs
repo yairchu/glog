@@ -134,6 +134,14 @@ fn prompt_help(value: &str) -> Option<Result<String, String>> {
 /// Load a command typed at the prompt, stopping early once `cancel` fires.
 fn prompt_command(value: &str, cancel: &git::Cancel) -> Result<Box<App>, String> {
     let args = shell_words::split(value).map_err(|e| e.to_string())?;
+    // Unlike on the command line, Log isn't implied, so a mistyped command
+    // or `:q` from other pagers isn't taken as a revision.
+    if named_command(&args).is_none() {
+        let typed = args.first().map_or(value, String::as_str);
+        return Err(format!(
+            "Unknown command {typed}; type help to list commands"
+        ));
+    }
     match launch(&args, false, cancel)? {
         Launch::Interactive(app) => Ok(app),
         Launch::Empty(message) => Err(message.into()),
@@ -341,33 +349,40 @@ fn exit_on_esc_option(command: Command, args: &[String]) -> (bool, Vec<String>) 
     (enabled, args)
 }
 
+/// The command arguments name, defaulting to Log as on the command line.
 fn parse_command(args: &[String]) -> (Command, &[String]) {
+    named_command(args).unwrap_or((Command::Log, args))
+}
+
+/// The command arguments begin by naming, if any.
+fn named_command(args: &[String]) -> Option<(Command, &[String])> {
     if args
         .get(..3)
         .is_some_and(|prefix| prefix == ["gh", "search", "code"])
     {
-        return (Command::GithubSearch, &args[3..]);
+        return Some((Command::GithubSearch, &args[3..]));
     }
     if args
         .get(..3)
         .is_some_and(|prefix| prefix == ["gh", "repo", "read-file"])
     {
-        return (Command::GithubReadFile, &args[3..]);
+        return Some((Command::GithubReadFile, &args[3..]));
     }
-    match args.first().map(String::as_str) {
-        Some("reflog") => (Command::Reflog, &args[1..]),
-        Some("blame") => (Command::Blame, &args[1..]),
-        Some("stash") => (Command::Stash, &args[1..]),
-        Some("branch") => (Command::Branch, &args[1..]),
-        Some("bisect") => (Command::Bisect, &args[1..]),
-        Some("status") => (Command::Status, &args[1..]),
-        Some("show") => (Command::Show, &args[1..]),
-        Some("diff") => (Command::Diff, &args[1..]),
-        Some("range-diff") => (Command::RangeDiff, &args[1..]),
-        Some("grep") => (Command::Grep, &args[1..]),
-        Some("log") => (Command::Log, &args[1..]),
-        _ => (Command::Log, args),
-    }
+    let command = match args.first().map(String::as_str)? {
+        "reflog" => Command::Reflog,
+        "blame" => Command::Blame,
+        "stash" => Command::Stash,
+        "branch" => Command::Branch,
+        "bisect" => Command::Bisect,
+        "status" => Command::Status,
+        "show" => Command::Show,
+        "diff" => Command::Diff,
+        "range-diff" => Command::RangeDiff,
+        "grep" => Command::Grep,
+        "log" => Command::Log,
+        _ => return None,
+    };
+    Some((command, &args[1..]))
 }
 
 fn start_terminal() -> io::Result<Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>> {
