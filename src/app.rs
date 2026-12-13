@@ -6961,4 +6961,42 @@ mod tests {
             );
         }
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_a_loading_command_stops_its_git_process() {
+        use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
+        use std::time::Duration;
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        // Git grep waits to read its patterns until the pipe has a writer.
+        let patterns = directory.path().join(".git/patterns");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&patterns)
+            .status()
+            .unwrap()
+            .success());
+
+        let mut app = App::new(Vec::new());
+        app.command_input = Some(format!("grep -f '{}'", patterns.display()).into());
+        app.submit_command();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(app.cancel_command());
+        std::thread::sleep(Duration::from_millis(200));
+
+        // Opening the pipe to write waits for a reader, which only a
+        // running git grep would be.
+        let (opened, waiting) = std::sync::mpsc::channel();
+        let writer = patterns.clone();
+        std::thread::spawn(move || {
+            let _ = opened.send(std::fs::OpenOptions::new().write(true).open(writer));
+        });
+        let still_running = waiting.recv_timeout(Duration::from_secs(1)).is_ok();
+        if !still_running {
+            // Release the waiting writer.
+            drop(std::fs::File::open(&patterns));
+        }
+        assert!(!still_running, "git grep kept running after cancelling");
+    }
 }
