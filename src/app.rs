@@ -62,6 +62,11 @@ struct SearchableShowLine<'a> {
 struct HunkSearch {
     reverse: bool,
     cached_scopes: bool,
+    /// The line the search starts after, as a route and source line.
+    origin: (Vec<Vec<u8>>, usize),
+    /// The header to recheck once its file's breadcrumbs resolve, so that
+    /// each batch continues where the last one stopped.
+    resume: Option<(Vec<Vec<u8>>, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -4948,11 +4953,25 @@ impl App {
     pub fn next_match(&mut self, reverse: bool) {
         self.cancel_quote_search();
         if self.mode == Mode::Show && self.search.is_some() {
-            let pending = self.pending_hunk_search.get_or_insert(HunkSearch {
-                reverse,
-                cached_scopes: false,
-            });
-            pending.reverse = reverse;
+            if self.pending_hunk_search.is_none() {
+                let previous = self.search_match.filter(|(mode, _)| *mode == Mode::Show);
+                let origin = previous
+                    .and(self.show_search_location.clone())
+                    .unwrap_or_else(|| {
+                        self.show_location(previous.map_or(self.show_cursor, |(_, index)| index))
+                    });
+                self.pending_hunk_search = Some(HunkSearch {
+                    reverse,
+                    cached_scopes: false,
+                    origin,
+                    resume: None,
+                });
+            }
+            let pending = self.pending_hunk_search.as_mut().unwrap();
+            if pending.reverse != reverse {
+                pending.reverse = reverse;
+                pending.resume = None;
+            }
             self.poll_hunk_search();
         } else {
             self.find_match(reverse);
@@ -4983,25 +5002,20 @@ impl App {
         let Some(query) = self.search.as_ref().map(|text| text.to_lowercase()) else {
             return false;
         };
-        let previous = self.search_match.filter(|(mode, _)| *mode == Mode::Show);
-        let (route, source) = previous
-            .and(self.show_search_location.clone())
-            .unwrap_or_else(|| {
-                self.show_location(previous.map_or(self.show_cursor, |(_, index)| index))
-            });
         const FILES_PER_BATCH: usize = 4;
         let mut remaining = FILES_PER_BATCH;
-        let mut checked = 0;
         loop {
             let lines = self.searchable_show_lines();
-            let start = lines
-                .iter()
-                .position(|line| line.route == route && line.source == source)
-                .unwrap_or(0);
+            let find = |(route, source): &(Vec<Vec<u8>>, usize)| {
+                lines
+                    .iter()
+                    .position(|line| line.route == *route && line.source == *source)
+            };
+            let start = find(&search.origin).unwrap_or(0);
+            let resume = search.resume.as_ref().and_then(find);
             let next = crate::pager::search_order(lines.len(), start, search.reverse)
-                .enumerate()
-                .skip(checked)
-                .find_map(|(step, index)| {
+                .skip_while(|&index| resume.is_some_and(|resume| index != resume))
+                .find_map(|index| {
                     let line = &lines[index];
                     let plain = crate::ansi::plain(line.text);
                     let pending = line
@@ -5011,10 +5025,12 @@ impl App {
                         })
                         .map(|(file, _)| file);
                     (pending.is_some() || plain.to_lowercase().contains(&query))
-                        .then(|| (step, line.route.clone(), line.source, pending))
+                        .then(|| (line.route.clone(), line.source, pending))
                 });
             match next {
-                Some((step, route, _, Some(file))) => {
+                Some((route, source, Some(file))) => {
+                    // Recheck this header with its resolved breadcrumb.
+                    search.resume = Some((route.clone(), source));
                     if remaining == 0 {
                         self.pending_hunk_search = Some(search);
                         return false;
@@ -5022,14 +5038,12 @@ impl App {
                     self.cache_search_scopes(&route, file);
                     search.cached_scopes = true;
                     remaining -= 1;
-                    // Recheck this header with its resolved breadcrumb.
-                    checked = step;
                 }
                 found => {
                     if search.cached_scopes {
                         self.update_search_scope_rows();
                     }
-                    if let Some((_, route, source, _)) = found {
+                    if let Some((route, source, _)) = found {
                         if let Some(visible) = self.reveal_show_location(&route, source) {
                             self.show_cursor = visible;
                             self.search_match = Some((Mode::Show, visible));
