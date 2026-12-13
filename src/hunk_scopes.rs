@@ -541,6 +541,22 @@ mod tests {
     }
 
     #[test]
+    fn markdown_hunks_keep_breadcrumbs_despite_invalid_utf8() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        let source = b"## Setup\n\nCaf\xe9 menu\n\nBefore\n";
+        std::fs::write("guide.md", source).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write("guide.md", b"## Setup\n\nCaf\xe9 menu\n\nAfter\n").unwrap();
+
+        let headers = resolved_headers(git::load_diff_app(&[]).unwrap());
+        assert_eq!(headers.len(), 1, "{headers:?}");
+        assert!(headers[0].ends_with("## Setup"), "{headers:?}");
+    }
+
+    #[test]
     fn reopening_a_patch_in_stat_mode_keeps_its_resolved_breadcrumb() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
