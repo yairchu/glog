@@ -120,6 +120,9 @@ pub struct View {
     rows: Vec<Row>,
     counts: Vec<(usize, usize)>, // visible files and matches beneath each node
     collapsed: HashSet<usize>,
+    /// Set by folding all, so groups that streamed results make foldable
+    /// arrive folded like the rest.
+    fold_all: bool,
     hidden: BTreeSet<Vec<u8>>,
     /// Files per extension, for the filter controls.
     extensions: BTreeMap<Vec<u8>, usize>,
@@ -903,6 +906,7 @@ impl View {
             rows: Vec::new(),
             counts: Vec::new(),
             collapsed: HashSet::new(),
+            fold_all: false,
             hidden: BTreeSet::new(),
             cursor: 0,
             offset: 0,
@@ -1040,6 +1044,13 @@ impl View {
         if files.is_empty() && !self.nodes.is_empty() {
             return;
         }
+        let foldable: Vec<_> = if self.fold_all {
+            (0..self.nodes.len())
+                .map(|node| self.foldable(node))
+                .collect()
+        } else {
+            Vec::new()
+        };
         for file in files {
             let key = (file.source, file.path.clone());
             if let Some(&(index, header)) = self.file_nodes.get(&key) {
@@ -1084,6 +1095,18 @@ impl View {
             self.files.push(file);
         }
         self.rebuild();
+        if self.fold_all {
+            let len = self.collapsed.len();
+            self.collapsed.extend(
+                (0..self.nodes.len())
+                    .filter(|&node| !foldable.get(node).copied().unwrap_or(false))
+                    .filter(|&node| self.foldable(node))
+                    .collect::<Vec<_>>(),
+            );
+            if self.collapsed.len() != len {
+                self.rebuild();
+            }
+        }
         self.highlight_new_files();
     }
     fn visible_rows(&self, expanded: bool) -> Vec<Row> {
@@ -1204,10 +1227,11 @@ impl View {
                 let groups: Vec<_> = (0..self.nodes.len())
                     .filter(|node| self.foldable(*node))
                     .collect();
-                if groups.iter().all(|node| self.collapsed.contains(node)) {
-                    self.collapsed.clear();
-                } else {
+                self.fold_all = !groups.iter().all(|node| self.collapsed.contains(node));
+                if self.fold_all {
                     self.collapsed.extend(groups);
+                } else {
+                    self.collapsed.clear();
                 }
             }
             Action::HideExtension => {
