@@ -4736,14 +4736,15 @@ impl App {
         {
             return;
         }
-        if self.has_show_reference_back() {
+        // Status leads to its Log, whatever the Log was reached through.
+        if self.mode == Mode::Status && !self.status_escape_goes_back() {
+            self.switch_mode();
+        } else if self.has_show_reference_back() {
             self.reference_back();
         } else if self.mode == Mode::Show && self.has_log_view() {
             self.switch_mode();
         } else if self.history == History::Blame && self.has_blame_back() {
             self.blame_back();
-        } else if self.mode == Mode::Status && !self.status_escape_goes_back() {
-            self.switch_mode();
         } else if self.has_reference_back() {
             self.reference_back();
         } else if let Some(mut previous) = self.views.previous_command.take() {
