@@ -7,43 +7,89 @@ use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator};
 
 use crate::{ansi, blame, git, hunk};
 
-fn grammar(path: &[u8]) -> Option<(Language, std::borrow::Cow<'static, str>)> {
+/// A parser language with its compiled tags query.
+struct Grammar {
+    language: Language,
+    query: Query,
+    python: bool,
+}
+
+/// The grammar for a path, compiled once per language since compiling a
+/// tags query takes long enough to stall drawing.
+fn grammar(path: &[u8]) -> Option<&'static Grammar> {
+    use tree_sitter_typescript::{LANGUAGE_TSX, LANGUAGE_TYPESCRIPT};
     let path = git::raw_path(path);
-    let extension = path.extension()?.to_str()?;
-    let (grammar, tags) = match extension {
-        "py" | "pyi" => (tree_sitter_python::LANGUAGE, tree_sitter_python::TAGS_QUERY),
-        "rs" => (tree_sitter_rust::LANGUAGE, tree_sitter_rust::TAGS_QUERY),
+    // The first part names the grammar in the cache.
+    let (id, language, tags) = match path.extension()?.to_str()? {
+        "py" | "pyi" => (
+            "python",
+            tree_sitter_python::LANGUAGE,
+            tree_sitter_python::TAGS_QUERY,
+        ),
+        "rs" => (
+            "rust",
+            tree_sitter_rust::LANGUAGE,
+            tree_sitter_rust::TAGS_QUERY,
+        ),
         "js" | "jsx" | "mjs" | "cjs" => (
+            "javascript",
             tree_sitter_javascript::LANGUAGE,
             tree_sitter_javascript::TAGS_QUERY,
         ),
         "ts" | "mts" | "cts" => (
-            tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+            "typescript",
+            LANGUAGE_TYPESCRIPT,
             tree_sitter_typescript::TAGS_QUERY,
         ),
-        "tsx" => (
-            tree_sitter_typescript::LANGUAGE_TSX,
-            tree_sitter_typescript::TAGS_QUERY,
+        "tsx" => ("tsx", LANGUAGE_TSX, tree_sitter_typescript::TAGS_QUERY),
+        "go" => ("go", tree_sitter_go::LANGUAGE, tree_sitter_go::TAGS_QUERY),
+        "java" => (
+            "java",
+            tree_sitter_java::LANGUAGE,
+            tree_sitter_java::TAGS_QUERY,
         ),
-        "go" => (tree_sitter_go::LANGUAGE, tree_sitter_go::TAGS_QUERY),
-        "java" => (tree_sitter_java::LANGUAGE, tree_sitter_java::TAGS_QUERY),
-        "c" | "h" => (tree_sitter_c::LANGUAGE, tree_sitter_c::TAGS_QUERY),
-        "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => {
-            (tree_sitter_cpp::LANGUAGE, tree_sitter_cpp::TAGS_QUERY)
-        }
-        "rb" => (tree_sitter_ruby::LANGUAGE, tree_sitter_ruby::TAGS_QUERY),
+        "c" | "h" => ("c", tree_sitter_c::LANGUAGE, tree_sitter_c::TAGS_QUERY),
+        "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => (
+            "cpp",
+            tree_sitter_cpp::LANGUAGE,
+            tree_sitter_cpp::TAGS_QUERY,
+        ),
+        "rb" => (
+            "ruby",
+            tree_sitter_ruby::LANGUAGE,
+            tree_sitter_ruby::TAGS_QUERY,
+        ),
         "cs" => (
+            "c_sharp",
             tree_sitter_c_sharp::LANGUAGE,
             tree_sitter_c_sharp::TAGS_QUERY,
         ),
         _ => return None,
     };
-    let tags = if matches!(extension, "ts" | "mts" | "cts" | "tsx") {
-        format!("{}\n{tags}", tree_sitter_javascript::TAGS_QUERY).into()
+    type Cache = Vec<(&'static str, Option<&'static Grammar>)>;
+    static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(Vec::new());
+    let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(&(_, cached)) = cache.iter().find(|(cached, _)| *cached == id) {
+        return cached;
+    }
+    let language = Language::from(language);
+    let query = if matches!(id, "typescript" | "tsx") {
+        Query::new(
+            &language,
+            &format!("{}\n{tags}", tree_sitter_javascript::TAGS_QUERY),
+        )
     } else {
-        tags.into()
+        Query::new(&language, tags)
     };
-    Some((grammar.into(), tags))
+    let compiled = query.ok().map(|query| {
+        &*Box::leak(Box::new(Grammar {
+            language,
+            query,
+            python: id == "python",
+        }))
+    });
+    cache.push((id, compiled));
+    compiled
 }
 
 struct Definition {
@@ -71,15 +117,17 @@ fn definition_extent(node: tree_sitter::Node) -> tree_sitter::Node {
     node
 }
 
-fn definitions(source: &[u8], language: &Language, tags: &str) -> Option<Vec<Definition>> {
+fn definitions(source: &[u8], grammar: &Grammar) -> Option<Vec<Definition>> {
+    let Grammar {
+        language, query, ..
+    } = grammar;
     let mut parser = Parser::new();
     parser.set_language(language).ok()?;
     let tree = parser.parse(source, None)?;
-    let query = Query::new(language, tags).ok()?;
     let captures = query.capture_names();
     let name_capture = query.capture_index_for_name("name");
     let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(&query, tree.root_node(), source);
+    let mut matches = cursor.matches(query, tree.root_node(), source);
     let mut definitions = Vec::new();
     while let Some(found) = matches.next() {
         for capture in found.captures {
@@ -299,9 +347,9 @@ pub(crate) fn headers(
                     true,
                 ));
             }
-            let (language, tags) = grammar(&path)?;
-            let scopes = definitions(&source, &language, &tags)?;
-            Some((scopes, language.name() == Some("python"), false))
+            let grammar = grammar(&path)?;
+            let scopes = definitions(&source, grammar)?;
+            Some((scopes, grammar.python, false))
         });
         let Some((scopes, python, is_markdown)) = scopes else {
             previous_markdown_path.clear();
@@ -640,8 +688,7 @@ mod tests {
 
     /// Labels of the definitions enclosing a 1-based line of a source file.
     fn labels_at(path: &str, source: &str, line: usize) -> Vec<String> {
-        let (language, query) = grammar(path.as_bytes()).unwrap();
-        definitions(source.as_bytes(), &language, &query)
+        definitions(source.as_bytes(), grammar(path.as_bytes()).unwrap())
             .unwrap()
             .into_iter()
             .filter(|scope| scope.start <= line && line <= scope.end)
