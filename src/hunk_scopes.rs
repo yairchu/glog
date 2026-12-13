@@ -158,11 +158,11 @@ fn definitions(source: &[u8], grammar: &Grammar) -> Option<Vec<Definition>> {
                 .map_or(node.start_byte(), |name| {
                     name.node.start_byte() - name.node.start_position().column
                 });
-            let first_line = std::str::from_utf8(&source[label_start..node.end_byte()])
-                .unwrap_or_default()
-                .lines()
+            let label_line = source[label_start..node.end_byte()]
+                .split(|&byte| byte == b'\n')
                 .next()
-                .unwrap_or_default()
+                .unwrap_or_default();
+            let first_line = String::from_utf8_lossy(label_line)
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
