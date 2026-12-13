@@ -242,7 +242,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             } else {
                 ""
             };
-            format!("↑/k ↓/j  e edit  Enter show/fold  s summary  U stats unit  C code stats  Shift-←/→ commit{pan}  Tab Log  Esc Log  Ctrl-L redraw · WATCH")
+            let log = if app.status_escape_goes_back() {
+                "Tab Log"
+            } else {
+                "Tab/Esc Log"
+            };
+            format!("↑/k ↓/j  e edit  Enter show/fold  s summary  U stats unit  C code stats  Shift-←/→ commit{pan}  {log}  Ctrl-L redraw · WATCH")
         })
     } else if let Some(message) = app.message() {
         message.to_owned()
@@ -309,6 +314,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 "  Esc back  Backspace return"
             } else {
                 "  Esc back"
+            }
+        } else if app.mode == Mode::Status && app.has_reference_back() {
+            if app.status_escape_goes_back() {
+                "  Esc/Backspace back"
+            } else {
+                "  Backspace back"
             }
         } else if app.has_reference_back()
             || (app.history == History::Blame && app.has_blame_back())

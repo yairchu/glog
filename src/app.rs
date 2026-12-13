@@ -4100,6 +4100,13 @@ impl App {
         !self.log_back.is_empty() || self.reference_back.is_some()
     }
 
+    /// Whether Escape in Status returns along followed references rather
+    /// than switching to Log, as Tab does. Only callers that exit on Escape
+    /// want it to unwind instead.
+    pub fn status_escape_goes_back(&self) -> bool {
+        self.exit_on_esc && self.has_reference_back()
+    }
+
     pub fn has_show_reference_back(&self) -> bool {
         self.followed_show_reference
     }
@@ -4735,10 +4742,10 @@ impl App {
             self.switch_mode();
         } else if self.history == History::Blame && self.has_blame_back() {
             self.blame_back();
+        } else if self.mode == Mode::Status && !self.status_escape_goes_back() {
+            self.switch_mode();
         } else if self.has_reference_back() {
             self.reference_back();
-        } else if self.mode == Mode::Status {
-            self.switch_mode();
         } else if let Some(mut previous) = self.views.previous_command.take() {
             self.transfer_terminal(&mut previous);
             *self = *previous;
