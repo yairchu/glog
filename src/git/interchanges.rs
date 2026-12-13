@@ -421,7 +421,8 @@ mod tests {
 
     /// The request to mark the Log of `args`.
     fn request(args: &[String]) -> super::Request {
-        let (commits, sources) = crate::git::read_log_sources_at(args, None).unwrap();
+        let (commits, sources) =
+            crate::git::read_log_sources_at(args, None, &crate::git::Cancel::default()).unwrap();
         super::Pending::new(args, sources, None, &commits)
             .request
             .take()

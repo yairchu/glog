@@ -604,7 +604,15 @@ pub fn load_log_at(
     user_args: &[String],
     repository: Option<&Repository>,
 ) -> Result<LoadedLog, String> {
-    let (commits, sources) = read_log_sources_at(user_args, repository)?;
+    load_log_cancellable(user_args, repository, &Cancel::default())
+}
+
+pub(crate) fn load_log_cancellable(
+    user_args: &[String],
+    repository: Option<&Repository>,
+    cancel: &Cancel,
+) -> Result<LoadedLog, String> {
+    let (commits, sources) = read_log_sources_at(user_args, repository, cancel)?;
     let interchanges = (!commits.is_empty())
         .then(|| interchanges::Pending::new(user_args, sources, repository, &commits));
     Ok(LoadedLog {
@@ -618,22 +626,24 @@ fn read_log_at(
     user_args: &[String],
     repository: Option<&Repository>,
 ) -> Result<Vec<Commit>, String> {
-    Ok(read_log_sources_at(user_args, repository)?.0)
+    Ok(read_log_sources_at(user_args, repository, &Cancel::default())?.0)
 }
 
 fn read_log_sources_at(
     user_args: &[String],
     repository: Option<&Repository>,
+    cancel: &Cancel,
 ) -> Result<(Vec<Commit>, HashSet<String>), String> {
-    let output = log_command(user_args, repository)?
-        .output()
-        .map_err(|error| {
+    cancel.check()?;
+    let output =
+        output_cancellable(&mut log_command(user_args, repository)?, cancel).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 "git executable not found".to_owned()
             } else {
                 format!("could not run git log: {error}")
             }
         })?;
+    cancel.check()?;
     let (mut commits, sources) = if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if stderr.contains("does not have any commits yet")
@@ -668,7 +678,9 @@ fn read_log_sources_at(
     for commit in &mut commits {
         commit.traversal = traversal;
     }
-    empty_commits::mark(&mut commits, repository);
+    cancel.check()?;
+    empty_commits::mark(&mut commits, repository, cancel);
+    cancel.check()?;
     Ok((commits, sources))
 }
 
@@ -688,7 +700,7 @@ pub(crate) fn load_revisions(
     let output =
         pipe_through(&mut command, input.as_bytes()).ok_or("could not read commit metadata")?;
     let mut commits = parse_log(&output)?;
-    empty_commits::mark(&mut commits, None);
+    empty_commits::mark(&mut commits, None, &Cancel::default());
     Ok(commits)
 }
 
@@ -710,6 +722,14 @@ impl Cancel {
     pub(crate) fn is_cancelled(&self) -> bool {
         self.0.lock().unwrap().cancelled
     }
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if self.is_cancelled() {
+            Err("cancelled".into())
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn cancel(&self) {
         let mut state = self.0.lock().unwrap();
         state.cancelled = true;
@@ -826,14 +846,15 @@ pub fn log_ancestry_at(
 /// Watch mode includes one stable working-tree item ahead of committed history.
 #[cfg(test)]
 pub fn load_watch_log() -> Result<Vec<Commit>, String> {
-    Ok(load_log_with_working_tree(&[], &Worktree::current()?)?.commits)
+    Ok(load_log_with_working_tree(&[], &Worktree::current()?, &Cancel::default())?.commits)
 }
 
 pub fn load_log_with_working_tree(
     args: &[String],
     worktree: &Worktree,
+    cancel: &Cancel,
 ) -> Result<LoadedLog, String> {
-    let mut loaded = load_log_at(args, None)?;
+    let mut loaded = load_log_cancellable(args, None, cancel)?;
     let summary = crate::status::working_tree_summary(worktree)?;
     let mut entries = vec![working_tree_commit(&summary)];
     entries.extend(loaded.commits);

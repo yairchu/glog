@@ -202,11 +202,19 @@ impl WatchSource {
     }
 
     pub fn load(&self, repository: Option<&git::Repository>) -> Result<git::LoadedLog, String> {
+        self.load_cancellable(repository, &git::Cancel::default())
+    }
+
+    pub(crate) fn load_cancellable(
+        &self,
+        repository: Option<&git::Repository>,
+        cancel: &git::Cancel,
+    ) -> Result<git::LoadedLog, String> {
         Ok(match self {
             Self::Log { args, worktree, .. } if self.shows_working_tree(repository) => {
-                git::load_log_with_working_tree(args, Self::worktree(worktree)?)?
+                git::load_log_with_working_tree(args, Self::worktree(worktree)?, cancel)?
             }
-            Self::Log { args, .. } => git::load_log_at(args, repository)?,
+            Self::Log { args, .. } => git::load_log_cancellable(args, repository, cancel)?,
             Self::Branches(args) => crate::branches::load_watched(args)?.into(),
             Self::Bisect(args) => crate::bisect::load_app(args)?.commits.into(),
             Self::Stashes(args) => crate::stash::load_app(args)?.commits.into(),

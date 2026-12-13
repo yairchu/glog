@@ -205,8 +205,8 @@ fn launch(
         Command::Diff => git::load_diff_app(command_args),
         Command::RangeDiff => range_diff::load_app(command_args),
         Command::Grep => grep::load_app(command_args, cancel),
-        Command::GithubSearch => github_search::load_app(command_args),
-        Command::GithubReadFile => github_search::load_file_app(command_args),
+        Command::GithubSearch => github_search::load_app(command_args, cancel),
+        Command::GithubReadFile => github_search::load_file_app(command_args, cancel),
         Command::Reflog if startup && io::stdout().is_terminal() => {
             Ok(git::start_reflog_app(command_args))
         }
@@ -220,12 +220,13 @@ fn launch(
         },
         Command::Blame => blame::load_app(command_args, blame_date.as_deref()),
         Command::Log => match &watch_source {
-            Some(source) if watch => source.load(None),
-            _ => git::load_log_at(&git_args, None),
+            Some(source) if watch => source.load_cancellable(None, cancel),
+            _ => git::load_log_cancellable(&git_args, None, cancel),
         }
         .map(App::new),
     };
     let mut app = loaded?;
+    cancel.check()?;
     app.blame_date = blame_date;
     let watch = watch || app.watch;
     initialize_views(&mut app, command, &git_args);
