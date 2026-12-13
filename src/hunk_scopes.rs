@@ -704,6 +704,38 @@ mod tests {
     }
 
     #[test]
+    fn loading_an_untracked_file_cancels_patch_search() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        let source = |value| format!("def function():\n    return {value}\n");
+        let paths: Vec<_> = (0..40).map(|index| format!("file {index:02}.py")).collect();
+        for path in &paths {
+            std::fs::write(path, source(0)).unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        for path in &paths {
+            std::fs::write(path, source(1)).unwrap();
+        }
+        std::fs::write("notes.txt", "untracked\n").unwrap();
+
+        let mut app = git::load_diff_app(&[]).unwrap();
+        app.search = Some("no such text".into());
+        app.repeat_search(false);
+        assert!(app.searching_hunks());
+        // Loading the file shifts the source lines the search continues from.
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text.contains("contents not loaded"))
+            .unwrap();
+        app.toggle_show_file();
+        assert!(!app.show_text.contains("glog-lazy-untracked:"));
+        assert!(!app.searching_hunks());
+    }
+
+    #[test]
     fn python_uses_a_space_only_after_a_displayed_colon() {
         let labels = ["class Example:", "def method(", "def nested():"];
         assert_eq!(
