@@ -3432,27 +3432,58 @@ impl App {
             return;
         }
         let lines: Vec<_> = self.show_text.lines().collect();
-        let repository = self
-            .show_repository()
+        let repository = self.scope_repository();
+        let resolved: Vec<_> = pending
+            .iter()
+            .map(|&file| {
+                (
+                    file,
+                    self.file_scopes(&lines, repository.as_ref(), file, None).0,
+                )
+            })
+            .collect();
+        self.hunk_scopes.extend(resolved);
+    }
+
+    fn scope_repository(&self) -> Option<git::Repository> {
+        self.show_repository()
             .cloned()
-            .or_else(|| git::Repository::main().ok());
-        for file_index in pending {
-            let file = &self.show_files[*file_index];
-            let scopes = repository
-                .as_ref()
-                .zip(self.patch_sides(file).ok())
-                .map(|(repository, sides)| {
-                    crate::hunk_scopes::headers(
-                        &lines[file.start..file.end],
-                        &file.path_bytes,
-                        &sides,
-                        repository,
-                        self.patch_textconv(file),
-                    )
-                })
-                .unwrap_or_default();
-            self.hunk_scopes.insert(*file_index, scopes);
-        }
+            .or_else(|| git::Repository::main().ok())
+    }
+
+    /// Breadcrumb headers of a file's hunks, from the lines of `show_text`.
+    /// See [`crate::hunk_scopes::headers`] for the query.
+    fn file_scopes(
+        &self,
+        lines: &[&str],
+        repository: Option<&git::Repository>,
+        file_index: usize,
+        query: Option<&str>,
+    ) -> (HashMap<usize, String>, bool) {
+        let file = &self.show_files[file_index];
+        repository.zip(self.patch_sides(file).ok()).map_or(
+            (HashMap::new(), true),
+            |(repository, sides)| {
+                crate::hunk_scopes::headers(
+                    &lines[file.start..file.end],
+                    &file.path_bytes,
+                    &sides,
+                    repository,
+                    self.patch_textconv(file),
+                    query,
+                )
+            },
+        )
+    }
+
+    fn nested(&self, route: &[Vec<u8>]) -> &Self {
+        route.iter().fold(self, |app, path| &app.submodules[path])
+    }
+
+    fn nested_mut(&mut self, route: &[Vec<u8>]) -> &mut Self {
+        route
+            .iter()
+            .fold(self, |app, path| app.submodules.get_mut(path).unwrap())
     }
 
     fn update_file_scope_rows(&mut self) -> bool {
@@ -3479,17 +3510,6 @@ impl App {
             }
         }
         changed
-    }
-
-    fn cache_search_scopes(&mut self, route: &[Vec<u8>], file: usize) {
-        if let Some((path, rest)) = route.split_first() {
-            self.submodules
-                .get_mut(path)
-                .unwrap()
-                .cache_search_scopes(rest, file);
-        } else {
-            self.cache_file_scopes(&[file]);
-        }
     }
 
     fn update_search_scope_rows(&mut self) -> bool {
@@ -5051,10 +5071,16 @@ impl App {
         let Some(query) = self.search.as_ref().map(|text| text.to_lowercase()) else {
             return false;
         };
-        const FILES_PER_BATCH: usize = 4;
-        let mut remaining = FILES_PER_BATCH;
-        loop {
+        // Resolving breadcrumbs spawns Git and parses sources, so a poll
+        // stops after a few files or once its time runs out.
+        const MAX_FILES_PER_POLL: usize = 16;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(30);
+        // Breadcrumbs resolved during this poll by route and file, and
+        // whether they are complete enough to cache.
+        let mut resolved: HashMap<_, (HashMap<usize, String>, bool)> = HashMap::new();
+        let outcome = {
             let lines = self.searchable_show_lines();
+            let mut sources = HashMap::new();
             let find = |(route, source): &(Vec<Vec<u8>>, usize)| {
                 lines
                     .iter()
@@ -5062,51 +5088,76 @@ impl App {
             };
             let start = find(&search.origin).unwrap_or(0);
             let resume = search.resume.as_ref().and_then(find);
-            let next = crate::pager::search_order(lines.len(), start, search.reverse)
+            let mut outcome = None;
+            for index in crate::pager::search_order(lines.len(), start, search.reverse)
                 .skip_while(|&index| resume.is_some_and(|resume| index != resume))
-                .find_map(|index| {
-                    let line = &lines[index];
-                    let plain = crate::ansi::plain(line.text);
-                    let pending = line
-                        .unresolved_file
-                        .filter(|&(_, path)| {
-                            plain.starts_with("@@") && crate::hunk_scopes::supports(path)
-                        })
-                        .map(|(file, _)| file);
-                    (pending.is_some() || plain.to_lowercase().contains(&query))
-                        .then(|| (line.route.clone(), line.source, pending))
-                });
-            match next {
-                Some((route, source, Some(file))) => {
-                    // Recheck this header with its resolved breadcrumb.
-                    search.resume = Some((route.clone(), source));
-                    if remaining == 0 {
-                        self.pending_hunk_search = Some(search);
-                        return false;
-                    }
-                    self.cache_search_scopes(&route, file);
-                    search.cached_scopes = true;
-                    remaining -= 1;
-                }
-                found => {
-                    if search.cached_scopes {
-                        self.update_search_scope_rows();
-                    }
-                    if let Some((route, source, _)) = found {
-                        if let Some(visible) = self.reveal_show_location(&route, source) {
-                            self.show_cursor = visible;
-                            self.search_match = Some((Mode::Show, visible));
-                            self.show_search_location = Some((route, source));
-                            self.show_scroll = Some(ShowScroll::Search);
+            {
+                let line = &lines[index];
+                let mut text = line.text;
+                if let Some((file, _)) = line.unresolved_file.filter(|&(_, path)| {
+                    crate::hunk_scopes::supports(path)
+                        && crate::ansi::plain(line.text).starts_with("@@")
+                }) {
+                    let key = (line.route.clone(), file);
+                    if !resolved.contains_key(&key) {
+                        if resolved.len() == MAX_FILES_PER_POLL
+                            || (!resolved.is_empty() && std::time::Instant::now() >= deadline)
+                        {
+                            // Continue from this header next time.
+                            outcome = Some((line.route.clone(), line.source, false));
+                            break;
                         }
-                        self.status = None;
-                    } else {
-                        self.status = Some(format!("Pattern not found: {query}"));
+                        let app = self.nested(&line.route);
+                        let (show_lines, repository) =
+                            sources.entry(line.route.clone()).or_insert_with(|| {
+                                (
+                                    app.show_text.lines().collect::<Vec<_>>(),
+                                    app.scope_repository(),
+                                )
+                            });
+                        let scopes =
+                            app.file_scopes(show_lines, repository.as_ref(), file, Some(&query));
+                        resolved.insert(key.clone(), scopes);
                     }
-                    return true;
+                    let row = line.source - self.nested(&line.route).show_files[file].start;
+                    if let Some(header) = resolved[&key].0.get(&row) {
+                        text = header;
+                    }
+                }
+                if crate::ansi::plain(text).to_lowercase().contains(&query) {
+                    outcome = Some((line.route.clone(), line.source, true));
+                    break;
                 }
             }
+            outcome
+        };
+        for ((route, file), (scopes, complete)) in resolved {
+            // Breadcrumbs skipped for not matching are left for drawing.
+            if complete {
+                self.nested_mut(&route).hunk_scopes.insert(file, scopes);
+                search.cached_scopes = true;
+            }
         }
+        if let Some((route, source, false)) = outcome {
+            search.resume = Some((route, source));
+            self.pending_hunk_search = Some(search);
+            return false;
+        }
+        if search.cached_scopes {
+            self.update_search_scope_rows();
+        }
+        if let Some((route, source, _)) = outcome {
+            if let Some(visible) = self.reveal_show_location(&route, source) {
+                self.show_cursor = visible;
+                self.search_match = Some((Mode::Show, visible));
+                self.show_search_location = Some((route, source));
+                self.show_scroll = Some(ShowScroll::Search);
+            }
+            self.status = None;
+        } else {
+            self.status = Some(format!("Pattern not found: {query}"));
+        }
+        true
     }
 
     fn find_match(&mut self, reverse: bool) {

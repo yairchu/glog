@@ -318,18 +318,46 @@ fn targets(lines: &[&str]) -> Vec<(usize, Option<usize>, usize)> {
 /// scrolling onto them would stall.
 const MAX_SOURCE_BYTES: usize = 1 << 20;
 
+/// Whether a breadcrumb drawn from `source` could contain the lowercase
+/// `query`. Breadcrumbs keep the words of their source lines, so each word
+/// of a match lies within a word of the source, of the lowercase hunk
+/// `headers`, or of a separator or Markdown heading level. Markdown inline
+/// markup joining words, as in `a**b**`, is rare enough to ignore.
+fn could_match(source: &[u8], query: &str, headers: &str) -> bool {
+    let source = String::from_utf8_lossy(source).to_lowercase();
+    query.split_whitespace().all(|word| {
+        word == "/"
+            || word.bytes().all(|byte| byte == b'#')
+            || source.contains(word)
+            || headers.contains(word)
+    })
+}
+
+/// Breadcrumb headers of a file's hunks, keyed by row within the patch.
+/// Given a lowercase query, sources that can hold no breadcrumb matching it
+/// are left unparsed, and the returned flag reports whether none were.
 pub(crate) fn headers(
     lines: &[&str],
     path: &[u8],
     sides: &blame::PatchSides,
     repository: &git::Repository,
     textconv: bool,
-) -> HashMap<usize, String> {
+    query: Option<&str>,
+) -> (HashMap<usize, String>, bool) {
     if !supports(path) {
-        return HashMap::new();
+        return (HashMap::new(), true);
     }
     let mut snapshots = HashMap::new();
     let patch = lines.join("\n");
+    let hunk_headers = query.map(|_| {
+        lines
+            .iter()
+            .map(|line| ansi::plain(line).to_lowercase())
+            .filter(|line| line.starts_with("@@"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let mut complete = true;
     let mut headers = HashMap::new();
     let mut previous_markdown_path: Vec<String> = Vec::new();
     for (row, parent, line) in targets(lines) {
@@ -339,6 +367,12 @@ pub(crate) fn headers(
             let source = blame::snapshot_contents(&version, &path, repository, textconv).ok()?;
             if source.len() > MAX_SOURCE_BYTES || source.contains(&0) {
                 return None;
+            }
+            if let Some((query, hunk_headers)) = query.zip(hunk_headers.as_deref()) {
+                if !could_match(&source, query, hunk_headers) {
+                    complete = false;
+                    return None;
+                }
             }
             if markdown(&path) {
                 return Some((
@@ -409,7 +443,7 @@ pub(crate) fn headers(
         }
         headers.insert(row, header);
     }
-    headers
+    (headers, complete)
 }
 
 fn breadcrumb(labels: &[&str], python: bool) -> String {
@@ -635,7 +669,22 @@ mod tests {
             app.poll_hunk_search();
         }
         assert_eq!(app.message(), Some("Pattern not found: no such text"));
-        assert!(headers(&mut app).into_iter().all(|resolved| resolved));
+
+        // Parsing is skipped only for sources that cannot match, so a match
+        // spanning the hunk header and its breadcrumb is still found.
+        let mut app = git::load_diff_app(&[]).unwrap();
+        app.search = Some("@@ def function".into());
+        app.repeat_search(false);
+        while app.searching_hunks() {
+            app.poll_hunk_search();
+        }
+        let first = app
+            .show_rows
+            .iter()
+            .position(|row| ansi::plain(&row.text).starts_with("@@"));
+        assert_eq!(Some(app.show_cursor), first);
+        let found = ansi::plain(&app.show_rows[app.show_cursor].text);
+        assert!(found.ends_with("@@ def function():"), "{found}");
     }
 
     #[test]
