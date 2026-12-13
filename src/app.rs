@@ -6984,6 +6984,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn quit_from_the_colon_prompt() {
+        for command in ["q", "quit"] {
+            let mut app = App::new(Vec::new());
+            app.command_input = Some(command.into());
+            app.submit_command();
+            assert!(app.quit, ":{command} quits");
+            assert!(!app.loading_command());
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn cancelling_a_loading_command_stops_its_git_process() {

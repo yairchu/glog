@@ -585,6 +585,15 @@ mod tests {
     }
 
     #[test]
+    fn prompt_commands_are_named_explicitly() {
+        let cancel = git::Cancel::default();
+        let error = prompt_command("HEAD~3", &cancel).err().unwrap();
+        assert!(error.contains("HEAD~3"), "{error}");
+        let error = prompt_command("--author=Alex", &cancel).err().unwrap();
+        assert!(error.contains("--author=Alex"), "{error}");
+    }
+
+    #[test]
     fn clicks_after_a_wheel_burst_wait_for_the_scrolled_frame() {
         use event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
         let mut app = App::new(Vec::new());
