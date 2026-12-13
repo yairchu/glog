@@ -2078,6 +2078,32 @@ mod tests {
     }
 
     #[test]
+    fn files_streamed_after_folding_all_arrive_folded() {
+        let directory = TestDirectory::new();
+        let mut view = fixture(directory.path());
+        view.action(Action::FoldAll);
+        let mut parser = Parser::new(
+            git::Repository::checked_out(directory.path().to_owned()),
+            vec![Source::Worktree],
+        );
+        let mut files = parser
+            .feed(b"plain\0\x32\0needle six\nlib/d.rs\0\x31\0needle seven\nlib/d.rs\0\x32\0needle eight\n")
+            .unwrap();
+        files.extend(parser.finish().unwrap());
+        view.extend(files);
+        let shown: Vec<_> = view
+            .rows
+            .iter()
+            .filter_map(|row| match view.nodes[row.node].kind {
+                Kind::Match { file, hit } => Some(view.files[file].hits[hit].text.to_string()),
+                _ => None,
+            })
+            .collect();
+        // Single matches stay visible since there is nothing to fold.
+        assert_eq!(shown, ["needle four"]);
+    }
+
+    #[test]
     fn filtered_single_file_folders_keep_explicit_fold_controls_and_state() {
         let directory = TestDirectory::new();
         let mut view = fixture(directory.path());
