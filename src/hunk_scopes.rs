@@ -687,8 +687,8 @@ mod tests {
     }
 
     /// Labels of the definitions enclosing a 1-based line of a source file.
-    fn labels_at(path: &str, source: &str, line: usize) -> Vec<String> {
-        definitions(source.as_bytes(), grammar(path.as_bytes()).unwrap())
+    fn labels_at(path: &str, source: impl AsRef<[u8]>, line: usize) -> Vec<String> {
+        definitions(source.as_ref(), grammar(path.as_bytes()).unwrap())
             .unwrap()
             .into_iter()
             .filter(|scope| scope.start <= line && line <= scope.end)
@@ -730,6 +730,12 @@ mod tests {
     fn labels_collapse_tabs_in_signatures() {
         let source = "static\tint\tadd(void) {\n\treturn 1;\n}\n";
         assert_eq!(labels_at("add.c", source, 2), ["static int add(void) {"]);
+    }
+
+    #[test]
+    fn labels_ignore_invalid_utf8_in_definition_bodies() {
+        let source = b"int parse(void) {\n    /* caf\xe9 */\n    return 1;\n}\n";
+        assert_eq!(labels_at("parse.c", source, 3), ["int parse(void) {"]);
     }
 
     #[test]
