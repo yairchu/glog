@@ -335,6 +335,45 @@ mod tests {
     }
 
     #[test]
+    fn escape_in_status_after_following_a_show_reference_switches_to_log() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        git(&["commit", "--allow-empty", "-qm", "second"]);
+        fs::write("file.txt", "dirty\n").unwrap();
+        let mut app = View::StatusLog.load().unwrap();
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode, Mode::Log);
+        let base = app
+            .commits
+            .iter()
+            .position(|commit| commit.subject == "base")
+            .unwrap();
+        let hash = app.commits[base].hash.clone();
+        app.selected = base - 1;
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Show);
+        app.follow_reference(&hash);
+        assert!(app.has_show_reference_back());
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode, Mode::Log);
+        press(&mut app, KeyCode::Home);
+        assert_eq!(
+            app.commits[app.selected].kind,
+            crate::git::CommitKind::WorkingTree
+        );
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Status);
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Log);
+        assert_eq!(
+            app.commits[app.selected].kind,
+            crate::git::CommitKind::WorkingTree
+        );
+    }
+
+    #[test]
     fn switching_to_clean_status_log_resolves_autosquash_links() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
