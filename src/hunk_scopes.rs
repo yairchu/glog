@@ -376,7 +376,7 @@ pub(crate) fn headers(
             }
             if markdown(&path) {
                 return Some((
-                    markdown_definitions(std::str::from_utf8(&source).ok()?),
+                    markdown_definitions(&String::from_utf8_lossy(&source)),
                     false,
                     true,
                 ));
