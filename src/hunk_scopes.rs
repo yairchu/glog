@@ -115,7 +115,9 @@ fn definitions(source: &[u8], language: &Language, tags: &str) -> Option<Vec<Def
                 .lines()
                 .next()
                 .unwrap_or_default()
-                .trim();
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             if !first_line.is_empty() && !first_line.chars().any(char::is_control) {
                 definitions.push(Definition {
                     start: node.start_position().row + 1,
