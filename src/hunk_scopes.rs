@@ -317,8 +317,18 @@ pub(crate) fn headers(
                 .zip(&previous_markdown_path)
                 .take_while(|(current, previous)| current.label == **previous)
                 .count();
+            let returned = shared == labels.len() && shared < previous_markdown_path.len();
             previous_markdown_path = labels.iter().map(|scope| scope.label.clone()).collect();
-            shared
+            if returned {
+                // An empty suffix would read as still being in the section
+                // just left, so name the one returned to.
+                labels
+                    .iter()
+                    .rposition(|scope| !scope.hidden)
+                    .unwrap_or(shared)
+            } else {
+                shared
+            }
         } else {
             previous_markdown_path.clear();
             if labels.is_empty() {
