@@ -4854,8 +4854,22 @@ impl App {
         self.pending_command.take().is_some()
     }
 
+    /// Whether a prompt, menu, or help is taking input over the view.
+    fn overlay_open(&self) -> bool {
+        self.command_input.is_some()
+            || self.search_input.is_some()
+            || self.help.is_some()
+            || self.view_menu.is_some()
+            || self.show_link_menu.is_some()
+    }
+
+    /// Enter a loaded command, once no overlay is open: replacing the view
+    /// would discard the overlay's input, and leave it open on the caller.
     pub fn poll_command(&mut self) -> bool {
         use std::sync::mpsc::TryRecvError;
+        if self.overlay_open() {
+            return false;
+        }
         let Some(pending) = self.pending_command.take() else {
             return false;
         };
