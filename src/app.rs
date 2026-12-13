@@ -62,6 +62,11 @@ struct SearchableShowLine<'a> {
 struct HunkSearch {
     reverse: bool,
     cached_scopes: bool,
+    /// The line the search starts after, as a route and source line.
+    origin: (Vec<Vec<u8>>, usize),
+    /// The header to recheck once its file's breadcrumbs resolve, so that
+    /// each batch continues where the last one stopped.
+    resume: Option<(Vec<Vec<u8>>, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -197,11 +202,19 @@ impl WatchSource {
     }
 
     pub fn load(&self, repository: Option<&git::Repository>) -> Result<git::LoadedLog, String> {
+        self.load_cancellable(repository, &git::Cancel::default())
+    }
+
+    pub(crate) fn load_cancellable(
+        &self,
+        repository: Option<&git::Repository>,
+        cancel: &git::Cancel,
+    ) -> Result<git::LoadedLog, String> {
         Ok(match self {
             Self::Log { args, worktree, .. } if self.shows_working_tree(repository) => {
-                git::load_log_with_working_tree(args, Self::worktree(worktree)?)?
+                git::load_log_with_working_tree(args, Self::worktree(worktree)?, cancel)?
             }
-            Self::Log { args, .. } => git::load_log_at(args, repository)?,
+            Self::Log { args, .. } => git::load_log_cancellable(args, repository, cancel)?,
             Self::Branches(args) => crate::branches::load_watched(args)?.into(),
             Self::Bisect(args) => crate::bisect::load_app(args)?.commits.into(),
             Self::Stashes(args) => crate::stash::load_app(args)?.commits.into(),
@@ -406,6 +419,12 @@ pub struct App {
     pub show_message_styles: HashMap<usize, crate::message_format::Ranges>,
     pub visible_show_links: Vec<(ratatui::layout::Rect, crate::commit_links::Target)>,
     reference_back: Option<Box<App>>,
+    /// The view a command typed at the prompt was entered from, for Escape.
+    pub(crate) previous_command: Option<Box<App>>,
+    /// The date style of Blames opened from this view, or None for Git's
+    /// configured one. Views opened from this one inherit it unless their
+    /// command requests another.
+    pub(crate) blame_date: Option<String>,
     followed_show_reference: bool,
     log_back: Vec<LogBookmark>,
     pub visible_log_links: Vec<(ratatui::layout::Rect, LogLink)>,
@@ -555,6 +574,8 @@ impl App {
             show_message_styles: HashMap::new(),
             visible_show_links: Vec::new(),
             reference_back: None,
+            previous_command: None,
+            blame_date: None,
             followed_show_reference: false,
             log_back: Vec::new(),
             visible_log_links: Vec::new(),
@@ -737,7 +758,7 @@ impl App {
         let Some(file) = &self.pending_blame else {
             return true;
         };
-        match file.blame() {
+        match file.blame(self.blame_date.as_deref()) {
             Ok(commits) => {
                 self.commits = commits;
                 self.selected = self.selected.min(self.commits.len().saturating_sub(1));
@@ -2339,7 +2360,7 @@ impl App {
     }
 
     pub fn blame_show_line(&mut self) {
-        self.enter_source_view(self.show_blame(self.show_cursor));
+        self.enter_source_view(self.show_blame(self.show_cursor, self.blame_date.as_deref()));
     }
 
     pub fn open_show_file(&mut self) {
@@ -2378,7 +2399,7 @@ impl App {
             .status_view
             .as_ref()
             .ok_or_else(|| "No file selected".to_owned())
-            .and_then(crate::status::StatusView::blame);
+            .and_then(|view| view.blame(self.blame_date.as_deref()));
         self.enter_source_view(loaded);
     }
 
@@ -2390,7 +2411,8 @@ impl App {
         self.enter_followed(loaded);
     }
 
-    pub(crate) fn show_blame(&self, cursor: usize) -> Result<App, String> {
+    /// Blame the patch line at `cursor` in the `date` style.
+    pub(crate) fn show_blame(&self, cursor: usize, date: Option<&str>) -> Result<App, String> {
         let selected = self.show_file(cursor)?;
         let app = selected.app;
         let repository = match app.show_repository() {
@@ -2404,6 +2426,7 @@ impl App {
             selected.line,
             &selected.file.path_bytes,
             repository,
+            date,
         )
     }
 
@@ -3417,27 +3440,58 @@ impl App {
             return;
         }
         let lines: Vec<_> = self.show_text.lines().collect();
-        let repository = self
-            .show_repository()
+        let repository = self.scope_repository();
+        let resolved: Vec<_> = pending
+            .iter()
+            .map(|&file| {
+                (
+                    file,
+                    self.file_scopes(&lines, repository.as_ref(), file, None).0,
+                )
+            })
+            .collect();
+        self.hunk_scopes.extend(resolved);
+    }
+
+    fn scope_repository(&self) -> Option<git::Repository> {
+        self.show_repository()
             .cloned()
-            .or_else(|| git::Repository::main().ok());
-        for file_index in pending {
-            let file = &self.show_files[*file_index];
-            let scopes = repository
-                .as_ref()
-                .zip(self.patch_sides(file).ok())
-                .map(|(repository, sides)| {
-                    crate::hunk_scopes::headers(
-                        &lines[file.start..file.end],
-                        &file.path_bytes,
-                        &sides,
-                        repository,
-                        self.patch_textconv(file),
-                    )
-                })
-                .unwrap_or_default();
-            self.hunk_scopes.insert(*file_index, scopes);
-        }
+            .or_else(|| git::Repository::main().ok())
+    }
+
+    /// Breadcrumb headers of a file's hunks, from the lines of `show_text`.
+    /// See [`crate::hunk_scopes::headers`] for the query.
+    fn file_scopes(
+        &self,
+        lines: &[&str],
+        repository: Option<&git::Repository>,
+        file_index: usize,
+        query: Option<&str>,
+    ) -> (HashMap<usize, String>, bool) {
+        let file = &self.show_files[file_index];
+        repository.zip(self.patch_sides(file).ok()).map_or(
+            (HashMap::new(), true),
+            |(repository, sides)| {
+                crate::hunk_scopes::headers(
+                    &lines[file.start..file.end],
+                    &file.path_bytes,
+                    &sides,
+                    repository,
+                    self.patch_textconv(file),
+                    query,
+                )
+            },
+        )
+    }
+
+    fn nested(&self, route: &[Vec<u8>]) -> &Self {
+        route.iter().fold(self, |app, path| &app.submodules[path])
+    }
+
+    fn nested_mut(&mut self, route: &[Vec<u8>]) -> &mut Self {
+        route
+            .iter()
+            .fold(self, |app, path| app.submodules.get_mut(path).unwrap())
     }
 
     fn update_file_scope_rows(&mut self) -> bool {
@@ -3464,17 +3518,6 @@ impl App {
             }
         }
         changed
-    }
-
-    fn cache_search_scopes(&mut self, route: &[Vec<u8>], file: usize) {
-        if let Some((path, rest)) = route.split_first() {
-            self.submodules
-                .get_mut(path)
-                .unwrap()
-                .cache_search_scopes(rest, file);
-        } else {
-            self.cache_file_scopes(&[file]);
-        }
     }
 
     fn update_search_scope_rows(&mut self) -> bool {
@@ -3725,6 +3768,9 @@ impl App {
     }
 
     pub fn toggle_show_file(&mut self) {
+        // Loading an untracked file shifts the source lines a pending
+        // search continues from.
+        self.cancel_hunk_search();
         if let Some(crate::summary_paths::Target::Directory(path)) = self
             .show_rows
             .get(self.show_cursor)
@@ -4011,7 +4057,8 @@ impl App {
             self.request_github_file(crate::github_search::Action::Open);
             return;
         }
-        let loaded = self.grep_view.as_ref().and_then(crate::grep::View::open);
+        let date = self.blame_date.as_deref();
+        let loaded = self.grep_view.as_ref().and_then(|view| view.open(date));
         if let Some(loaded) = loaded {
             let loaded = loaded.map(|mut target| {
                 target.search.clone_from(&self.search);
@@ -4093,6 +4140,13 @@ impl App {
 
     pub fn has_reference_back(&self) -> bool {
         !self.log_back.is_empty() || self.reference_back.is_some()
+    }
+
+    /// Whether Escape in Status returns along followed references rather
+    /// than switching to Log, as Tab does. Only callers that exit on Escape
+    /// want it to unwind instead.
+    pub fn status_escape_goes_back(&self) -> bool {
+        self.exit_on_esc && self.has_reference_back()
     }
 
     pub fn has_show_reference_back(&self) -> bool {
@@ -4441,6 +4495,7 @@ impl App {
                 return;
             }
         };
+        target.blame_date.clone_from(&self.blame_date);
         self.hand_over(&mut target);
         target.rebuild_show_rows();
         let mut origin = std::mem::replace(self, target);
@@ -4590,6 +4645,14 @@ impl App {
             return;
         }
         use std::collections::hash_map::Entry;
+        // Views loaded afresh are opened from this one; saved views keep
+        // their own settings.
+        let load = || {
+            view.load().map(|mut app| {
+                app.blame_date.clone_from(&self.blame_date);
+                app
+            })
+        };
         let target = match self.views.saved.entry(view) {
             Entry::Occupied(saved)
                 if branches_from_blame
@@ -4597,14 +4660,14 @@ impl App {
                         || saved.get().mode != Mode::Log) =>
             {
                 // Load first so an error leaves the saved drill-down available.
-                view.load().map(|graph| {
+                load().map(|graph| {
                     let mut review = *saved.remove();
                     review.enter_followed(Ok(graph));
                     review
                 })
             }
             Entry::Occupied(saved) => Ok(*saved.remove()),
-            Entry::Vacant(_) => view.load(),
+            Entry::Vacant(_) => load(),
         };
         let mut target = match target {
             Ok(app) => app,
@@ -4724,7 +4787,10 @@ impl App {
         {
             return;
         }
-        if self.has_show_reference_back() {
+        // Status leads to its Log, whatever the Log was reached through.
+        if self.mode == Mode::Status && !self.status_escape_goes_back() {
+            self.switch_mode();
+        } else if self.has_show_reference_back() {
             self.reference_back();
         } else if self.mode == Mode::Show && self.has_log_view() {
             self.switch_mode();
@@ -4732,10 +4798,8 @@ impl App {
             self.blame_back();
         } else if self.has_reference_back() {
             self.reference_back();
-        } else if self.mode == Mode::Status {
-            self.switch_mode();
-        } else if let Some(mut previous) = self.views.previous_command.take() {
-            self.transfer_terminal(&mut previous);
+        } else if let Some(mut previous) = self.previous_command.take() {
+            self.hand_over(&mut previous);
             *self = *previous;
             self.redraw = true;
         } else if self.exit_on_esc {
@@ -4810,6 +4874,10 @@ impl App {
             self.jump_to_line(value);
             return;
         }
+        if matches!(value, "q" | "quit") {
+            self.quit = true;
+            return;
+        }
         self.histories.commands.record(value);
         match crate::prompt_help(value) {
             Some(Ok(text)) => {
@@ -4822,10 +4890,11 @@ impl App {
             None => {}
         }
         let value = value.to_owned();
+        let blame_date = self.blame_date.clone();
         // Loading may wait on the network or a large repository; keep the
         // current view responsive, and replace any command still loading.
-        self.pending_command = Some(crate::git::BackgroundRead::start(move |_| {
-            crate::prompt_command(&value)
+        self.pending_command = Some(crate::git::BackgroundRead::start(move |cancel| {
+            crate::prompt_command(&value, blame_date.as_deref(), cancel)
         }));
     }
 
@@ -4842,8 +4911,22 @@ impl App {
         self.pending_command.take().is_some()
     }
 
+    /// Whether a prompt, menu, or help is taking input over the view.
+    fn overlay_open(&self) -> bool {
+        self.command_input.is_some()
+            || self.search_input.is_some()
+            || self.help.is_some()
+            || self.view_menu.is_some()
+            || self.show_link_menu.is_some()
+    }
+
+    /// Enter a loaded command, once no overlay is open: replacing the view
+    /// would discard the overlay's input, and leave it open on the caller.
     pub fn poll_command(&mut self) -> bool {
         use std::sync::mpsc::TryRecvError;
+        if self.overlay_open() {
+            return false;
+        }
         let Some(pending) = self.pending_command.take() else {
             return false;
         };
@@ -4862,15 +4945,17 @@ impl App {
         true
     }
 
+    /// Replace this view with a command's, which takes over its view slot,
+    /// keeping it to return to with Escape.
     fn enter_command(&mut self, mut target: Box<App>) {
         self.suspend();
-        self.transfer_terminal(&mut target);
+        self.hand_over(&mut target);
         if let Some(status) = &mut target.status_view {
             status.enable_images(target.images.enabled);
         }
         target.rebuild_show_rows();
         std::mem::swap(self, &mut target);
-        self.views.previous_command = Some(target);
+        self.previous_command = Some(target);
         self.redraw = true;
     }
 
@@ -4948,11 +5033,25 @@ impl App {
     pub fn next_match(&mut self, reverse: bool) {
         self.cancel_quote_search();
         if self.mode == Mode::Show && self.search.is_some() {
-            let pending = self.pending_hunk_search.get_or_insert(HunkSearch {
-                reverse,
-                cached_scopes: false,
-            });
-            pending.reverse = reverse;
+            if self.pending_hunk_search.is_none() {
+                let previous = self.search_match.filter(|(mode, _)| *mode == Mode::Show);
+                let origin = previous
+                    .and(self.show_search_location.clone())
+                    .unwrap_or_else(|| {
+                        self.show_location(previous.map_or(self.show_cursor, |(_, index)| index))
+                    });
+                self.pending_hunk_search = Some(HunkSearch {
+                    reverse,
+                    cached_scopes: false,
+                    origin,
+                    resume: None,
+                });
+            }
+            let pending = self.pending_hunk_search.as_mut().unwrap();
+            if pending.reverse != reverse {
+                pending.reverse = reverse;
+                pending.resume = None;
+            }
             self.poll_hunk_search();
         } else {
             self.find_match(reverse);
@@ -4983,67 +5082,93 @@ impl App {
         let Some(query) = self.search.as_ref().map(|text| text.to_lowercase()) else {
             return false;
         };
-        let previous = self.search_match.filter(|(mode, _)| *mode == Mode::Show);
-        let (route, source) = previous
-            .and(self.show_search_location.clone())
-            .unwrap_or_else(|| {
-                self.show_location(previous.map_or(self.show_cursor, |(_, index)| index))
-            });
-        const FILES_PER_BATCH: usize = 4;
-        let mut remaining = FILES_PER_BATCH;
-        let mut checked = 0;
-        loop {
+        // Resolving breadcrumbs spawns Git and parses sources, so a poll
+        // stops after a few files or once its time runs out.
+        const MAX_FILES_PER_POLL: usize = 16;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(30);
+        // Breadcrumbs resolved during this poll by route and file, and
+        // whether they are complete enough to cache.
+        let mut resolved: HashMap<_, (HashMap<usize, String>, bool)> = HashMap::new();
+        let outcome = {
             let lines = self.searchable_show_lines();
-            let start = lines
-                .iter()
-                .position(|line| line.route == route && line.source == source)
-                .unwrap_or(0);
-            let next = crate::pager::search_order(lines.len(), start, search.reverse)
-                .enumerate()
-                .skip(checked)
-                .find_map(|(step, index)| {
-                    let line = &lines[index];
-                    let plain = crate::ansi::plain(line.text);
-                    let pending = line
-                        .unresolved_file
-                        .filter(|&(_, path)| {
-                            plain.starts_with("@@") && crate::hunk_scopes::supports(path)
-                        })
-                        .map(|(file, _)| file);
-                    (pending.is_some() || plain.to_lowercase().contains(&query))
-                        .then(|| (step, line.route.clone(), line.source, pending))
-                });
-            match next {
-                Some((step, route, _, Some(file))) => {
-                    if remaining == 0 {
-                        self.pending_hunk_search = Some(search);
-                        return false;
-                    }
-                    self.cache_search_scopes(&route, file);
-                    search.cached_scopes = true;
-                    remaining -= 1;
-                    // Recheck this header with its resolved breadcrumb.
-                    checked = step;
-                }
-                found => {
-                    if search.cached_scopes {
-                        self.update_search_scope_rows();
-                    }
-                    if let Some((_, route, source, _)) = found {
-                        if let Some(visible) = self.reveal_show_location(&route, source) {
-                            self.show_cursor = visible;
-                            self.search_match = Some((Mode::Show, visible));
-                            self.show_search_location = Some((route, source));
-                            self.show_scroll = Some(ShowScroll::Search);
+            let mut sources = HashMap::new();
+            let find = |(route, source): &(Vec<Vec<u8>>, usize)| {
+                lines
+                    .iter()
+                    .position(|line| line.route == *route && line.source == *source)
+            };
+            let start = find(&search.origin).unwrap_or(0);
+            let resume = search.resume.as_ref().and_then(find);
+            let mut outcome = None;
+            for index in crate::pager::search_order(lines.len(), start, search.reverse)
+                .skip_while(|&index| resume.is_some_and(|resume| index != resume))
+            {
+                let line = &lines[index];
+                let mut text = line.text;
+                if let Some((file, _)) = line.unresolved_file.filter(|&(_, path)| {
+                    crate::hunk_scopes::supports(path)
+                        && crate::ansi::plain(line.text).starts_with("@@")
+                }) {
+                    let key = (line.route.clone(), file);
+                    if !resolved.contains_key(&key) {
+                        if resolved.len() == MAX_FILES_PER_POLL
+                            || (!resolved.is_empty() && std::time::Instant::now() >= deadline)
+                        {
+                            // Continue from this header next time.
+                            outcome = Some((line.route.clone(), line.source, false));
+                            break;
                         }
-                        self.status = None;
-                    } else {
-                        self.status = Some(format!("Pattern not found: {query}"));
+                        let app = self.nested(&line.route);
+                        let (show_lines, repository) =
+                            sources.entry(line.route.clone()).or_insert_with(|| {
+                                (
+                                    app.show_text.lines().collect::<Vec<_>>(),
+                                    app.scope_repository(),
+                                )
+                            });
+                        let scopes =
+                            app.file_scopes(show_lines, repository.as_ref(), file, Some(&query));
+                        resolved.insert(key.clone(), scopes);
                     }
-                    return true;
+                    let row = line.source - self.nested(&line.route).show_files[file].start;
+                    if let Some(header) = resolved[&key].0.get(&row) {
+                        text = header;
+                    }
+                }
+                if crate::ansi::plain(text).to_lowercase().contains(&query) {
+                    outcome = Some((line.route.clone(), line.source, true));
+                    break;
                 }
             }
+            outcome
+        };
+        for ((route, file), (scopes, complete)) in resolved {
+            // Breadcrumbs skipped for not matching are left for drawing.
+            if complete {
+                self.nested_mut(&route).hunk_scopes.insert(file, scopes);
+                search.cached_scopes = true;
+            }
         }
+        if let Some((route, source, false)) = outcome {
+            search.resume = Some((route, source));
+            self.pending_hunk_search = Some(search);
+            return false;
+        }
+        if search.cached_scopes {
+            self.update_search_scope_rows();
+        }
+        if let Some((route, source, _)) = outcome {
+            if let Some(visible) = self.reveal_show_location(&route, source) {
+                self.show_cursor = visible;
+                self.search_match = Some((Mode::Show, visible));
+                self.show_search_location = Some((route, source));
+                self.show_scroll = Some(ShowScroll::Search);
+            }
+            self.status = None;
+        } else {
+            self.status = Some(format!("Pattern not found: {query}"));
+        }
+        true
     }
 
     fn find_match(&mut self, reverse: bool) {
@@ -6946,5 +7071,54 @@ mod tests {
                 "{action:?}"
             );
         }
+    }
+
+    #[test]
+    fn quit_from_the_colon_prompt() {
+        for command in ["q", "quit"] {
+            let mut app = App::new(Vec::new());
+            app.command_input = Some(command.into());
+            app.submit_command();
+            assert!(app.quit, ":{command} quits");
+            assert!(!app.loading_command());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_a_loading_command_stops_its_git_process() {
+        use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
+        use std::time::Duration;
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        // Git grep waits to read its patterns until the pipe has a writer.
+        let patterns = directory.path().join(".git/patterns");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&patterns)
+            .status()
+            .unwrap()
+            .success());
+
+        let mut app = App::new(Vec::new());
+        app.command_input = Some(format!("grep -f '{}'", patterns.display()).into());
+        app.submit_command();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(app.cancel_command());
+        std::thread::sleep(Duration::from_millis(200));
+
+        // Opening the pipe to write waits for a reader, which only a
+        // running git grep would be.
+        let (opened, waiting) = std::sync::mpsc::channel();
+        let writer = patterns.clone();
+        std::thread::spawn(move || {
+            let _ = opened.send(std::fs::OpenOptions::new().write(true).open(writer));
+        });
+        let still_running = waiting.recv_timeout(Duration::from_secs(1)).is_ok();
+        if !still_running {
+            // Release the waiting writer.
+            drop(std::fs::File::open(&patterns));
+        }
+        assert!(!still_running, "git grep kept running after cancelling");
     }
 }

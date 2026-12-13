@@ -1,7 +1,7 @@
 //! GitHub code results and immutable remote files, using gh's authentication.
 use std::{
     fmt::Write,
-    process::{Command, Stdio},
+    process::Command,
     sync::{mpsc, Arc, OnceLock},
 };
 
@@ -156,21 +156,22 @@ fn search_command(args: &[String]) -> Result<Command, String> {
     Ok(command)
 }
 
-fn gh_output(command: &mut Command) -> Result<std::process::Output, String> {
-    command
-        .stdin(Stdio::null())
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_PAGER", "cat")
-        .output()
-        .map_err(|error| {
-            format!(
-                "Could not run gh; install GitHub CLI and authenticate with gh auth login: {error}"
-            )
-        })
+fn gh_output(command: &mut Command, cancel: &git::Cancel) -> Result<std::process::Output, String> {
+    cancel.check()?;
+    let output = git::output_cancellable(
+        command
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("GH_PAGER", "cat"),
+        cancel,
+    );
+    cancel.check()?;
+    output.map_err(|error| {
+        format!("Could not run gh; install GitHub CLI and authenticate with gh auth login: {error}")
+    })
 }
 
-fn run(command: &mut Command) -> Result<Vec<u8>, String> {
-    let output = gh_output(command)?;
+fn run(command: &mut Command, cancel: &git::Cancel) -> Result<Vec<u8>, String> {
+    let output = gh_output(command, cancel)?;
     successful_stdout(output)
 }
 
@@ -181,8 +182,8 @@ fn successful_stdout(output: std::process::Output) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-pub fn load_app(args: &[String]) -> Result<App, String> {
-    let output = run(&mut search_command(args)?)?;
+pub fn load_app(args: &[String], cancel: &git::Cancel) -> Result<App, String> {
+    let output = run(&mut search_command(args)?, cancel)?;
     app_from_json(&output)
 }
 
@@ -296,7 +297,7 @@ fn gh_path_is_missing_or_directory(stderr: &[u8]) -> bool {
             && first_line.ends_with("\" is a directory; use `gh repo read-dir` instead"))
 }
 
-pub fn load_file_app(args: &[String]) -> Result<App, String> {
+pub fn load_file_app(args: &[String], cancel: &git::Cancel) -> Result<App, String> {
     #[derive(Deserialize)]
     struct Response {
         path: String,
@@ -311,7 +312,7 @@ pub fn load_file_app(args: &[String]) -> Result<App, String> {
         command
             .args(["repo", "read-file", "--json", "path,htmlUrl,size,content"])
             .args(request.arguments(path, false));
-        gh_output(&mut command)
+        gh_output(&mut command, cancel)
     };
     let mut output = fetch(request.path)?;
     let mut line = None;
@@ -492,7 +493,7 @@ impl File {
                 "repos/{}/git/blobs/{}",
                 self.repository.name, self.sha
             ));
-        let contents = decode_blob(&run(&mut command)?, &self.sha)?;
+        let contents = decode_blob(&run(&mut command, &git::Cancel::default())?, &self.sha)?;
         let _ = self.contents.set(contents.clone());
         Ok(contents)
     }
@@ -1008,7 +1009,11 @@ esac
             }),
             "#!/bin/sh\nprintf '%s' \"$1\" > \"$GLOG_TEST_SEARCH_BROWSER\"\n",
         );
-        let mut app = load_app(&["needle".into(), "--repo".into(), "owner/one".into()]).unwrap();
+        let mut app = load_app(
+            &["needle".into(), "--repo".into(), "owner/one".into()],
+            &git::Cancel::default(),
+        )
+        .unwrap();
         app.grep_view.as_mut().unwrap().settle_highlighting();
         let press = |app: &mut App, key| {
             input::handle(Event::Key(KeyEvent::new(key, KeyModifiers::NONE)), app);
@@ -1192,7 +1197,7 @@ esac
         )
         .unwrap();
         let args = ["src/file space.rs:3", "-R", "owner/one", "--ref", COMMIT].map(str::to_owned);
-        let mut direct = load_file_app(&args).unwrap();
+        let mut direct = load_file_app(&args, &git::Cancel::default()).unwrap();
         assert_eq!(
             direct.context,
             format!("gh repo read-file 'src/file space.rs:3' --repo=owner/one --ref={COMMIT}")
@@ -1221,7 +1226,7 @@ esac
 
         fs::write("calls", "").unwrap();
         let directory = ["src/file space.rs:2", "-R", "owner/one"].map(str::to_owned);
-        let direct = load_file_app(&directory).unwrap();
+        let direct = load_file_app(&directory, &git::Cancel::default()).unwrap();
         assert_eq!(
             direct.github_file_view.as_ref().unwrap().url(),
             format!("{url}#L2")
@@ -1229,7 +1234,9 @@ esac
 
         fs::write("calls", "").unwrap();
         let literal = ["-R", "owner/one", "--", "src/file space.rs:2"].map(str::to_owned);
-        let error = load_file_app(&literal).err().unwrap();
+        let error = load_file_app(&literal, &git::Cancel::default())
+            .err()
+            .unwrap();
         assert!(error.contains("is a directory"), "{error}");
         assert_eq!(
             fs::read_to_string("calls")
@@ -1241,7 +1248,9 @@ esac
 
         fs::write("calls", "").unwrap();
         let denied = ["src/file space.rs:4", "-R", "owner/one"].map(str::to_owned);
-        let error = load_file_app(&denied).err().unwrap();
+        let error = load_file_app(&denied, &git::Cancel::default())
+            .err()
+            .unwrap();
         assert!(error.contains("HTTP 403"), "{error}");
         assert_eq!(
             fs::read_to_string("calls")
@@ -1263,7 +1272,7 @@ esac
             .unwrap(),
         )
         .unwrap();
-        let direct = load_file_app(&exact).unwrap();
+        let direct = load_file_app(&exact, &git::Cancel::default()).unwrap();
         assert_eq!(
             direct.github_file_view.as_ref().unwrap().url(),
             format!("{exact_url}#L1")
@@ -1276,5 +1285,44 @@ esac
             1
         );
         assert!(!root.join(".git").exists());
+
+        // A cancelled prompt must finish its worker even while the command
+        // it launched is blocked. The shell becomes sleep so there is only
+        // one child process holding the output pipes.
+        let blocked = "printf started > started\nexec sleep 30";
+        executable(&root.join("gh"), &format!("#!/bin/sh\n{blocked}\n"));
+        executable(
+            &root.join("git"),
+            &format!(
+                r#"#!/bin/sh
+case " $* " in
+    *" --no-pager log "*)
+        {blocked}
+        ;;
+esac
+PATH="$GLOG_TEST_DELTA_PATH" exec git "$@"
+"#
+            ),
+        );
+        for command in ["gh search code needle", "gh repo read-file file", "log"] {
+            let cancel = git::Cancel::default();
+            let (sender, receiver) = mpsc::channel();
+            let worker = std::thread::spawn({
+                let cancel = cancel.clone();
+                move || {
+                    let _ = sender.send(crate::prompt_command(command, None, &cancel));
+                }
+            });
+            until(|| root.join("started").exists());
+            cancel.cancel();
+            let result = receiver
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap_or_else(|error| {
+                    panic!(":{command} kept running after cancellation: {error}")
+                });
+            assert!(result.is_err(), ":{command} should report cancellation");
+            worker.join().unwrap();
+            fs::remove_file("started").unwrap();
+        }
     }
 }

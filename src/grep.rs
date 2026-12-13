@@ -120,6 +120,9 @@ pub struct View {
     rows: Vec<Row>,
     counts: Vec<(usize, usize)>, // visible files and matches beneath each node
     collapsed: HashSet<usize>,
+    /// Set by folding all, so groups that streamed results make foldable
+    /// arrive folded like the rest.
+    fold_all: bool,
     hidden: BTreeSet<Vec<u8>>,
     /// Files per extension, for the filter controls.
     extensions: BTreeMap<Vec<u8>, usize>,
@@ -190,15 +193,8 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
         let mut pattern = None;
         let mut attached_value = None;
         if arg.starts_with("--") && arg != "--" {
-            let (name, value) = arg
-                .split_once('=')
-                .map_or((arg.as_str(), None), |(name, value)| (name, Some(value)));
+            let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
             match name {
-                "--regexp" | "--file" => {
-                    pattern = Some(if name == "--regexp" { PatternOption::Expression } else { PatternOption::File });
-                    attached_value = value;
-                    takes_value = value.is_none();
-                }
                 "--max-depth" | "--max-count" | "--threads" => takes_value = !arg.contains('='),
                 "--cached" => sources[0] = Source::Index,
                 "--untracked" | "--exclude-standard" | "--no-exclude-standard" |
@@ -332,14 +328,20 @@ fn names_path(arg: &str) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
-pub fn load_app(args: &[String]) -> Result<App, String> {
+pub fn load_app(args: &[String], cancel: &git::Cancel) -> Result<App, String> {
     let repository = git::Repository::main()?;
     let mut args = arguments(args)?;
     let query = args.query.take();
-    let mut view = search(repository, args, git::read_command());
+    let mut command = git::read_command();
+    // The worker spawns Git; pin the directory glog was launched from, which
+    // pathspecs are relative to.
+    if let Ok(directory) = std::env::current_dir() {
+        command.current_dir(directory);
+    }
+    let mut view = search(repository, args, command);
     // Wait for the first files, so that no matches and errors are reported
     // as before; the rest stream in while the view is shown.
-    view.wait_for_files()?;
+    view.wait_for_files(cancel)?;
     Ok(grep_app(view, query))
 }
 
@@ -448,12 +450,20 @@ fn load(
     cancel: &git::Cancel,
 ) -> Result<View, String> {
     let mut view = search(repository, args, command);
-    while view.search.is_some() {
+    // Build the tree once, rather than after each batch of files.
+    let mut files = Vec::new();
+    loop {
         if cancel.is_cancelled() {
             return Err("cancelled".into());
         }
-        view.wait_for_update(std::time::Duration::from_millis(50))?;
+        let (more, done) = view.receive(std::time::Duration::from_millis(50));
+        files.extend(more);
+        if let Some(result) = done {
+            result?;
+            break;
+        }
     }
+    view.extend(files);
     Ok(view)
 }
 
@@ -487,10 +497,6 @@ fn search(
             "--color=always",
         ])
         .args(&args.git);
-    // The worker spawns Git; pin the directory it was launched from.
-    if let Ok(directory) = std::env::current_dir() {
-        command.current_dir(directory);
-    }
     let (sender, updates) = mpsc::channel();
     let cancel = git::Cancel::default();
     let worker_cancel = cancel.clone();
@@ -569,8 +575,7 @@ struct Parser {
     repository: git::Repository,
     sources: Vec<Source>,
     index_blobs: Option<Result<HashMap<Vec<u8>, String>, String>>,
-    /// The start of a record still being received.
-    partial: Vec<u8>,
+    records: Records,
     current: Option<File>,
 }
 
@@ -580,34 +585,26 @@ impl Parser {
             repository,
             sources,
             index_blobs: None,
-            partial: Vec::new(),
+            records: Records::default(),
             current: None,
         }
     }
 
     fn feed(&mut self, input: &[u8]) -> Result<Vec<File>, String> {
-        let mut buffer = std::mem::take(&mut self.partial);
-        buffer.extend_from_slice(input);
+        let mut records = std::mem::take(&mut self.records);
+        records.buffer.extend_from_slice(input);
         let mut files = Vec::new();
-        let mut rest = buffer.as_slice();
-        loop {
-            let mut record = rest;
-            let (Ok(name), Ok(number), Ok(text)) = (
-                take(&mut record, 0),
-                take(&mut record, 0),
-                take(&mut record, b'\n'),
-            ) else {
-                break;
-            };
-            rest = record;
-            self.record(name, number, text, &mut files)?;
+        while let Some([name, number, text]) = records.next() {
+            let buffer = &records.buffer;
+            self.record(&buffer[name], &buffer[number], &buffer[text], &mut files)?;
         }
-        self.partial = rest.to_vec();
+        records.consume();
+        self.records = records;
         Ok(files)
     }
 
     fn finish(mut self) -> Result<Vec<File>, String> {
-        if !self.partial.is_empty() {
+        if !self.records.buffer.is_empty() {
             return Err("Malformed Git grep output".into());
         }
         Ok(self.current.take().into_iter().collect())
@@ -730,6 +727,57 @@ fn take<'a>(input: &mut &'a [u8], delimiter: u8) -> Result<&'a [u8], String> {
     let result = &input[..end];
     *input = &input[end + 1..];
     Ok(result)
+}
+
+/// Git grep's `name\0line\0text\n` records, as their bytes arrive.
+/// Searches resume where they stopped, so a long record is scanned once
+/// rather than again with every chunk.
+#[derive(Default)]
+struct Records {
+    buffer: Vec<u8>,
+    /// Where the next record starts in `buffer`.
+    start: usize,
+    /// The delimiters found so far in the next record.
+    delimiters: Vec<usize>,
+    /// How far `buffer` was searched for the next delimiter.
+    scanned: usize,
+}
+
+impl Records {
+    const DELIMITERS: [u8; 3] = [0, 0, b'\n'];
+
+    /// The ranges of the next complete record's name, line number and text.
+    fn next(&mut self) -> Option<[std::ops::Range<usize>; 3]> {
+        while let Some(&delimiter) = Self::DELIMITERS.get(self.delimiters.len()) {
+            let Some(offset) = self.buffer[self.scanned..]
+                .iter()
+                .position(|byte| *byte == delimiter)
+            else {
+                self.scanned = self.buffer.len();
+                return None;
+            };
+            self.delimiters.push(self.scanned + offset);
+            self.scanned += offset + 1;
+        }
+        let [name, number, text] = self.delimiters[..] else {
+            unreachable!()
+        };
+        let ranges = [self.start..name, name + 1..number, number + 1..text];
+        self.start = text + 1;
+        self.delimiters.clear();
+        Some(ranges)
+    }
+
+    /// Drop the records already returned. Only the bytes after the last of
+    /// them remain to move, all from the latest input.
+    fn consume(&mut self) {
+        self.buffer.drain(..self.start);
+        self.scanned -= self.start;
+        for delimiter in &mut self.delimiters {
+            *delimiter -= self.start;
+        }
+        self.start = 0;
+    }
 }
 fn extension(path: &[u8]) -> Vec<u8> {
     let path = git::raw_path(path);
@@ -893,6 +941,7 @@ impl View {
             rows: Vec::new(),
             counts: Vec::new(),
             collapsed: HashSet::new(),
+            fold_all: false,
             hidden: BTreeSet::new(),
             cursor: 0,
             offset: 0,
@@ -922,53 +971,55 @@ impl View {
 
     /// Add files that arrived since the last poll, keeping the selection.
     pub fn poll_search(&mut self) -> Result<bool, String> {
-        let mut files = Vec::new();
-        let mut done = None;
-        while let Some(search) = &self.search {
-            match search.updates.try_recv() {
-                Ok(Update::Files(more)) => files.extend(more),
-                Ok(Update::Done(result)) => done = Some(result),
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    done = Some(Err("git grep stopped unexpectedly".into()))
-                }
-            }
-            if done.is_some() {
-                self.search = None;
-            }
-        }
+        let (files, done) = self.receive(std::time::Duration::ZERO);
         let changed = !files.is_empty() || done.is_some();
         self.extend(files);
         done.unwrap_or(Ok(())).map(|()| changed)
     }
 
-    /// Block until the search adds files or ends.
-    fn wait_for_files(&mut self) -> Result<(), String> {
+    /// Take every update Git grep has sent, waiting up to `timeout` for the
+    /// first, and how the search ended if it did.
+    fn receive(
+        &mut self,
+        mut timeout: std::time::Duration,
+    ) -> (Vec<File>, Option<Result<(), String>>) {
+        let mut files = Vec::new();
+        while let Some(search) = &self.search {
+            let update = match search.updates.recv_timeout(timeout) {
+                Ok(update) => update,
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Update::Done(Err("git grep stopped unexpectedly".into()))
+                }
+            };
+            timeout = std::time::Duration::ZERO;
+            match update {
+                Update::Files(more) => files.extend(more),
+                Update::Done(result) => {
+                    self.search = None;
+                    return (files, Some(result));
+                }
+            }
+        }
+        (files, None)
+    }
+
+    /// Block until the search adds files or ends, or `cancel` fires. The
+    /// search stops along with the view, which is dropped once cancelled.
+    fn wait_for_files(&mut self, cancel: &git::Cancel) -> Result<(), String> {
         while self.searching() && self.files.is_empty() {
-            self.wait_for_update(std::time::Duration::MAX)?;
+            if cancel.is_cancelled() {
+                return Err("Grep cancelled".into());
+            }
+            self.wait_for_update(std::time::Duration::from_millis(50))?;
         }
         Ok(())
     }
 
     fn wait_for_update(&mut self, timeout: std::time::Duration) -> Result<(), String> {
-        let Some(search) = &self.search else {
-            return Ok(());
-        };
-        let update = match search.updates.recv_timeout(timeout) {
-            Ok(update) => update,
-            Err(mpsc::RecvTimeoutError::Timeout) => return Ok(()),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Update::Done(Err("git grep stopped unexpectedly".into()))
-            }
-        };
-        match update {
-            Update::Files(files) => self.extend(files),
-            Update::Done(result) => {
-                self.search = None;
-                result?;
-            }
-        }
-        Ok(())
+        let (files, done) = self.receive(timeout);
+        self.extend(files);
+        done.unwrap_or(Ok(()))
     }
 
     /// Wait for the whole search, as if `poll_search` ran until it ended.
@@ -1032,6 +1083,13 @@ impl View {
         if files.is_empty() && !self.nodes.is_empty() {
             return;
         }
+        let foldable: Vec<_> = if self.fold_all {
+            (0..self.nodes.len())
+                .map(|node| self.foldable(node))
+                .collect()
+        } else {
+            Vec::new()
+        };
         for file in files {
             let key = (file.source, file.path.clone());
             if let Some(&(index, header)) = self.file_nodes.get(&key) {
@@ -1076,6 +1134,18 @@ impl View {
             self.files.push(file);
         }
         self.rebuild();
+        if self.fold_all {
+            let len = self.collapsed.len();
+            self.collapsed.extend(
+                (0..self.nodes.len())
+                    .filter(|&node| !foldable.get(node).copied().unwrap_or(false))
+                    .filter(|&node| self.foldable(node))
+                    .collect::<Vec<_>>(),
+            );
+            if self.collapsed.len() != len {
+                self.rebuild();
+            }
+        }
         self.highlight_new_files();
     }
     fn visible_rows(&self, expanded: bool) -> Vec<Row> {
@@ -1196,10 +1266,11 @@ impl View {
                 let groups: Vec<_> = (0..self.nodes.len())
                     .filter(|node| self.foldable(*node))
                     .collect();
-                if groups.iter().all(|node| self.collapsed.contains(node)) {
-                    self.collapsed.clear();
-                } else {
+                self.fold_all = !groups.iter().all(|node| self.collapsed.contains(node));
+                if self.fold_all {
                     self.collapsed.extend(groups);
+                } else {
+                    self.collapsed.clear();
                 }
             }
             Action::HideExtension => {
@@ -1463,7 +1534,8 @@ impl View {
         })
     }
 
-    pub fn open(&self) -> Option<Result<App, String>> {
+    /// Blame the selected match's file in the `date` style.
+    pub fn open(&self, date: Option<&str>) -> Option<Result<App, String>> {
         let node = self.rows.get(self.cursor)?.node;
         let Kind::Match { file, hit } = self.nodes[node].kind else {
             return None;
@@ -1493,6 +1565,7 @@ impl View {
             &file.path,
             self.repository.clone()?,
             file.hits[hit].location.line()?,
+            date,
         ))
     }
     /// Click a path or row to focus it; click it again to fold or open it.
@@ -1789,7 +1862,7 @@ mod tests {
     }
     /// Load every result, as the UI would by polling until Git finishes.
     fn load_app(args: &[String]) -> Result<App, String> {
-        let mut app = super::load_app(args)?;
+        let mut app = super::load_app(args, &git::Cancel::default())?;
         app.grep_view.as_mut().unwrap().settle_search();
         Ok(app)
     }
@@ -1823,6 +1896,22 @@ mod tests {
         let mut truncated = Parser::new(repository, vec![Source::Worktree]);
         truncated.feed(&input[..input.len() - 1]).unwrap();
         assert!(truncated.finish().is_err());
+    }
+    #[test]
+    fn a_huge_matched_line_parses_without_rescanning_each_chunk() {
+        let mut input = b"app.min.js\x001\0".to_vec();
+        input.resize(input.len() + (4 << 20), b'x');
+        input.push(b'\n');
+        let repository = git::Repository::checked_out(std::path::PathBuf::from("."));
+        let mut parser = Parser::new(repository, vec![Source::Worktree]);
+        let started = std::time::Instant::now();
+        // Git's output arrives in pipe-sized chunks.
+        for chunk in input.chunks(8192) {
+            assert!(parser.feed(chunk).unwrap().is_empty());
+        }
+        let elapsed = started.elapsed();
+        assert_eq!(parser.finish().unwrap().len(), 1);
+        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
     }
     fn key(app: &mut App, code: KeyCode) {
         input::handle(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)), app);
@@ -2070,6 +2159,32 @@ mod tests {
     }
 
     #[test]
+    fn files_streamed_after_folding_all_arrive_folded() {
+        let directory = TestDirectory::new();
+        let mut view = fixture(directory.path());
+        view.action(Action::FoldAll);
+        let mut parser = Parser::new(
+            git::Repository::checked_out(directory.path().to_owned()),
+            vec![Source::Worktree],
+        );
+        let mut files = parser
+            .feed(b"plain\0\x32\0needle six\nlib/d.rs\0\x31\0needle seven\nlib/d.rs\0\x32\0needle eight\n")
+            .unwrap();
+        files.extend(parser.finish().unwrap());
+        view.extend(files);
+        let shown: Vec<_> = view
+            .rows
+            .iter()
+            .filter_map(|row| match view.nodes[row.node].kind {
+                Kind::Match { file, hit } => Some(view.files[file].hits[hit].text.to_string()),
+                _ => None,
+            })
+            .collect();
+        // Single matches stay visible since there is nothing to fold.
+        assert_eq!(shown, ["needle four"]);
+    }
+
+    #[test]
     fn filtered_single_file_folders_keep_explicit_fold_controls_and_state() {
         let directory = TestDirectory::new();
         let mut view = fixture(directory.path());
@@ -2234,6 +2349,21 @@ mod tests {
         std::env::set_current_dir(directory.path().join("src")).unwrap();
         let nested = load_app(&args(&["needle", "--", "a.rs"])).unwrap();
         assert_eq!(nested.grep_view.unwrap().files[0].path, b"src/a.rs");
+    }
+    #[test]
+    fn quotes_are_searched_in_the_whole_repository() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::create_dir("src").unwrap();
+        std::fs::write("top.rs", "quoted phrase\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "quote"]);
+        std::env::set_current_dir("src").unwrap();
+        let repository = git::Repository::main().unwrap();
+        let quote =
+            load_quote(repository, "quoted phrase", "HEAD", &git::Cancel::default()).unwrap();
+        assert_eq!(quote.view.match_count(), 1);
     }
     #[test]
     fn revisions_after_an_option_terminator_open_the_pinned_file() {
@@ -2405,6 +2535,15 @@ mod tests {
         // Git reads a suffix after REV:path as part of the path.
         let error = load(&["Needle", "HEAD:"]).err().unwrap();
         assert!(error.contains("names a tree"), "{error}");
+    }
+
+    #[test]
+    fn long_pattern_options_git_lacks_are_rejected() {
+        // Git grep only has the short -e and -f forms.
+        for option in ["--regexp=needle", "--file=patterns", "--regexp", "--file"] {
+            let error = arguments(&args(&[option, "needle"])).err();
+            assert!(error.is_some_and(|e| e.contains("unsupported")), "{option}");
+        }
     }
 
     #[cfg(unix)]

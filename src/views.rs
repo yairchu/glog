@@ -15,7 +15,6 @@ pub(crate) enum View {
 
 #[derive(Default)]
 pub(crate) struct Session {
-    pub previous_command: Option<Box<App>>,
     pub active: View,
     pub saved: HashMap<View, Box<App>>,
     pub original_label: Option<&'static str>,
@@ -121,7 +120,7 @@ mod tests {
         fs::write("two words.txt", "one\ntwo words\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "second"]);
-        let mut app = crate::prompt_command("log").unwrap();
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
         press(&mut app, KeyCode::Down);
         assert_eq!(app.selected, 1);
         let command = |app: &mut App, text: &str| {
@@ -194,6 +193,94 @@ mod tests {
         assert!(app.quit);
     }
 
+    fn run_command(app: &mut App, text: &str) {
+        press(app, KeyCode::Char(':'));
+        for c in text.chars() {
+            press(app, KeyCode::Char(c));
+        }
+        press(app, KeyCode::Enter);
+        while app.loading_command() {
+            app.poll_command();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(app.message(), None, ":{text}");
+    }
+
+    fn blame_date(app: &App) -> &str {
+        &app.commits[app.selected].blame().unwrap().file.date
+    }
+
+    #[test]
+    fn nested_commands_inherit_view_settings_unless_they_override_them() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
+        switch(&mut app, View::Branches);
+        switch(&mut app, View::StatusLog);
+        app.show_wrap = false;
+
+        run_command(&mut app, "blame --date=relative file.txt");
+        assert_eq!(blame_date(&app), "relative");
+        assert!(!app.show_wrap);
+        assert!(app.views.saved.contains_key(&View::Branches));
+        // Blames opened from it, directly or through other commands, keep
+        // its date style.
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Show);
+        app.show_cursor = app.show_rows.len() - 1;
+        app.blame_show_line();
+        assert_eq!(blame_date(&app), "relative");
+        run_command(&mut app, "log");
+        run_command(&mut app, "blame file.txt");
+        assert_eq!(blame_date(&app), "relative");
+        run_command(&mut app, "blame --date=short file.txt");
+        assert_eq!(blame_date(&app), "short");
+
+        // Returning restores the date style of the view returned to, and
+        // keeps session settings changed meanwhile.
+        app.show_wrap = true;
+        for _ in 0..10 {
+            if app.previous_command.is_none() && !app.has_reference_back() {
+                break;
+            }
+            press(&mut app, KeyCode::Esc);
+        }
+        assert_eq!((app.mode, app.history), (Mode::Log, History::Log));
+        assert!(app.show_wrap);
+        run_command(&mut app, "blame file.txt");
+        assert_ne!(blame_date(&app), "relative");
+    }
+
+    #[test]
+    fn loaded_commands_wait_for_open_prompts() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
+        for c in ":grep base".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(app.loading_command());
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Char('x'));
+        // Give the grep ample time to finish in the background.
+        for _ in 0..200 {
+            app.poll_command();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.mode, Mode::Log);
+        assert_eq!(app.search_query(), Some("x"));
+        press(&mut app, KeyCode::Esc);
+        while app.loading_command() {
+            app.poll_command();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(app.mode, Mode::Grep);
+        assert_eq!(app.search_query(), None);
+    }
+
     #[test]
     fn scoped_logs_can_open_status_and_restore_the_original_query() {
         let directory = TestDirectory::new();
@@ -253,6 +340,95 @@ mod tests {
                 assert_eq!(app.views.label(View::Original), "Log");
             }
         }
+    }
+
+    #[test]
+    fn escape_in_status_after_following_a_fixup_switches_to_log() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        git(&["commit", "--allow-empty", "-qm", "fixup! base"]);
+        fs::write("file.txt", "dirty\n").unwrap();
+        let mut app = View::StatusLog.load().unwrap();
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode, Mode::Log);
+        let fixup = app
+            .commits
+            .iter()
+            .position(|commit| commit.subject == "fixup! base")
+            .unwrap();
+        let target = app.fixup_label(fixup).unwrap().target.unwrap();
+        app.follow_fixup(crate::app::LogLink {
+            from: fixup,
+            target,
+        });
+        assert!(app.has_reference_back());
+        press(&mut app, KeyCode::Home);
+        assert_eq!(
+            app.commits[app.selected].kind,
+            crate::git::CommitKind::WorkingTree
+        );
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Status);
+
+        let mut terminal = Terminal::new(TestBackend::new(400, 12)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains("Tab/Esc Log"), "{screen}");
+        assert!(screen.contains("Backspace back"), "{screen}");
+        assert!(!screen.contains("Esc/Backspace back"), "{screen}");
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Log);
+        assert_eq!(
+            app.commits[app.selected].kind,
+            crate::git::CommitKind::WorkingTree
+        );
+    }
+
+    #[test]
+    fn escape_in_status_after_following_a_show_reference_switches_to_log() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        git(&["commit", "--allow-empty", "-qm", "second"]);
+        fs::write("file.txt", "dirty\n").unwrap();
+        let mut app = View::StatusLog.load().unwrap();
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode, Mode::Log);
+        let base = app
+            .commits
+            .iter()
+            .position(|commit| commit.subject == "base")
+            .unwrap();
+        let hash = app.commits[base].hash.clone();
+        app.selected = base - 1;
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Show);
+        app.follow_reference(&hash);
+        assert!(app.has_show_reference_back());
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode, Mode::Log);
+        press(&mut app, KeyCode::Home);
+        assert_eq!(
+            app.commits[app.selected].kind,
+            crate::git::CommitKind::WorkingTree
+        );
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Status);
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Log);
+        assert_eq!(
+            app.commits[app.selected].kind,
+            crate::git::CommitKind::WorkingTree
+        );
     }
 
     #[test]
@@ -352,7 +528,8 @@ mod tests {
         git(&["commit", "-qam", "remove branch test"]);
         let tip = git(&["rev-parse", "HEAD"]);
 
-        let mut app = crate::blame::load_app(&["feature^".into(), "file.txt".into()]).unwrap();
+        let mut app =
+            crate::blame::load_app(&["feature^".into(), "file.txt".into()], None).unwrap();
         crate::initialize_views(&mut app, crate::Command::Blame, &[]);
         app.selected = 1;
         assert_eq!(app.commits[app.selected].hash, shared);
@@ -425,7 +602,8 @@ mod tests {
 
         // A commit already displayed should remain an exact match.
         git(&["branch", "landmark", &unique]);
-        let mut exact = crate::blame::load_app(&["feature^".into(), "file.txt".into()]).unwrap();
+        let mut exact =
+            crate::blame::load_app(&["feature^".into(), "file.txt".into()], None).unwrap();
         crate::initialize_views(&mut exact, crate::Command::Blame, &[]);
         exact.selected = 2;
         switch(&mut exact, View::Branches);
@@ -444,7 +622,7 @@ mod tests {
         let abandoned = git(&["rev-parse", "HEAD"]);
         git(&["checkout", "-q", "-"]);
         git(&["branch", "-D", "abandoned"]);
-        let mut app = crate::blame::load_app(&[abandoned, "file.txt".into()]).unwrap();
+        let mut app = crate::blame::load_app(&[abandoned, "file.txt".into()], None).unwrap();
         crate::initialize_views(&mut app, crate::Command::Blame, &[]);
         let mut branches = View::Branches.load().unwrap();
         branches.watch = false;

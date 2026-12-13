@@ -149,9 +149,7 @@ pub fn completions(value: &str) -> Vec<Completion> {
             .collect();
     }
     let mut completions: Vec<_> = command_completions(value).collect();
-    let start = value
-        .rfind(char::is_whitespace)
-        .map_or(0, |index| index + 1);
+    let start = last_word_start(value);
     let (before, token) = value.split_at(start);
     if token.starts_with('-') || (token.is_empty() && !before.trim().is_empty()) {
         let words = shell_words::split(before).unwrap_or_default();
@@ -175,9 +173,7 @@ pub fn completions(value: &str) -> Vec<Completion> {
 /// The usage of the command typed so far, as typed at the prompt, once
 /// its name is complete.
 pub fn usage(value: &str) -> Vec<&'static str> {
-    let start = value
-        .rfind(char::is_whitespace)
-        .map_or(0, |index| index + 1);
+    let start = last_word_start(value);
     let words = shell_words::split(&value[..start]).unwrap_or_default();
     let typed = words.join(" ");
     // Wait while the words may still begin a longer command, such as gh.
@@ -197,6 +193,11 @@ pub fn usage(value: &str) -> Vec<&'static str> {
             line.strip_prefix("glog ").unwrap_or(line)
         })
         .collect()
+}
+
+/// Where the word being typed begins: just past the last whitespace.
+fn last_word_start(value: &str) -> usize {
+    value.trim_end_matches(|c: char| !c.is_whitespace()).len()
 }
 
 fn command_completions(value: &str) -> impl Iterator<Item = Completion> + '_ {
@@ -609,6 +610,15 @@ mod tests {
         assert_eq!(values("reflog -n"), ["reflog -n "]);
         // Patch options only apply when glog starts.
         assert!(values("show --color").is_empty());
+    }
+
+    #[test]
+    fn prompt_accepts_multibyte_whitespace() {
+        // Option+Space on macOS types a no-break space.
+        for value in ["log\u{a0}", "log\u{a0}--s", "log\u{3000}"] {
+            completions(value);
+            usage(value);
+        }
     }
 
     #[test]

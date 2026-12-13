@@ -57,7 +57,7 @@ fn main() -> ExitCode {
         println!("{information}");
         return ExitCode::SUCCESS;
     }
-    let mut app = match launch(&args, true) {
+    let mut app = match launch(&args, true, None, &git::Cancel::default()) {
         Ok(Launch::Interactive(app)) => app,
         Ok(Launch::Print(text)) => {
             print!("{text}");
@@ -131,16 +131,36 @@ fn prompt_help(value: &str) -> Option<Result<String, String>> {
     }
 }
 
-fn prompt_command(value: &str) -> Result<Box<App>, String> {
+/// Load a command typed at the prompt, stopping early once `cancel` fires.
+/// Blames opened from it use the `blame_date` of the view it was typed in,
+/// unless the command requests a date style of its own.
+fn prompt_command(
+    value: &str,
+    blame_date: Option<&str>,
+    cancel: &git::Cancel,
+) -> Result<Box<App>, String> {
     let args = shell_words::split(value).map_err(|e| e.to_string())?;
-    match launch(&args, false)? {
+    // Unlike on the command line, Log isn't implied, so a mistyped command
+    // or `:q` from other pagers isn't taken as a revision.
+    if named_command(&args).is_none() {
+        let typed = args.first().map_or(value, String::as_str);
+        return Err(format!(
+            "Unknown command {typed}; type help to list commands"
+        ));
+    }
+    match launch(&args, false, blame_date, cancel)? {
         Launch::Interactive(app) => Ok(app),
         Launch::Empty(message) => Err(message.into()),
         Launch::Print(_) => Err("This command only prints output. Run it in the shell.".into()),
     }
 }
 
-fn launch(args: &[String], startup: bool) -> Result<Launch, String> {
+fn launch(
+    args: &[String],
+    startup: bool,
+    inherited_blame_date: Option<&str>,
+    cancel: &git::Cancel,
+) -> Result<Launch, String> {
     let (command, command_args) = parse_command(args);
     let (exit_on_esc, command_args) = exit_on_esc_option(command, command_args);
     let (settings, command_args) = if command.takes_patterns() {
@@ -148,13 +168,14 @@ fn launch(args: &[String], startup: bool) -> Result<Launch, String> {
     } else {
         patch_options::parse_args(&command_args)?
     };
+    let blame_date = if command.takes_patterns() {
+        None
+    } else {
+        blame::date_style(&command_args)
+    };
+    let blame_date = blame_date.or_else(|| inherited_blame_date.map(str::to_owned));
     if startup {
         patch_options::initialize(settings);
-        blame::initialize_date(if command.takes_patterns() {
-            &[]
-        } else {
-            &command_args
-        });
     } else if settings != patch_options::Options::default() {
         return Err("Set color-moved options when starting glog".into());
     }
@@ -183,9 +204,9 @@ fn launch(args: &[String], startup: bool) -> Result<Launch, String> {
         Command::Show => git::load_show_app(command_args),
         Command::Diff => git::load_diff_app(command_args),
         Command::RangeDiff => range_diff::load_app(command_args),
-        Command::Grep => grep::load_app(command_args),
-        Command::GithubSearch => github_search::load_app(command_args),
-        Command::GithubReadFile => github_search::load_file_app(command_args),
+        Command::Grep => grep::load_app(command_args, cancel),
+        Command::GithubSearch => github_search::load_app(command_args, cancel),
+        Command::GithubReadFile => github_search::load_file_app(command_args, cancel),
         Command::Reflog if startup && io::stdout().is_terminal() => {
             Ok(git::start_reflog_app(command_args))
         }
@@ -197,14 +218,16 @@ fn launch(args: &[String], startup: bool) -> Result<Launch, String> {
             Ok(branches::Launch::Interactive(app)) => Ok(*app),
             Err(error) => Err(error),
         },
-        Command::Blame => blame::load_app(command_args),
+        Command::Blame => blame::load_app(command_args, blame_date.as_deref()),
         Command::Log => match &watch_source {
-            Some(source) if watch => source.load(None),
-            _ => git::load_log_at(&git_args, None),
+            Some(source) if watch => source.load_cancellable(None, cancel),
+            _ => git::load_log_cancellable(&git_args, None, cancel),
         }
         .map(App::new),
     };
     let mut app = loaded?;
+    cancel.check()?;
+    app.blame_date = blame_date;
     let watch = watch || app.watch;
     initialize_views(&mut app, command, &git_args);
     // Watching waits for content, as Status always does.
@@ -340,33 +363,40 @@ fn exit_on_esc_option(command: Command, args: &[String]) -> (bool, Vec<String>) 
     (enabled, args)
 }
 
+/// The command arguments name, defaulting to Log as on the command line.
 fn parse_command(args: &[String]) -> (Command, &[String]) {
+    named_command(args).unwrap_or((Command::Log, args))
+}
+
+/// The command arguments begin by naming, if any.
+fn named_command(args: &[String]) -> Option<(Command, &[String])> {
     if args
         .get(..3)
         .is_some_and(|prefix| prefix == ["gh", "search", "code"])
     {
-        return (Command::GithubSearch, &args[3..]);
+        return Some((Command::GithubSearch, &args[3..]));
     }
     if args
         .get(..3)
         .is_some_and(|prefix| prefix == ["gh", "repo", "read-file"])
     {
-        return (Command::GithubReadFile, &args[3..]);
+        return Some((Command::GithubReadFile, &args[3..]));
     }
-    match args.first().map(String::as_str) {
-        Some("reflog") => (Command::Reflog, &args[1..]),
-        Some("blame") => (Command::Blame, &args[1..]),
-        Some("stash") => (Command::Stash, &args[1..]),
-        Some("branch") => (Command::Branch, &args[1..]),
-        Some("bisect") => (Command::Bisect, &args[1..]),
-        Some("status") => (Command::Status, &args[1..]),
-        Some("show") => (Command::Show, &args[1..]),
-        Some("diff") => (Command::Diff, &args[1..]),
-        Some("range-diff") => (Command::RangeDiff, &args[1..]),
-        Some("grep") => (Command::Grep, &args[1..]),
-        Some("log") => (Command::Log, &args[1..]),
-        _ => (Command::Log, args),
-    }
+    let command = match args.first().map(String::as_str)? {
+        "reflog" => Command::Reflog,
+        "blame" => Command::Blame,
+        "stash" => Command::Stash,
+        "branch" => Command::Branch,
+        "bisect" => Command::Bisect,
+        "status" => Command::Status,
+        "show" => Command::Show,
+        "diff" => Command::Diff,
+        "range-diff" => Command::RangeDiff,
+        "grep" => Command::Grep,
+        "log" => Command::Log,
+        _ => return None,
+    };
+    Some((command, &args[1..]))
 }
 
 fn start_terminal() -> io::Result<Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>> {
@@ -581,6 +611,17 @@ mod tests {
         // Other prompts, including log arguments that mention help, run.
         assert_eq!(help("log help"), None);
         assert_eq!(help("grep help"), None);
+    }
+
+    #[test]
+    fn prompt_commands_are_named_explicitly() {
+        let cancel = git::Cancel::default();
+        let error = prompt_command("HEAD~3", None, &cancel).err().unwrap();
+        assert!(error.contains("HEAD~3"), "{error}");
+        let error = prompt_command("--author=Alex", None, &cancel)
+            .err()
+            .unwrap();
+        assert!(error.contains("--author=Alex"), "{error}");
     }
 
     #[test]

@@ -603,25 +603,26 @@ impl StatusView {
         ))
     }
 
-    pub fn blame(&self) -> Result<crate::app::App, String> {
+    /// Blame the selected file or patch line in the `date` style.
+    pub fn blame(&self, date: Option<&str>) -> Result<crate::app::App, String> {
         let row = self.rows.get(self.cursor).ok_or("No file selected")?;
-        self.blame_row(&row.key)
+        self.blame_row(&row.key, date)
     }
 
-    fn blame_row(&self, row: &RowKey) -> Result<crate::app::App, String> {
+    fn blame_row(&self, row: &RowKey, date: Option<&str>) -> Result<crate::app::App, String> {
         use crate::{
             blame,
             git::{self, Repository, Version},
         };
 
         let (key, source) = match row {
-            RowKey::Nested(key, row) => return self.submodules[key].blame_row(row),
+            RowKey::Nested(key, row) => return self.submodules[key].blame_row(row, date),
             RowKey::Recorded(key, row) => {
                 return self.recorded_submodules[key]
                     .view
                     .as_ref()
                     .map_err(Clone::clone)?
-                    .show_blame(*row);
+                    .show_blame(*row, date);
             }
             RowKey::File(key) => (key, None),
             RowKey::Patch(key, source) => (key, Some(*source)),
@@ -660,6 +661,7 @@ impl StatusView {
                 source,
                 &path,
                 repository,
+                date,
             );
         }
         if key.group == Group::Conflicts {
@@ -674,7 +676,7 @@ impl StatusView {
                 [Some(_), _, Some("000000")] => Version::ConflictStage(2),
                 _ => Version::Worktree,
             };
-            return blame::load_version_at_line(version, false, 1, &path, repository);
+            return blame::load_version_at_line(version, false, 1, &path, repository, date);
         }
         let deleted = entry
             .record
@@ -690,7 +692,7 @@ impl StatusView {
         } else {
             new
         };
-        blame::load_version_at_line(version, false, 1, &path, repository)
+        blame::load_version_at_line(version, false, 1, &path, repository, date)
     }
 
     fn load_submodule(&self, key: &Key) -> Result<Self, String> {
@@ -2515,7 +2517,7 @@ mod tests {
                 .position(|row| crate::ansi::plain(&row.text) == marker)
                 .unwrap();
             let blame = view
-                .blame()
+                .blame(None)
                 .unwrap_or_else(|error| panic!("{marker}: {error}"));
             let commit = &blame.commits[blame.selected];
             assert_eq!(commit.hash, expected);
@@ -2561,7 +2563,7 @@ mod tests {
                 })
                 .unwrap();
             let blame = view
-                .blame()
+                .blame(None)
                 .unwrap_or_else(|error| panic!("{path}: {error}"));
             assert_eq!(blame.commits[blame.selected].hash, expected);
         }

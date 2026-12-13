@@ -7,43 +7,89 @@ use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator};
 
 use crate::{ansi, blame, git, hunk};
 
-fn grammar(path: &[u8]) -> Option<(Language, std::borrow::Cow<'static, str>)> {
+/// A parser language with its compiled tags query.
+struct Grammar {
+    language: Language,
+    query: Query,
+    python: bool,
+}
+
+/// The grammar for a path, compiled once per language since compiling a
+/// tags query takes long enough to stall drawing.
+fn grammar(path: &[u8]) -> Option<&'static Grammar> {
+    use tree_sitter_typescript::{LANGUAGE_TSX, LANGUAGE_TYPESCRIPT};
     let path = git::raw_path(path);
-    let extension = path.extension()?.to_str()?;
-    let (grammar, tags) = match extension {
-        "py" | "pyi" => (tree_sitter_python::LANGUAGE, tree_sitter_python::TAGS_QUERY),
-        "rs" => (tree_sitter_rust::LANGUAGE, tree_sitter_rust::TAGS_QUERY),
+    // The first part names the grammar in the cache.
+    let (id, language, tags) = match path.extension()?.to_str()? {
+        "py" | "pyi" => (
+            "python",
+            tree_sitter_python::LANGUAGE,
+            tree_sitter_python::TAGS_QUERY,
+        ),
+        "rs" => (
+            "rust",
+            tree_sitter_rust::LANGUAGE,
+            tree_sitter_rust::TAGS_QUERY,
+        ),
         "js" | "jsx" | "mjs" | "cjs" => (
+            "javascript",
             tree_sitter_javascript::LANGUAGE,
             tree_sitter_javascript::TAGS_QUERY,
         ),
         "ts" | "mts" | "cts" => (
-            tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+            "typescript",
+            LANGUAGE_TYPESCRIPT,
             tree_sitter_typescript::TAGS_QUERY,
         ),
-        "tsx" => (
-            tree_sitter_typescript::LANGUAGE_TSX,
-            tree_sitter_typescript::TAGS_QUERY,
+        "tsx" => ("tsx", LANGUAGE_TSX, tree_sitter_typescript::TAGS_QUERY),
+        "go" => ("go", tree_sitter_go::LANGUAGE, tree_sitter_go::TAGS_QUERY),
+        "java" => (
+            "java",
+            tree_sitter_java::LANGUAGE,
+            tree_sitter_java::TAGS_QUERY,
         ),
-        "go" => (tree_sitter_go::LANGUAGE, tree_sitter_go::TAGS_QUERY),
-        "java" => (tree_sitter_java::LANGUAGE, tree_sitter_java::TAGS_QUERY),
-        "c" | "h" => (tree_sitter_c::LANGUAGE, tree_sitter_c::TAGS_QUERY),
-        "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => {
-            (tree_sitter_cpp::LANGUAGE, tree_sitter_cpp::TAGS_QUERY)
-        }
-        "rb" => (tree_sitter_ruby::LANGUAGE, tree_sitter_ruby::TAGS_QUERY),
+        "c" | "h" => ("c", tree_sitter_c::LANGUAGE, tree_sitter_c::TAGS_QUERY),
+        "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => (
+            "cpp",
+            tree_sitter_cpp::LANGUAGE,
+            tree_sitter_cpp::TAGS_QUERY,
+        ),
+        "rb" => (
+            "ruby",
+            tree_sitter_ruby::LANGUAGE,
+            tree_sitter_ruby::TAGS_QUERY,
+        ),
         "cs" => (
+            "c_sharp",
             tree_sitter_c_sharp::LANGUAGE,
             tree_sitter_c_sharp::TAGS_QUERY,
         ),
         _ => return None,
     };
-    let tags = if matches!(extension, "ts" | "mts" | "cts" | "tsx") {
-        format!("{}\n{tags}", tree_sitter_javascript::TAGS_QUERY).into()
+    type Cache = Vec<(&'static str, Option<&'static Grammar>)>;
+    static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(Vec::new());
+    let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(&(_, cached)) = cache.iter().find(|(cached, _)| *cached == id) {
+        return cached;
+    }
+    let language = Language::from(language);
+    let query = if matches!(id, "typescript" | "tsx") {
+        Query::new(
+            &language,
+            &format!("{}\n{tags}", tree_sitter_javascript::TAGS_QUERY),
+        )
     } else {
-        tags.into()
+        Query::new(&language, tags)
     };
-    Some((grammar.into(), tags))
+    let compiled = query.ok().map(|query| {
+        &*Box::leak(Box::new(Grammar {
+            language,
+            query,
+            python: id == "python",
+        }))
+    });
+    cache.push((id, compiled));
+    compiled
 }
 
 struct Definition {
@@ -53,14 +99,35 @@ struct Definition {
     hidden: bool,
 }
 
-fn definitions(source: &[u8], language: &Language, tags: &str) -> Option<Vec<Definition>> {
+/// The full extent of a tagged definition. C and C++ tag a function by its
+/// declarator, which covers only the name and parameters, so a definition
+/// widens to include its body.
+fn definition_extent(node: tree_sitter::Node) -> tree_sitter::Node {
+    if node.kind() != "function_declarator" {
+        return node;
+    }
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        match parent.kind() {
+            "function_definition" => return parent,
+            kind if kind.ends_with("_declarator") => current = parent,
+            _ => break,
+        }
+    }
+    node
+}
+
+fn definitions(source: &[u8], grammar: &Grammar) -> Option<Vec<Definition>> {
+    let Grammar {
+        language, query, ..
+    } = grammar;
     let mut parser = Parser::new();
     parser.set_language(language).ok()?;
     let tree = parser.parse(source, None)?;
-    let query = Query::new(language, tags).ok()?;
     let captures = query.capture_names();
+    let name_capture = query.capture_index_for_name("name");
     let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(&query, tree.root_node(), source);
+    let mut matches = cursor.matches(query, tree.root_node(), source);
     let mut definitions = Vec::new();
     while let Some(found) = matches.next() {
         for capture in found.captures {
@@ -79,15 +146,26 @@ fn definitions(source: &[u8], language: &Language, tags: &str) -> Option<Vec<Def
             ) {
                 continue;
             }
-            let node = capture.node;
-            let first_line = node
-                .utf8_text(source)
-                .ok()
-                .unwrap_or_default()
-                .lines()
+            let node = definition_extent(capture.node);
+            // Decorators, annotations, attributes, and template parameters
+            // can precede a definition on lines of their own. Label it from
+            // the line that names it.
+            let label_start = found
+                .captures
+                .iter()
+                .find(|name| Some(name.index) == name_capture)
+                .filter(|name| name.node.start_position().row > node.start_position().row)
+                .map_or(node.start_byte(), |name| {
+                    name.node.start_byte() - name.node.start_position().column
+                });
+            let label_line = source[label_start..node.end_byte()]
+                .split(|&byte| byte == b'\n')
                 .next()
-                .unwrap_or_default()
-                .trim();
+                .unwrap_or_default();
+            let first_line = String::from_utf8_lossy(label_line)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             if !first_line.is_empty() && !first_line.chars().any(char::is_control) {
                 definitions.push(Definition {
                     start: node.start_position().row + 1,
@@ -240,18 +318,46 @@ fn targets(lines: &[&str]) -> Vec<(usize, Option<usize>, usize)> {
 /// scrolling onto them would stall.
 const MAX_SOURCE_BYTES: usize = 1 << 20;
 
+/// Whether a breadcrumb drawn from `source` could contain the lowercase
+/// `query`. Breadcrumbs keep the words of their source lines, so each word
+/// of a match lies within a word of the source, of the lowercase hunk
+/// `headers`, or of a separator or Markdown heading level. Markdown inline
+/// markup joining words, as in `a**b**`, is rare enough to ignore.
+fn could_match(source: &[u8], query: &str, headers: &str) -> bool {
+    let source = String::from_utf8_lossy(source).to_lowercase();
+    query.split_whitespace().all(|word| {
+        word == "/"
+            || word.bytes().all(|byte| byte == b'#')
+            || source.contains(word)
+            || headers.contains(word)
+    })
+}
+
+/// Breadcrumb headers of a file's hunks, keyed by row within the patch.
+/// Given a lowercase query, sources that can hold no breadcrumb matching it
+/// are left unparsed, and the returned flag reports whether none were.
 pub(crate) fn headers(
     lines: &[&str],
     path: &[u8],
     sides: &blame::PatchSides,
     repository: &git::Repository,
     textconv: bool,
-) -> HashMap<usize, String> {
+    query: Option<&str>,
+) -> (HashMap<usize, String>, bool) {
     if !supports(path) {
-        return HashMap::new();
+        return (HashMap::new(), true);
     }
     let mut snapshots = HashMap::new();
     let patch = lines.join("\n");
+    let hunk_headers = query.map(|_| {
+        lines
+            .iter()
+            .map(|line| ansi::plain(line).to_lowercase())
+            .filter(|line| line.starts_with("@@"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let mut complete = true;
     let mut headers = HashMap::new();
     let mut previous_markdown_path: Vec<String> = Vec::new();
     for (row, parent, line) in targets(lines) {
@@ -262,16 +368,22 @@ pub(crate) fn headers(
             if source.len() > MAX_SOURCE_BYTES || source.contains(&0) {
                 return None;
             }
+            if let Some((query, hunk_headers)) = query.zip(hunk_headers.as_deref()) {
+                if !could_match(&source, query, hunk_headers) {
+                    complete = false;
+                    return None;
+                }
+            }
             if markdown(&path) {
                 return Some((
-                    markdown_definitions(std::str::from_utf8(&source).ok()?),
+                    markdown_definitions(&String::from_utf8_lossy(&source)),
                     false,
                     true,
                 ));
             }
-            let (language, tags) = grammar(&path)?;
-            let scopes = definitions(&source, &language, &tags)?;
-            Some((scopes, language.name() == Some("python"), false))
+            let grammar = grammar(&path)?;
+            let scopes = definitions(&source, grammar)?;
+            Some((scopes, grammar.python, false))
         });
         let Some((scopes, python, is_markdown)) = scopes else {
             previous_markdown_path.clear();
@@ -287,8 +399,18 @@ pub(crate) fn headers(
                 .zip(&previous_markdown_path)
                 .take_while(|(current, previous)| current.label == **previous)
                 .count();
+            let returned = shared == labels.len() && shared < previous_markdown_path.len();
             previous_markdown_path = labels.iter().map(|scope| scope.label.clone()).collect();
-            shared
+            if returned {
+                // An empty suffix would read as still being in the section
+                // just left, so name the one returned to.
+                labels
+                    .iter()
+                    .rposition(|scope| !scope.hidden)
+                    .unwrap_or(shared)
+            } else {
+                shared
+            }
         } else {
             previous_markdown_path.clear();
             if labels.is_empty() {
@@ -321,7 +443,7 @@ pub(crate) fn headers(
         }
         headers.insert(row, header);
     }
-    headers
+    (headers, complete)
 }
 
 fn breadcrumb(labels: &[&str], python: bool) -> String {
@@ -397,6 +519,41 @@ mod tests {
             .map(|line| line.split_once(" @@").unwrap().1.trim_start().to_owned())
             .collect();
         assert_eq!(headers, ["", "## Setup / ### First", "", "### Second"]);
+    }
+
+    #[test]
+    fn markdown_hunks_name_the_parent_they_return_to() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        let gap = "filler\n\n".repeat(5);
+        let source = format!("## Setup\n\nRun these:\n\n- One old\n- Two\n\n{gap}Last old\n");
+        std::fs::write("guide.md", &source).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write("guide.md", source.replace(" old", " new")).unwrap();
+
+        let headers: Vec<_> = resolved_headers(git::load_diff_app(&[]).unwrap())
+            .into_iter()
+            .map(|line| line.split_once(" @@").unwrap().1.trim_start().to_owned())
+            .collect();
+        assert_eq!(headers, ["## Setup / Run these:", "## Setup"]);
+    }
+
+    #[test]
+    fn markdown_hunks_keep_breadcrumbs_despite_invalid_utf8() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        let source = b"## Setup\n\nCaf\xe9 menu\n\nBefore\n";
+        std::fs::write("guide.md", source).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write("guide.md", b"## Setup\n\nCaf\xe9 menu\n\nAfter\n").unwrap();
+
+        let headers = resolved_headers(git::load_diff_app(&[]).unwrap());
+        assert_eq!(headers.len(), 1, "{headers:?}");
+        assert!(headers[0].ends_with("## Setup"), "{headers:?}");
     }
 
     #[test]
@@ -528,7 +685,54 @@ mod tests {
             app.poll_hunk_search();
         }
         assert_eq!(app.message(), Some("Pattern not found: no such text"));
-        assert!(headers(&mut app).into_iter().all(|resolved| resolved));
+
+        // Parsing is skipped only for sources that cannot match, so a match
+        // spanning the hunk header and its breadcrumb is still found.
+        let mut app = git::load_diff_app(&[]).unwrap();
+        app.search = Some("@@ def function".into());
+        app.repeat_search(false);
+        while app.searching_hunks() {
+            app.poll_hunk_search();
+        }
+        let first = app
+            .show_rows
+            .iter()
+            .position(|row| ansi::plain(&row.text).starts_with("@@"));
+        assert_eq!(Some(app.show_cursor), first);
+        let found = ansi::plain(&app.show_rows[app.show_cursor].text);
+        assert!(found.ends_with("@@ def function():"), "{found}");
+    }
+
+    #[test]
+    fn loading_an_untracked_file_cancels_patch_search() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        let source = |value| format!("def function():\n    return {value}\n");
+        let paths: Vec<_> = (0..40).map(|index| format!("file {index:02}.py")).collect();
+        for path in &paths {
+            std::fs::write(path, source(0)).unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        for path in &paths {
+            std::fs::write(path, source(1)).unwrap();
+        }
+        std::fs::write("notes.txt", "untracked\n").unwrap();
+
+        let mut app = git::load_diff_app(&[]).unwrap();
+        app.search = Some("no such text".into());
+        app.repeat_search(false);
+        assert!(app.searching_hunks());
+        // Loading the file shifts the source lines the search continues from.
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text.contains("contents not loaded"))
+            .unwrap();
+        app.toggle_show_file();
+        assert!(!app.show_text.contains("glog-lazy-untracked:"));
+        assert!(!app.searching_hunks());
     }
 
     #[test]
@@ -579,20 +783,70 @@ mod tests {
         assert_header(git::load_show_app(&["HEAD".into()]).unwrap());
     }
 
+    /// Labels of the definitions enclosing a 1-based line of a source file.
+    fn labels_at(path: &str, source: impl AsRef<[u8]>, line: usize) -> Vec<String> {
+        definitions(source.as_ref(), grammar(path.as_bytes()).unwrap())
+            .unwrap()
+            .into_iter()
+            .filter(|scope| scope.start <= line && line <= scope.end)
+            .map(|scope| scope.label)
+            .collect()
+    }
+
     #[test]
     fn typescript_includes_class_and_method_definitions() {
-        let (language, query) = grammar(b"source.ts").unwrap();
-        let scopes = definitions(
-            b"class Example {\n  method(): number {\n    return 1;\n  }\n}\n",
-            &language,
-            &query,
-        )
-        .unwrap();
-        let labels: Vec<_> = scopes
-            .iter()
-            .filter(|scope| scope.start <= 3 && 3 <= scope.end)
-            .map(|scope| scope.label.as_str())
-            .collect();
-        assert_eq!(labels, ["class Example {", "method(): number {"]);
+        let source = "class Example {\n  method(): number {\n    return 1;\n  }\n}\n";
+        assert_eq!(
+            labels_at("source.ts", source, 3),
+            ["class Example {", "method(): number {"]
+        );
+    }
+
+    #[test]
+    fn labels_start_at_the_definition_name_line_past_decorators() {
+        let java = "class Task {\n  @Override\n  public void run() {\n    work();\n  }\n}\n";
+        assert_eq!(
+            labels_at("Task.java", java, 4),
+            ["class Task {", "public void run() {"]
+        );
+        let csharp = "[Serializable]\nclass Task {\n  void Run() {\n    Work();\n  }\n}\n";
+        assert_eq!(
+            labels_at("Task.cs", csharp, 4),
+            ["class Task {", "void Run() {"]
+        );
+        let typescript = "@Component({})\nclass Task {\n  run() {\n    work();\n  }\n}\n";
+        assert_eq!(
+            labels_at("task.ts", typescript, 4),
+            ["class Task {", "run() {"]
+        );
+        let cpp = "template <typename T>\nT twice(T value) {\n  return value * 2;\n}\n";
+        assert_eq!(labels_at("twice.cpp", cpp, 3), ["T twice(T value) {"]);
+    }
+
+    #[test]
+    fn labels_collapse_tabs_in_signatures() {
+        let source = "static\tint\tadd(void) {\n\treturn 1;\n}\n";
+        assert_eq!(labels_at("add.c", source, 2), ["static int add(void) {"]);
+    }
+
+    #[test]
+    fn labels_ignore_invalid_utf8_in_definition_bodies() {
+        let source = b"int parse(void) {\n    /* caf\xe9 */\n    return 1;\n}\n";
+        assert_eq!(labels_at("parse.c", source, 3), ["int parse(void) {"]);
+    }
+
+    #[test]
+    fn c_and_cpp_functions_enclose_their_bodies() {
+        let source = "int add(int a, int b) {\n    int sum = a + b;\n    return sum;\n}\n";
+        assert_eq!(labels_at("math.c", source, 3), ["int add(int a, int b) {"]);
+        let source = "class Example {\n  void run() {\n    work();\n  }\n};\n\nvoid Example::stop() {\n  rest();\n}\n";
+        assert_eq!(
+            labels_at("example.cpp", source, 3),
+            ["class Example {", "void run() {"]
+        );
+        assert_eq!(
+            labels_at("example.cpp", source, 8),
+            ["void Example::stop() {"]
+        );
     }
 }

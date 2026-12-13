@@ -1,17 +1,21 @@
 //! Detect content-free commits from actual objects, independent of log filters.
 use std::collections::{HashMap, HashSet};
 
-use super::{pipe_through, pipe_through_bytes, Commit, Repository};
+use super::{pipe_through_cancellable, Cancel, Commit, Repository};
 
 struct Header {
     tree: String,
     parents: Vec<String>,
 }
 
-pub(super) fn mark(commits: &mut [Commit], repository: Option<&Repository>) {
+pub(super) fn mark(commits: &mut [Commit], repository: Option<&Repository>, cancel: &Cancel) {
     // Preserve Git's boundary, comparison, and patch-equivalence markers.
     let candidates = || commits.iter().filter(|commit| commit.graph_node == '*');
-    let mut headers = listed_headers(candidates().map(|commit| commit.hash.as_str()), repository);
+    let mut headers = listed_headers(
+        candidates().map(|commit| commit.hash.as_str()),
+        repository,
+        cancel,
+    );
     // Git reports a shallow commit as parentless. Its raw object keeps the
     // parent, so that a missing parent cannot make it look like a root.
     let apparent_roots: Vec<_> = headers
@@ -22,6 +26,7 @@ pub(super) fn mark(commits: &mut [Commit], repository: Option<&Repository>) {
     headers.extend(read_headers(
         apparent_roots.iter().map(String::as_str),
         repository,
+        cancel,
     ));
     // Parents are usually listed too. Look up only the others, by plain object
     // name: peeling each `parent^{tree}` makes Git resolve it as a revision,
@@ -34,7 +39,11 @@ pub(super) fn mark(commits: &mut [Commit], repository: Option<&Repository>) {
             },
         )
         .collect();
-    headers.extend(read_headers(missing.iter().map(String::as_str), repository));
+    headers.extend(read_headers(
+        missing.iter().map(String::as_str),
+        repository,
+        cancel,
+    ));
     // Only a root's tree must be read, to tell whether it is the empty tree.
     let roots: Vec<_> = candidates()
         .filter_map(|commit| {
@@ -42,7 +51,7 @@ pub(super) fn mark(commits: &mut [Commit], repository: Option<&Repository>) {
             header.parents.is_empty().then(|| header.tree.clone())
         })
         .collect();
-    let empty_roots = empty_trees(&roots, repository);
+    let empty_roots = empty_trees(&roots, repository, cancel);
     for commit in commits.iter_mut().filter(|commit| commit.graph_node == '*') {
         let Some(header) = headers.get(&commit.hash) else {
             continue;
@@ -71,12 +80,13 @@ pub(super) fn mark(commits: &mut [Commit], repository: Option<&Repository>) {
 fn listed_headers<'a>(
     hashes: impl Iterator<Item = &'a str>,
     repository: Option<&Repository>,
+    cancel: &Cancel,
 ) -> HashMap<String, Header> {
     let input: String = hashes.map(|hash| format!("{hash}\n")).collect();
-    if input.is_empty() {
+    if input.is_empty() || cancel.is_cancelled() {
         return HashMap::new();
     }
-    let Some(output) = pipe_through(
+    let Some(output) = pipe_through_cancellable(
         crate::git::read_command_at(repository)
             .args([
                 "rev-list",
@@ -86,10 +96,11 @@ fn listed_headers<'a>(
             ])
             .env("GIT_NO_LAZY_FETCH", "1"),
         input.as_bytes(),
+        cancel,
     ) else {
         return HashMap::new();
     };
-    output
+    String::from_utf8_lossy(&output)
         .lines()
         .filter(|line| !line.starts_with("commit "))
         .filter_map(|line| {
@@ -106,35 +117,42 @@ fn listed_headers<'a>(
 fn read_headers<'a>(
     hashes: impl Iterator<Item = &'a str>,
     repository: Option<&Repository>,
+    cancel: &Cancel,
 ) -> HashMap<String, Header> {
     let input: String = hashes.map(|hash| format!("{hash}\n")).collect();
-    if input.is_empty() {
+    if input.is_empty() || cancel.is_cancelled() {
         return HashMap::new();
     }
-    pipe_through_bytes(
+    pipe_through_cancellable(
         crate::git::read_command_at(repository)
             .args(["cat-file", "--batch"])
             .env("GIT_NO_LAZY_FETCH", "1"),
         input.as_bytes(),
+        cancel,
     )
     .map(|objects| headers(&objects))
     .unwrap_or_default()
 }
 
-fn empty_trees(trees: &[String], repository: Option<&Repository>) -> HashSet<String> {
-    if trees.is_empty() {
+fn empty_trees(
+    trees: &[String],
+    repository: Option<&Repository>,
+    cancel: &Cancel,
+) -> HashSet<String> {
+    if trees.is_empty() || cancel.is_cancelled() {
         return HashSet::new();
     }
     let input: String = trees.iter().map(|tree| format!("{tree}\n")).collect();
-    let Some(output) = pipe_through(
+    let Some(output) = pipe_through_cancellable(
         crate::git::read_command_at(repository)
             .args(["cat-file", "--batch-check"])
             .env("GIT_NO_LAZY_FETCH", "1"),
         input.as_bytes(),
+        cancel,
     ) else {
         return HashSet::new();
     };
-    output
+    String::from_utf8_lossy(&output)
         .lines()
         .filter_map(
             |response| match response.split_whitespace().collect::<Vec<_>>()[..] {
