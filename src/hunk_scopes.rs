@@ -618,6 +618,27 @@ mod tests {
     }
 
     #[test]
+    fn labels_start_at_the_definition_name_line_past_decorators() {
+        let java = "class Task {\n  @Override\n  public void run() {\n    work();\n  }\n}\n";
+        assert_eq!(
+            labels_at("Task.java", java, 4),
+            ["class Task {", "public void run() {"]
+        );
+        let csharp = "[Serializable]\nclass Task {\n  void Run() {\n    Work();\n  }\n}\n";
+        assert_eq!(
+            labels_at("Task.cs", csharp, 4),
+            ["class Task {", "void Run() {"]
+        );
+        let typescript = "@Component({})\nclass Task {\n  run() {\n    work();\n  }\n}\n";
+        assert_eq!(
+            labels_at("task.ts", typescript, 4),
+            ["class Task {", "run() {"]
+        );
+        let cpp = "template <typename T>\nT twice(T value) {\n  return value * 2;\n}\n";
+        assert_eq!(labels_at("twice.cpp", cpp, 3), ["T twice(T value) {"]);
+    }
+
+    #[test]
     fn c_and_cpp_functions_enclose_their_bodies() {
         let source = "int add(int a, int b) {\n    int sum = a + b;\n    return sum;\n}\n";
         assert_eq!(labels_at("math.c", source, 3), ["int add(int a, int b) {"]);
