@@ -3760,6 +3760,9 @@ impl App {
     }
 
     pub fn toggle_show_file(&mut self) {
+        // Loading an untracked file shifts the source lines a pending
+        // search continues from.
+        self.cancel_hunk_search();
         if let Some(crate::summary_paths::Target::Directory(path)) = self
             .show_rows
             .get(self.show_cursor)
