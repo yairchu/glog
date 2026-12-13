@@ -195,6 +195,35 @@ mod tests {
     }
 
     #[test]
+    fn loaded_commands_wait_for_open_prompts() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        let mut app = crate::prompt_command("log", &crate::git::Cancel::default()).unwrap();
+        for c in ":grep base".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(app.loading_command());
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Char('x'));
+        // Give the grep ample time to finish in the background.
+        for _ in 0..200 {
+            app.poll_command();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.mode, Mode::Log);
+        assert_eq!(app.search_query(), Some("x"));
+        press(&mut app, KeyCode::Esc);
+        while app.loading_command() {
+            app.poll_command();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(app.mode, Mode::Grep);
+        assert_eq!(app.search_query(), None);
+    }
+
+    #[test]
     fn scoped_logs_can_open_status_and_restore_the_original_query() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
