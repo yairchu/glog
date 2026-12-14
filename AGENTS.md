@@ -67,7 +67,7 @@ convert existing commit messages.
    cargo fmt --check
    cargo test --locked --all-features
    cargo clippy --locked --all-targets --all-features -- -D warnings
-   cargo publish --dry-run --locked
+   cargo publish --dry-run --locked --target-dir target/publish
    ```
 
 4. Commit the version, lockfile, and changelog together as the release commit.

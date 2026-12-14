@@ -24,7 +24,12 @@ if test -n "$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG")"; then
   die "tag already exists on origin: $RELEASE_TAG"
 fi
 
-cargo publish --dry-run --locked
+# Package verification compiles the packaged copy of the crate. In the shared
+# target directory, that build's freshness record points at the copy, so a
+# later `cargo build` keeps the stale binary after the sources change.
+publish_target=target/publish
+
+cargo publish --dry-run --locked --target-dir "$publish_target"
 
 if "$check_only"; then
   printf 'Publication checks passed for glog-tui %s.\n' "$RELEASE_VERSION"
@@ -32,7 +37,7 @@ if "$check_only"; then
 fi
 
 confirm_exactly "publish glog-tui $RELEASE_VERSION"
-cargo publish --locked
+cargo publish --locked --target-dir "$publish_target"
 printf 'Published glog-tui %s. Waiting for crates.io to report it.\n' "$RELEASE_VERSION"
 
 for ((attempt = 1; attempt <= 13; attempt++)); do
