@@ -2990,6 +2990,12 @@ impl App {
         )
     }
 
+    /// Whether `file` shows as a regular patch that folds only on request,
+    /// rather than behind a summary row.
+    fn ordinary_patch(&self, file: &FileSection) -> bool {
+        !self.show_stat && !self.raw_untracked_files.contains(&file.key) && file.submodule.is_none()
+    }
+
     /// Whether patch view folds `file` into the same summary row as stat mode.
     fn folded_patch(&self, file: &FileSection) -> bool {
         if self.show_stat || file.submodule.is_some() {
@@ -3834,9 +3840,7 @@ impl App {
             return;
         };
         let file = &self.show_files[file_index];
-        let ordinary_patch = !self.show_stat
-            && !self.raw_untracked_files.contains(&file.key)
-            && file.submodule.is_none();
+        let ordinary_patch = self.ordinary_patch(file);
         let path = file.key.clone();
         let source = file.start;
         if let Some((old, new)) = &file.submodule {
@@ -4233,6 +4237,23 @@ impl App {
         self.search_match = None;
     }
 
+    /// Whether Enter on this row toggles its file. Inside a regular patch,
+    /// only the header folds, so Enter never moves the reading position.
+    fn enter_folds_at(&self, cursor: usize) -> bool {
+        if let Some((path, index)) = self.submodule_rows.get(&cursor) {
+            return self
+                .submodules
+                .get(path)
+                .is_some_and(|child| child.enter_folds_at(*index));
+        }
+        self.show_rows.get(cursor).is_some_and(|row| {
+            row.patch_file().is_none_or(|index| {
+                let file = &self.show_files[index];
+                !self.ordinary_patch(file) || row.source == file.start
+            })
+        })
+    }
+
     pub(crate) fn open_show_link_or_toggle_file(&mut self) {
         let Some(row) = self.show_rows.get(self.show_cursor) else {
             return;
@@ -4241,7 +4262,9 @@ impl App {
             .message_entry(&self.show_links)
             .filter(|links| !links.is_empty())
         else {
-            self.toggle_show_file();
+            if self.enter_folds_at(self.show_cursor) {
+                self.toggle_show_file();
+            }
             return;
         };
         let text = crate::ansi::plain(&row.text);
@@ -6664,6 +6687,33 @@ mod tests {
             app.submit_search();
             assert!(app.show_rows[app.show_cursor].text.contains(body));
         }
+    }
+
+    #[test]
+    fn enter_folds_patches_only_from_their_header() {
+        use crossterm::event::{Event, KeyCode, KeyEvent};
+
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Show;
+        app.show_text = "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-before\n+edited text\n".into();
+        app.ensure_show_rows();
+        let body = |app: &App| {
+            app.show_rows
+                .iter()
+                .position(|row| row.text.contains("edited text"))
+        };
+        app.show_cursor = body(&app).unwrap();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), &mut app);
+        assert_eq!(app.show_cursor, body(&app).unwrap());
+
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text.contains("diff --git"))
+            .unwrap();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), &mut app);
+        assert!(app.show_rows[app.show_cursor].folded);
+        assert_eq!(body(&app), None);
     }
 
     #[test]
