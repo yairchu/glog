@@ -117,10 +117,9 @@ impl ShowLinkMenu {
                         self.selected = option + 1;
                     }
                 } else {
-                    self.disable(option + 1, "no matching PR found");
+                    self.disable(option + 1, reason);
                 }
             }
-            Err(_) => self.disable(option + 1, "couldn’t verify PR"),
         }
         true
     }
@@ -4280,7 +4279,7 @@ impl App {
         self.search_match = None;
     }
 
-    /// Whether Enter on this row toggles its file. Inside a regular patch,
+    /// Whether Enter on this row toggles its file. In patch view,
     /// only the header folds, so Enter never moves the reading position.
     fn enter_folds_at(&self, cursor: usize) -> bool {
         if let Some((path, index)) = self.submodule_rows.get(&cursor) {
@@ -4294,8 +4293,8 @@ impl App {
             row.file
                 .filter(|_| !row.folded && !row.summary)
                 .is_none_or(|index| {
-                    let file = &self.show_files[index];
-                    !self.ordinary_patch(file) || row.source == file.start
+                    self.show_stat
+                        || (row.preview.is_none() && row.source == self.show_files[index].start)
                 })
         })
     }
@@ -6832,7 +6831,23 @@ mod tests {
         app.rebuild_show_rows();
         app.show_cursor = app.show_rows.iter().position(|row| row.folded).unwrap();
         crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), &mut app);
-        assert!(app.show_rows.iter().any(|row| row.text == "+edited text"));
+        let body = app
+            .show_rows
+            .iter()
+            .position(|row| row.text == "+edited text")
+            .unwrap();
+        app.show_cursor = body;
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), &mut app);
+        assert_eq!(app.show_cursor, body);
+        assert_eq!(app.show_rows[body].text, "+edited text");
+
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text.contains("diff --git"))
+            .unwrap();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), &mut app);
+        assert!(app.show_rows[app.show_cursor].folded);
     }
 
     #[test]
