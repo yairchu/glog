@@ -92,7 +92,8 @@ fn pull_request(endpoint: &str, number: u64, cancel: &git::Cancel) -> Result<Pul
 /// A squash subject's number refers to the repository that merged it, which
 /// differs from `url` when origin is a fork. Try `url`, then the repositories
 /// it was forked from, then the other GitHub remotes. If none merged the PR
-/// as `merge`, keep `url` and its PR.
+/// as `merge`, keep `url` and its PR, or the first repository that has the PR
+/// when `url` doesn't.
 fn resolve(
     url: &str,
     number: u64,
@@ -134,6 +135,7 @@ fn resolve(
             .map(|(_, url)| url)
     };
     let mut tried = vec![url.to_owned()];
+    let mut fallback = origin.map(|pull| (url.to_owned(), pull));
     for candidate in upstreams().into_iter().chain(remotes()) {
         cancel.check()?;
         if tried
@@ -147,11 +149,15 @@ fn resolve(
             if found.merged_as(merge) {
                 return Ok((candidate, found));
             }
+            // Without the PR in origin, report the first repository that has it.
+            if fallback.is_err() {
+                fallback = Ok((candidate.clone(), found));
+            }
         }
         tried.push(candidate);
     }
     cancel.check()?;
-    origin.map(|pull| (url.to_owned(), pull))
+    fallback
 }
 
 /// Check whether `commits` can succeed, reading only PR metadata.
