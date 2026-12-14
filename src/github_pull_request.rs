@@ -102,7 +102,15 @@ pub(crate) fn commits(
             &format!("{endpoint}/commits?per_page=100"),
         ]),
         cancel,
-    )?;
+    )
+    .map_err(|error| {
+        // gh releases before `--slurp` reject it as an unknown flag.
+        if error.contains("--slurp") {
+            format!("Listing PR commits needs a newer gh; upgrade gh and try again ({error})")
+        } else {
+            error
+        }
+    })?;
     let pages: Vec<Vec<Revision>> = serde_json::from_slice(&response)
         .map_err(|error| format!("Could not read commits of PR #{number}: {error}"))?;
     let revisions: Vec<_> = pages
