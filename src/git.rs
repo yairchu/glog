@@ -835,8 +835,24 @@ impl Cancel {
         state.child = Some((child, termination));
     }
 
-    fn take(&self) -> Option<Child> {
-        self.0.lock().unwrap().child.take().map(|(child, _)| child)
+    /// Wait for the registered child. Its termination, such as a Windows
+    /// job that kills its processes when closed, stays alive until it exits.
+    fn wait(&self) -> Option<std::io::Result<std::process::ExitStatus>> {
+        self.finish(false)
+    }
+
+    /// Like [`Self::wait`], but stop the child first.
+    fn kill_and_wait(&self) -> Option<std::io::Result<std::process::ExitStatus>> {
+        self.finish(true)
+    }
+
+    fn finish(&self, kill: bool) -> Option<std::io::Result<std::process::ExitStatus>> {
+        let (mut child, termination) = self.0.lock().unwrap().child.take()?;
+        if kill {
+            termination.kill(&mut child);
+        }
+        // The termination binding outlives this wait.
+        Some(child.wait())
     }
 }
 
@@ -2564,14 +2580,14 @@ pub(crate) fn patch_ids(
             cancel[1].register(patch);
             let mut text = String::new();
             output.read_to_string(&mut text).ok()?;
-            cancel[1].take()?.wait().ok()?.success().then_some(text)
+            cancel[1].wait()?.ok()?.success().then_some(text)
         })();
         if read.is_none() {
             cancel[0].cancel();
         }
         let success = cancel[0]
-            .take()
-            .and_then(|mut child| child.wait().ok())
+            .wait()
+            .and_then(Result::ok)
             .is_some_and(|status| status.success());
         let written = matches!(writer.join(), Ok(Ok(())));
         (success && written).then_some(read).flatten()
@@ -2661,9 +2677,8 @@ fn read_output_with_termination(
             .join()
             .map_err(|_| std::io::Error::other("stderr reader panicked"))?;
         let status = cancel
-            .take()
-            .ok_or_else(|| std::io::Error::other("cancelled"))?
-            .wait()?;
+            .wait()
+            .ok_or_else(|| std::io::Error::other("cancelled"))??;
         read?;
         Ok(std::process::Output {
             status,
@@ -2701,7 +2716,7 @@ fn pipe_through_with_termination(
         let mut output = Vec::new();
         let read = stdout.read_to_end(&mut output);
         let written = writer.join();
-        let status = cancel.take()?.wait().ok()?;
+        let status = cancel.wait()?.ok()?;
         // A failing command may stop reading early, so only a successful one
         // must have taken all the input.
         let written = matches!(written, Ok(Ok(())));

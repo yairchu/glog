@@ -280,12 +280,13 @@ impl Request {
                 .lines()
                 .map_while(|line| line.map_err(|_| failed = true).ok());
             let (found, complete) = bases_in_graph(lines, anchor, branches, &self.wanted);
-            let mut child = cancel.take()?;
-            if complete || failed {
-                // Unread output would block Git from exiting.
-                let _ = child.kill();
-            }
-            let status = child.wait().ok()?;
+            // Unread output would block Git from exiting.
+            let status = if complete || failed {
+                cancel.kill_and_wait()
+            } else {
+                cancel.wait()
+            }?
+            .ok()?;
             (complete || (!failed && status.success())).then_some(found)
         })
     }
