@@ -141,6 +141,18 @@ pub(crate) fn commits(
         _ => cancel.check()?,
     }
 
+    // Fetching into a shallow clone can pull in the PR's whole ancestry and
+    // move the shallow boundary, so only browse commits already present.
+    let shallow = git::output_cancellable(
+        git::read_command_at(repository).args(["rev-parse", "--is-shallow-repository"]),
+        cancel,
+    )
+    .map_err(|error| format!("Could not inspect the repository: {error}"))?;
+    if !shallow.status.success() || shallow.stdout.trim_ascii() != b"false" {
+        return Err(format!(
+            "PR #{number}'s commits are not in this shallow clone; unshallow it to browse them"
+        ));
+    }
     let (remote, _) = git::github_remote_at(repository)
         .filter(|(_, current_url)| current_url == url)
         .ok_or("The GitHub remote changed; reopen the commit and try again")?;
@@ -248,6 +260,79 @@ esac
             Err(error) => error,
         };
         assert!(error.contains("upgrade gh"), "{error}");
+    }
+
+    #[test]
+    fn shallow_clones_are_not_deepened_to_fetch_pr_commits() {
+        let directory = TestDirectory::new();
+        let root = directory.path();
+        let _cwd = CurrentDirGuard::enter(root);
+        let upstream = root.join("upstream");
+        git(&["init", "-q", "-b", "main", upstream.to_str().unwrap()]);
+        let in_upstream = |args: &[&str]| {
+            let mut command = vec!["-C", upstream.to_str().unwrap()];
+            command.extend_from_slice(args);
+            git(&command)
+        };
+        in_upstream(&["commit", "--allow-empty", "-qm", "base"]);
+        in_upstream(&["switch", "-qc", "feature"]);
+        in_upstream(&["commit", "--allow-empty", "-qm", "first change"]);
+        let first = in_upstream(&["rev-parse", "HEAD"]);
+        in_upstream(&["commit", "--allow-empty", "-qm", "second change"]);
+        let second = in_upstream(&["rev-parse", "HEAD"]);
+        in_upstream(&["update-ref", "refs/pull/7/head", &second]);
+        in_upstream(&["switch", "-q", "main"]);
+        in_upstream(&["commit", "--allow-empty", "-qm", "Combine changes (#7)"]);
+        let squash = in_upstream(&["rev-parse", "HEAD"]);
+
+        let source = format!("file://{}", upstream.display());
+        git(&["clone", "-q", "--depth=1", &source, "checkout"]);
+        env::set_current_dir(root.join("checkout")).unwrap();
+        const URL: &str = "https://github.com/example/glog-fixture";
+        git(&["remote", "set-url", "origin", URL]);
+        git(&["config", &format!("url.{source}.insteadOf"), URL]);
+        let shallow = fs::read(".git/shallow").unwrap();
+
+        let gh = root.join("gh");
+        fs::write(
+            &gh,
+            format!(
+                r#"#!/bin/sh
+case "$*" in
+  'api repos/example/glog-fixture/pulls/7') echo '{{"merged": true, "merge_commit_sha": "{squash}", "commits": 2}}' ;;
+  *--slurp*) echo '[[{{"sha": "{first}"}}, {{"sha": "{second}"}}]]' ;;
+  *) exit 1 ;;
+esac
+"#
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let original_path = env::var_os("PATH").unwrap();
+        struct RestorePath(std::ffi::OsString);
+        impl Drop for RestorePath {
+            fn drop(&mut self) {
+                env::set_var("PATH", &self.0);
+            }
+        }
+        let _path = RestorePath(original_path.clone());
+        env::set_var(
+            "PATH",
+            env::join_paths(
+                std::iter::once(root.to_owned()).chain(env::split_paths(&original_path)),
+            )
+            .unwrap(),
+        );
+
+        let error = match super::commits(URL, 7, &squash, None, &git::Cancel::default()) {
+            Ok(_) => panic!("a shallow clone should not fetch PR commits"),
+            Err(error) => error,
+        };
+        assert!(error.contains("shallow clone"), "{error}");
+        assert_eq!(fs::read(".git/shallow").unwrap(), shallow);
+        assert!(git::tests::git_command(&["cat-file", "-e", &first])
+            .status()
+            .is_ok_and(|status| !status.success()));
     }
 
     #[test]
