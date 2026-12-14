@@ -603,7 +603,11 @@ esac
         fs::write(upstream.join("file.rs"), "fn first() {}\nfn second() {}\n").unwrap();
         in_upstream(&["commit", "-qam", "fixup! first change"]);
         let second = in_upstream(&["rev-parse", "HEAD"]);
-        in_upstream(&["update-ref", "refs/pull/123456/head", &second]);
+        fs::write(upstream.join("notes.txt"), "tidy\n").unwrap();
+        in_upstream(&["add", "notes.txt"]);
+        in_upstream(&["commit", "-qm", "chore: tidy"]);
+        let third = in_upstream(&["rev-parse", "HEAD"]);
+        in_upstream(&["update-ref", "refs/pull/123456/head", &third]);
         in_upstream(&["switch", "-q", "main"]);
         in_upstream(&["merge", "--squash", "feature"]);
         in_upstream(&["commit", "-qm", "Combine changes (#123456)"]);
@@ -643,7 +647,7 @@ esac
         metadata(&squash, 1);
         fs::write(
             "../commits",
-            serde_json::json!([[{"sha": first}], [{"sha": second}]]).to_string(),
+            serde_json::json!([[{"sha": first}], [{"sha": second}], [{"sha": third}]]).to_string(),
         )
         .unwrap();
         let gh = root.join("gh");
@@ -673,6 +677,7 @@ esac
 
         let mut app = git::load_show_app(std::slice::from_ref(&squash)).unwrap();
         app.log_format.toggle(crate::log_format::Field::Author);
+        app.log_folds.hidden_types.insert("chore".into());
         app.show_cursor = app
             .show_rows
             .iter()
@@ -727,7 +732,7 @@ esac
         assert!(app.show_link_menu.is_some() && !app.loading_message_link());
         press(&mut app, KeyCode::Esc);
 
-        metadata(&squash, 2);
+        metadata(&squash, 3);
         open_menu(&mut app);
         let menu = app.show_link_menu.as_ref().unwrap();
         assert!(!menu.disabled(0));
@@ -745,11 +750,13 @@ esac
                 .iter()
                 .map(|commit| commit.hash.as_str())
                 .collect::<Vec<_>>(),
-            [&second, &first]
+            [&third, &second, &first]
         );
-        // The PR Log keeps the Log's settings and lays out fixups.
+        // The PR Log keeps the Log's settings, lays out fixups, and selects
+        // the newest commit its filters show.
         assert!(!app.log_format.shows(crate::log_format::Field::Author));
-        assert!(app.fixup_label(0).is_some());
+        assert!(app.fixup_label(1).is_some());
+        assert_eq!(app.commits[app.selected].hash, second);
         press(&mut app, KeyCode::Enter);
         assert!(crate::ansi::plain(&app.show_text).contains("+fn second() {}"));
         press(&mut app, KeyCode::Esc);
