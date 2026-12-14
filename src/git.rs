@@ -632,7 +632,7 @@ pub(crate) fn load_log_cancellable(
     repository: Option<&Repository>,
     cancel: &Cancel,
 ) -> Result<LoadedLog, String> {
-    let (commits, sources) = read_log_sources_at(user_args, repository, cancel)?;
+    let (commits, sources) = read_log_sources_at(user_args, repository, Missing::Fetch, cancel)?;
     let interchanges = (!commits.is_empty())
         .then(|| interchanges::Pending::new(user_args, sources, repository, &commits));
     Ok(LoadedLog {
@@ -646,23 +646,44 @@ fn read_log_at(
     user_args: &[String],
     repository: Option<&Repository>,
 ) -> Result<Vec<Commit>, String> {
-    Ok(read_log_sources_at(user_args, repository, &Cancel::default())?.0)
+    Ok(read_log_sources_at(user_args, repository, Missing::Fetch, &Cancel::default())?.0)
+}
+
+/// Commits already in the repository. A partial clone's missing commits
+/// fail the read rather than being fetched from its promisor remote, which
+/// can prompt on the terminal.
+pub(crate) fn read_present_log_cancellable(
+    user_args: &[String],
+    repository: Option<&Repository>,
+    cancel: &Cancel,
+) -> Result<Vec<Commit>, String> {
+    Ok(read_log_sources_at(user_args, repository, Missing::Fail, cancel)?.0)
+}
+
+/// What a log read does with objects a partial clone lacks.
+enum Missing {
+    Fetch,
+    Fail,
 }
 
 fn read_log_sources_at(
     user_args: &[String],
     repository: Option<&Repository>,
+    missing: Missing,
     cancel: &Cancel,
 ) -> Result<(Vec<Commit>, HashSet<String>), String> {
     cancel.check()?;
-    let output =
-        output_cancellable(&mut log_command(user_args, repository)?, cancel).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                "git executable not found".to_owned()
-            } else {
-                format!("could not run git log: {error}")
-            }
-        })?;
+    let mut command = log_command(user_args, repository)?;
+    if matches!(missing, Missing::Fail) {
+        command.env("GIT_NO_LAZY_FETCH", "1");
+    }
+    let output = output_cancellable(&mut command, cancel).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            "git executable not found".to_owned()
+        } else {
+            format!("could not run git log: {error}")
+        }
+    })?;
     cancel.check()?;
     let (mut commits, sources) = if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

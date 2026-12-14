@@ -228,7 +228,7 @@ pub(crate) fn commits(
     let mut args = vec!["--no-graph".to_owned(), "--no-walk=unsorted".to_owned()];
     args.extend(revisions.into_iter().rev());
     args.push("--".to_owned());
-    let load = || git::load_log_cancellable(&args, repository, cancel).map(|log| log.commits);
+    let load = || git::read_present_log_cancellable(&args, repository, cancel);
     match load() {
         Ok(commits) if commits.len() == pull.commits => return Ok((url, commits)),
         _ => cancel.check()?,
