@@ -11,6 +11,10 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   original commits or open the pull request on GitHub. Press Esc to return to the
   squash after browsing its commits.
 
+### Fixed
+
+- Press `z` to fold files directly in a patch, including newly added files.
+
 ## 1.3.0 - 2026-12-13
 
 ### Added

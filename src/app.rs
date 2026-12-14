@@ -517,6 +517,7 @@ pub struct App {
     // Raw untracked patches stay raw after their lazy placeholders are replaced.
     raw_untracked_files: HashSet<Vec<u8>>,
     expanded_folds: HashSet<Vec<u8>>,
+    collapsed_patches: HashSet<Vec<u8>>,
     submodules: HashMap<Vec<u8>, Box<App>>,
     submodule_rows: HashMap<usize, (Vec<u8>, usize)>,
     submodule_patch: Option<SubmodulePatch>,
@@ -658,6 +659,7 @@ impl App {
             pending_hunk_search: None,
             raw_untracked_files: HashSet::new(),
             expanded_folds: HashSet::new(),
+            collapsed_patches: HashSet::new(),
             submodules: HashMap::new(),
             submodule_rows: HashMap::new(),
             submodule_patch: None,
@@ -1975,6 +1977,7 @@ impl App {
         let screen_position = self.show_cursor_screen() as isize - self.show_offset as isize;
         let expanded = self.expanded_folds.clone();
         let directories = self.collapsed_directories.clone();
+        let collapsed_patches = std::mem::take(&mut self.collapsed_patches);
         let nested_cursor = self.submodule_rows.get(&old_cursor).cloned();
         let old_submodules: HashMap<_, _> = self
             .show_files
@@ -2012,6 +2015,7 @@ impl App {
             }
         }
         self.collapsed_directories = directories;
+        self.collapsed_patches = collapsed_patches;
         self.rebuild_show_rows();
         let candidates: Vec<_> = self
             .show_rows
@@ -2043,7 +2047,12 @@ impl App {
                 })
             })
             .min_by_key(|(_, row)| distance(row))
-            .or_else(|| candidates.iter().min_by_key(|(_, row)| distance(row)))
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .filter(|(_, row)| !row.fold_separator)
+                    .min_by_key(|(_, row)| distance(row))
+            })
             .map(|(index, _)| *index);
         self.show_cursor = nested_cursor
             .and_then(|location| {
@@ -2236,6 +2245,7 @@ impl App {
         self.collapsed_directories.clear();
         self.summary_cursor = crate::path_groups::Cursor::default();
         self.expanded_folds.clear();
+        self.collapsed_patches.clear();
         self.stat_bookmark = None;
         self.stat_submodule_bookmark = None;
         self.rebuild_show_rows();
@@ -3155,8 +3165,9 @@ impl App {
                         });
                     }
                 }
-            } else if self.raw_untracked_files.contains(&file.key)
-                && !self.expanded_folds.contains(&file.key)
+            } else if self.collapsed_patches.contains(&file.key)
+                || (self.raw_untracked_files.contains(&file.key)
+                    && !self.expanded_folds.contains(&file.key))
             {
                 rows.push(ShowRow {
                     text: String::new(),
@@ -3179,8 +3190,10 @@ impl App {
                         },
                         if file.lazy_untracked_path.is_some() {
                             "untracked file, contents not loaded"
-                        } else {
+                        } else if self.raw_untracked_files.contains(&file.key) {
                             "untracked file folded"
+                        } else {
+                            "patch folded"
                         }
                     ),
                     source: file.start,
@@ -3615,7 +3628,9 @@ impl App {
                     row.file
                         .is_some_and(|index| self.show_files[index].key == file.key)
                         && (self.show_stat
-                            || (row.source == source && row.preview.as_ref() == preview))
+                            || (!row.fold_separator
+                                && ((row.source == source && row.preview.as_ref() == preview)
+                                    || row.folded)))
                 })
                 .unwrap_or(self.show_cursor.min(self.show_rows.len().saturating_sub(1)));
             if !self.show_stat {
@@ -3734,6 +3749,9 @@ impl App {
         };
         let folded_start = file.filter(unloaded).map(|f| f.start);
         if let Some(file) = file.filter(|f| !unloaded(f)) {
+            if !self.show_stat {
+                self.collapsed_patches.remove(&file.key);
+            }
             self.expanded_folds.insert(file.key.clone());
         }
         // Revealing ancestor folders also changes rows for files whose
@@ -3818,12 +3836,9 @@ impl App {
             return;
         };
         let file = &self.show_files[file_index];
-        if !self.show_stat
+        let ordinary_patch = !self.show_stat
             && !self.raw_untracked_files.contains(&file.key)
-            && file.submodule.is_none()
-        {
-            return;
-        }
+            && file.submodule.is_none();
         let path = file.key.clone();
         let source = file.start;
         if let Some((old, new)) = &file.submodule {
@@ -3870,7 +3885,11 @@ impl App {
         } else {
             false
         };
-        if loaded || !self.expanded_folds.remove(&path) {
+        if ordinary_patch {
+            if !self.collapsed_patches.remove(&path) {
+                self.collapsed_patches.insert(path);
+            }
+        } else if loaded || !self.expanded_folds.remove(&path) {
             self.expanded_folds.insert(path);
         }
         self.search_match = None;
@@ -6586,6 +6605,38 @@ mod tests {
         assert!(app.show_rows[0].text.ends_with(" (dirty)"));
         app.toggle_show_stat();
         assert!(app.show_rows[0].text.ends_with(" (dirty)"));
+    }
+
+    #[test]
+    fn z_folds_added_and_modified_files_in_patch_view() {
+        use crossterm::event::{Event, KeyCode, KeyEvent};
+
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Show;
+        app.show_text = "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+added text\ndiff --git a/old.txt b/old.txt\n--- a/old.txt\n+++ b/old.txt\n@@ -1 +1 @@\n-before\n+edited text\n".into();
+        app.ensure_show_rows();
+
+        for (path, body) in [("new.txt", "added text"), ("old.txt", "edited text")] {
+            app.show_cursor = app
+                .show_rows
+                .iter()
+                .position(|row| row.text.contains(body))
+                .unwrap();
+            crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Char('z'))), &mut app);
+            let folded = &app.show_rows[app.show_cursor];
+            assert!(folded.folded && folded.text.contains(path));
+            assert!(!app.show_rows.iter().any(|row| row.text.contains(body)));
+            app.toggle_show_stat();
+            app.toggle_show_stat();
+            assert!(app.show_rows[app.show_cursor].folded);
+            crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), &mut app);
+            assert!(app.show_rows.iter().any(|row| row.text.contains(body)));
+
+            crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Char('z'))), &mut app);
+            app.search_input = Some(body.into());
+            app.submit_search();
+            assert!(app.show_rows[app.show_cursor].text.contains(body));
+        }
     }
 
     #[test]
