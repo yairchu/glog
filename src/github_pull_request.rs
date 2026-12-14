@@ -502,7 +502,9 @@ esac
             format!(
                 r#"#!/bin/sh
 case "$*" in
-  'api --include repos/me/fork/pulls/7') printf 'HTTP/2 404 Not Found\n\n'; exit 1 ;;
+  'api --include repos/me/fork/pulls/7')
+    if test -f fail-verification; then echo 'gh: authentication required' >&2; exit 1; fi
+    printf 'HTTP/2 404 Not Found\n\n'; exit 1 ;;
   'api --include repos/me/fork') printf 'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n'; echo '{{"parent": {{"html_url": "{PROJECT}"}}}}' ;;
   'api --include repos/org/proj/pulls/7') printf 'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n'; echo '{{"merged": true, "merge_commit_sha": "{}", "commits": 2}}' ;;
   *) exit 1 ;;
@@ -542,23 +544,29 @@ esac
             .iter()
             .position(|row| row.text.contains("Fix the parser"))
             .unwrap();
-        input::handle(Event::Key(KeyCode::Enter.into()), &mut app);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while app.checking_show_link() {
-            assert!(Instant::now() < deadline, "checking the PR timed out");
-            std::thread::sleep(Duration::from_millis(5));
-            app.poll_show_link_menu();
+        for verification_fails in [false, true] {
+            if verification_fails {
+                fs::write("fail-verification", "").unwrap();
+            }
+            input::handle(Event::Key(KeyCode::Enter.into()), &mut app);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while app.checking_show_link() {
+                assert!(Instant::now() < deadline, "checking the PR timed out");
+                std::thread::sleep(Duration::from_millis(5));
+                app.poll_show_link_menu();
+            }
+            let menu = app.show_link_menu.as_ref().unwrap();
+            assert_eq!(menu.disabled(0), !verification_fails);
+            assert_eq!(menu.selected, 1);
+            assert_eq!(
+                menu.options[1],
+                (
+                    "Open issue #7 on GitHub".to_owned(),
+                    Some(crate::commit_links::Target::Url(format!("{FORK}/issues/7")))
+                )
+            );
+            input::handle(Event::Key(KeyCode::Esc.into()), &mut app);
         }
-        let menu = app.show_link_menu.as_ref().unwrap();
-        assert!(menu.disabled(0));
-        assert_eq!(menu.selected, 1);
-        assert_eq!(
-            menu.options[1],
-            (
-                "Open issue #7 on GitHub".to_owned(),
-                Some(crate::commit_links::Target::Url(format!("{FORK}/issues/7")))
-            )
-        );
     }
 
     #[test]

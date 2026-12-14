@@ -101,8 +101,13 @@ impl ShowLinkMenu {
                     });
                 }
             }
-            Ok(None) => {
-                self.disable(option, "no matching PR found");
+            Ok(None) | Err(_) => {
+                let reason = if result.is_ok() {
+                    self.disable(option, "no matching PR found");
+                    "no matching PR found"
+                } else {
+                    "couldn’t verify PR"
+                };
                 if let Some(url) = issue_url {
                     self.options[option + 1] = (
                         format!("Open issue #{number} on GitHub"),
