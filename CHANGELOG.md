@@ -11,6 +11,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   original commits or open the pull request on GitHub. Press Esc to return to the
   squash after browsing its commits.
 
+### Changed
+
+- Key help (`h`) lists only the keys of the focused view, such as the Log,
+  Show, or Status, rather than those of every view in the session.
+
 ### Fixed
 
 - Press `z` to fold files directly in a patch, including newly added files.

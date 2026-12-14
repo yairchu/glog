@@ -357,7 +357,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         History::Branches => HelpView::Branches,
     };
     match &app.help {
-        Some(Help::Keys) => draw_help(frame, &help_text(help_view), &mut app.help_scroll),
+        Some(Help::Keys) => draw_help(
+            frame,
+            &help_text(help_view, HelpPane::of(app.mode)),
+            &mut app.help_scroll,
+        ),
         Some(Help::Command(text)) => draw_help(frame, text, &mut app.help_scroll),
         None => {}
     }
@@ -606,493 +610,555 @@ enum HelpView {
     GithubFile,
 }
 
-/// A key's description in each help screen; `None` omits its row there.
+/// The focused part of a session. Sessions without Show or Status are
+/// always on their List.
 #[derive(Clone, Copy)]
-struct HelpTexts {
-    log: Option<&'static str>,
-    reflog: Option<&'static str>,
-    bisect: Option<&'static str>,
-    blame: Option<&'static str>,
-    stash: Option<&'static str>,
-    /// Show, Diff, or Status without a Log to return to.
-    detail: Option<&'static str>,
-    file: Option<&'static str>,
-    branches: Option<&'static str>,
-    range_diff: Option<&'static str>,
-    grep: Option<&'static str>,
-    github_search: Option<&'static str>,
-    github_file: Option<&'static str>,
+enum HelpPane {
+    /// The session's own view, such as a Log, a Blame, or search results.
+    List,
+    Show,
+    Status,
 }
 
-impl HelpTexts {
-    fn get(self, view: HelpView) -> Option<&'static str> {
-        match view {
-            HelpView::Log => self.log,
-            HelpView::Reflog => self.reflog,
-            HelpView::Bisect => self.bisect,
-            HelpView::Blame => self.blame,
-            HelpView::Stash => self.stash,
-            HelpView::Detail => self.detail,
-            HelpView::File => self.file,
-            HelpView::Branches => self.branches,
-            HelpView::RangeDiff => self.range_diff,
-            HelpView::Grep => self.grep,
-            HelpView::GithubSearch => self.github_search.or(self.grep),
-            HelpView::GithubFile => self.github_file.or(self.range_diff),
+impl HelpPane {
+    fn of(mode: Mode) -> Self {
+        match mode {
+            Mode::Show => Self::Show,
+            Mode::Status => Self::Status,
+            Mode::Log | Mode::Grep | Mode::GithubFile | Mode::RangeDiff => Self::List,
         }
     }
 }
 
-const NO_HELP: HelpTexts = HelpTexts {
-    log: None,
-    reflog: None,
-    bisect: None,
-    blame: None,
-    stash: None,
-    detail: None,
-    file: None,
-    branches: None,
-    range_diff: None,
-    grep: None,
-    github_search: None,
-    github_file: None,
-};
-
-/// A key and its descriptions. Rows without a key are shown verbatim.
-type HelpRow = (&'static str, HelpTexts);
-
-const fn every(key: &'static str, text: &'static str) -> HelpRow {
-    let text = Some(text);
-    (
-        key,
-        HelpTexts {
-            log: text,
-            reflog: text,
-            bisect: text,
-            blame: text,
-            stash: text,
-            detail: text,
-            file: text,
-            branches: text,
-            range_diff: None,
-            grep: None,
-            github_search: None,
-            github_file: None,
-        },
-    )
+/// The sessions and panes a key description applies to.
+#[derive(Clone, Copy)]
+struct Scope {
+    views: u16,
+    panes: u8,
 }
 
-const fn pager(key: &'static str, text: &'static str) -> HelpRow {
-    let mut row = every(key, text);
-    row.1.range_diff = Some(text);
-    row.1.grep = Some(text);
-    row
+impl Scope {
+    fn contains(self, view: HelpView, pane: HelpPane) -> bool {
+        self.views & view_bit(view) != 0 && self.panes & pane_bit(pane) != 0
+    }
 }
 
-const fn branches(key: &'static str, text: &'static str) -> HelpRow {
-    (
-        key,
-        HelpTexts {
-            branches: Some(text),
-            ..NO_HELP
-        },
-    )
+const fn view_bit(view: HelpView) -> u16 {
+    1 << view as u16
 }
 
-/// Detail actions are available in every session except the plain file view
-/// and Branches.
-const fn detail(key: &'static str, text: &'static str) -> HelpRow {
-    let text = Some(text);
-    (
-        key,
-        HelpTexts {
-            log: text,
-            reflog: text,
-            bisect: text,
-            blame: text,
-            stash: text,
-            detail: text,
-            ..NO_HELP
-        },
-    )
+const fn pane_bit(pane: HelpPane) -> u8 {
+    1 << pane as u8
 }
+
+const LOG: u16 = view_bit(HelpView::Log);
+const REFLOG: u16 = view_bit(HelpView::Reflog);
+const BISECT: u16 = view_bit(HelpView::Bisect);
+const BLAME: u16 = view_bit(HelpView::Blame);
+const STASH: u16 = view_bit(HelpView::Stash);
+const DETAIL: u16 = view_bit(HelpView::Detail);
+const FILE: u16 = view_bit(HelpView::File);
+const BRANCHES: u16 = view_bit(HelpView::Branches);
+const RANGE_DIFF: u16 = view_bit(HelpView::RangeDiff);
+const GREP: u16 = view_bit(HelpView::Grep);
+const GITHUB_SEARCH: u16 = view_bit(HelpView::GithubSearch);
+const GITHUB_FILE: u16 = view_bit(HelpView::GithubFile);
+const EVERY_VIEW: u16 = u16::MAX;
+/// Sessions with Show and Status panes.
+const DETAILED: u16 = LOG | REFLOG | BISECT | BLAME | STASH | DETAIL;
+/// Sessions that open glog commands and the view menu.
+const BROWSERS: u16 = DETAILED | FILE | BRANCHES;
+/// Searches, whose results fold by path.
+const SEARCHES: u16 = GREP | GITHUB_SEARCH;
+/// Plain text pagers.
+const PAGERS: u16 = RANGE_DIFF | GITHUB_FILE;
+
+const LIST: u8 = pane_bit(HelpPane::List);
+const SHOW: u8 = pane_bit(HelpPane::Show);
+const STATUS: u8 = pane_bit(HelpPane::Status);
+const EVERY_PANE: u8 = LIST | SHOW | STATUS;
+
+const fn on(views: u16, panes: u8) -> Scope {
+    Scope { views, panes }
+}
+
+const fn list(views: u16) -> Scope {
+    on(views, LIST)
+}
+
+const fn show(views: u16) -> Scope {
+    on(views, SHOW)
+}
+
+const fn status(views: u16) -> Scope {
+    on(views, STATUS)
+}
+
+const fn anywhere(views: u16) -> Scope {
+    on(views, EVERY_PANE)
+}
+
+/// A key and its descriptions; the first scope containing the help screen's
+/// session and pane applies, and a row without one is omitted there. Rows
+/// without a key are shown verbatim.
+type HelpRow = (&'static str, &'static [(Scope, &'static str)]);
 
 const AUTHOR_BADGES: &str =
     "  Author badges: +꩜ Codex  +❋ Claude Code  +✦ Gemini  +N other coauthors";
-const FILE_FOLD: Option<&str> = Some("toggle current file fold (Show)");
-const FILE_SUMMARY: Option<&str> = Some("toggle file summary / patch (Show/Status)");
 
 const HELP_ROWS: &[HelpRow] = &[
-    pager("", "Navigation"),
+    ("", &[(anywhere(EVERY_VIEW), "Navigation")]),
     (
         "↑/k, ↓/j",
-        HelpTexts {
-            log: Some("previous / next; move Show cursor"),
-            reflog: Some("previous / next; move Show cursor"),
-            bisect: Some("select a commit or range; move Show cursor"),
-            blame: Some("previous / next; move Show cursor"),
-            stash: Some("previous / next; move Show cursor"),
-            detail: Some("previous / next; move Show cursor"),
-            file: Some("previous / next line"),
-            branches: Some("select a branch or shared ancestor"),
-            range_diff: Some("move cursor"),
-            grep: Some("previous / next result or group"),
-            github_search: None,
-            github_file: None,
-        },
+        &[
+            (list(LOG | REFLOG | BLAME | STASH), "previous / next"),
+            (list(BISECT), "select a commit or range"),
+            (on(DETAILED, SHOW | STATUS), "move cursor"),
+            (list(FILE), "previous / next line"),
+            (list(BRANCHES), "select a branch or shared ancestor"),
+            (list(PAGERS), "move cursor"),
+            (list(SEARCHES), "previous / next result or group"),
+        ],
     ),
     (
         "Mouse wheel",
-        HelpTexts {
-            range_diff: Some("scroll up / down"),
-            grep: Some("scroll; click to focus, click focused item again to act"),
-            ..NO_HELP
-        },
+        &[
+            (list(PAGERS), "scroll up / down"),
+            (
+                list(SEARCHES),
+                "scroll; click to focus, click focused item again to act",
+            ),
+        ],
     ),
-    pager("Page Up/b", "page up"),
-    pager("Page Down/Space/f", "page down"),
+    ("Page Up/b", &[(anywhere(EVERY_VIEW), "page up")]),
+    ("Page Down/Space/f", &[(anywhere(EVERY_VIEW), "page down")]),
     (
         ":number",
-        HelpTexts {
-            blame: Some("jump to a source line in Blame"),
-            file: Some("jump to a source line"),
-            github_file: Some("jump to a source line"),
-            ..NO_HELP
-        },
+        &[(list(BLAME | FILE | GITHUB_FILE), "jump to a source line")],
     ),
     (
         "←/→",
-        HelpTexts {
-            log: Some("pan (Show/Status); choose folder or file on summary paths"),
-            bisect: Some("focus a commit gap (Bisect); pan or choose a summary path (Show)"),
-            blame: Some("pan source text; choose folder or file on Show summary paths"),
-            file: Some("pan source text"),
-            grep: Some("select fold target; at last target, → pans and ← pans back"),
-            ..detail("", "pan; choose folder or file on summary paths").1
-        },
+        &[
+            (list(BISECT), "focus a commit gap"),
+            (list(BLAME | FILE), "pan source text"),
+            (
+                list(SEARCHES),
+                "select fold target; at last target, → pans and ← pans back",
+            ),
+            (
+                show(DETAILED),
+                "pan; choose folder or file on summary paths",
+            ),
+            (status(DETAILED), "pan"),
+        ],
     ),
     (
         "S",
-        HelpTexts {
-            blame: Some("toggle line wrapping (Blame/Show)"),
-            file: Some("toggle line wrapping"),
-            ..detail("", "toggle line wrapping (Show)").1
-        },
+        &[
+            (list(BLAME | FILE), "toggle line wrapping"),
+            (show(DETAILED), "toggle line wrapping"),
+        ],
     ),
     (
         "Shift-←/→",
-        HelpTexts {
-            log: Some("previous / next commit (Log/Show/Status)"),
-            reflog: Some("previous / next reflog entry"),
-            bisect: Some("previous / next commit"),
-            blame: Some("previous / next commit chunk"),
-            stash: Some("previous / next stash"),
-            ..NO_HELP
-        },
+        &[
+            (anywhere(LOG | BISECT), "previous / next commit"),
+            (anywhere(REFLOG), "previous / next reflog entry"),
+            (anywhere(BLAME), "previous / next commit chunk"),
+            (anywhere(STASH), "previous / next stash"),
+        ],
     ),
-    detail("[, ]", "previous / next changed file (Show)"),
+    ("[, ]", &[(show(DETAILED), "previous / next changed file")]),
+    // Show links nothing in stash messages.
     (
         "Click link",
-        HelpTexts {
-            log: Some("follow a commit or open a link (Show)"),
-            reflog: Some("follow a commit or open a link (Show)"),
-            bisect: Some("follow a commit or open a link (Show)"),
-            blame: Some("follow a commit or open a link (Show)"),
-            // Show links nothing in stash messages.
-            stash: None,
-            detail: Some("follow a commit or open a link (Show)"),
-            ..NO_HELP
-        },
+        &[(show(DETAILED & !STASH), "follow a commit or open a link")],
     ),
-    pager("g/<, G/>", "top / bottom (also Home/End)"),
-    pager("", ""),
+    (
+        "g/<, G/>",
+        &[(anywhere(EVERY_VIEW), "top / bottom (also Home/End)")],
+    ),
+    ("", &[(anywhere(EVERY_VIEW), "")]),
     (
         "a/d/r/x/s",
-        HelpTexts {
-            log: Some("toggle author/date/refs/hash/subject (Log)"),
-            bisect: Some("toggle author/date/refs/hash/subject (Bisect)"),
-            ..NO_HELP
-        },
+        &[(list(LOG | BISECT), "toggle author/date/refs/hash/subject")],
     ),
     (
         "a/d/x",
-        HelpTexts {
-            blame: Some("toggle author/date/hash"),
-            file: Some("show author/date/hash; enable line history"),
-            ..NO_HELP
-        },
+        &[
+            (list(BLAME), "toggle author/date/hash"),
+            (list(FILE), "show author/date/hash; enable line history"),
+        ],
     ),
-    branches("d", "show / hide dates"),
+    ("d", &[(list(BRANCHES), "show / hide dates")]),
     (
         "",
-        HelpTexts {
-            bisect: Some("  HEAD checked out   ! culprit   ? possible culprit"),
-            ..NO_HELP
-        },
+        &[(
+            list(BISECT),
+            "  HEAD checked out   ! culprit   ? possible culprit",
+        )],
     ),
+    ("a/d", &[(list(STASH), "toggle author/date")]),
+    ("", &[(list(LOG | BLAME), AUTHOR_BADGES)]),
+    ("", &[(anywhere(EVERY_VIEW), "Views and search")]),
     (
-        "a/d",
-        HelpTexts {
-            stash: Some("toggle author/date (Stash)"),
-            ..NO_HELP
-        },
-    ),
-    (
-        "",
-        HelpTexts {
-            log: Some(AUTHOR_BADGES),
-            blame: Some(AUTHOR_BADGES),
-            ..NO_HELP
-        },
-    ),
-    pager("", "Views and search"),
-    every(
         ":command",
-        "open a glog command (e.g. :grep TODO; :help lists them); Esc returns",
+        &[(
+            anywhere(BROWSERS),
+            "open a glog command (e.g. :grep TODO; :help lists them); Esc returns",
+        )],
     ),
-    every("V", "open the view menu"),
+    ("V", &[(anywhere(BROWSERS), "open the view menu")]),
     (
         "W",
-        HelpTexts {
-            log: Some("toggle watch (Log/Show)"),
-            branches: Some("toggle watch"),
-            stash: Some("toggle watch"),
-            reflog: Some("toggle watch"),
-            bisect: Some("toggle watch"),
-            ..NO_HELP
-        },
+        &[
+            (
+                on(LOG | REFLOG | BISECT | STASH, LIST | SHOW),
+                "toggle watch",
+            ),
+            (list(BRANCHES), "toggle watch"),
+        ],
     ),
-    every("O", "open commit on GitHub (selected file/line in Show)"),
-    detail(
+    // Stashes and working tree changes have no GitHub commit page.
+    (
+        "O",
+        &[
+            (
+                show(DETAILED & !STASH),
+                "open commit on GitHub at the selected file/line",
+            ),
+            (
+                list(DETAILED & !STASH | FILE | BRANCHES),
+                "open commit on GitHub",
+            ),
+        ],
+    ),
+    (
         "B",
-        "blame selected line (Show); open bisect graph (Status, when bisecting)",
+        &[
+            (show(DETAILED), "blame selected line"),
+            (status(DETAILED), "open bisect graph, when bisecting"),
+        ],
     ),
-    detail(
+    (
         "F",
-        "open the selected committed file at the patch line (Show)",
+        &[(
+            show(DETAILED),
+            "open the selected committed file at the patch line",
+        )],
     ),
-    detail("A", "blame selected file or patch line (Status)"),
+    (
+        "A",
+        &[(status(DETAILED), "blame selected file or patch line")],
+    ),
     (
         "Enter",
-        HelpTexts {
-            log: Some("open commit / follow message link or toggle file (Show)"),
-            reflog: Some("open commit / toggle section or file"),
-            bisect: Some("open commit / expand focused gap / toggle file (Show)"),
-            blame: Some("open commit / toggle section or file"),
-            stash: Some("open stash / toggle section or file"),
-            detail: Some("open commit (Status) / follow message link or toggle section or file"),
-            branches: Some("open its Log up to the next shared node"),
-            grep: Some("open match in Blame / fold group"),
-            github_search: Some("open remote file / fold group"),
-            ..NO_HELP
-        },
+        &[
+            (list(LOG | REFLOG | BLAME), "open commit"),
+            (list(BISECT), "open commit / expand focused gap"),
+            (list(STASH), "open stash"),
+            (show(STASH), "toggle section or file"),
+            (
+                show(DETAILED),
+                "follow message link or toggle section or file",
+            ),
+            (status(DETAILED), "open commit / toggle section or file"),
+            (list(BRANCHES), "open its Log up to the next shared node"),
+            (list(GREP), "open match in Blame / fold group"),
+            (list(GITHUB_SEARCH), "open remote file / fold group"),
+        ],
     ),
     (
         "z",
-        HelpTexts {
-            log: Some("toggle merge or fold enclosing merged branch (Log) / file (Show)"),
-            reflog: Some("fold rebase, rebase chain, amend chain, or visits / file (Show)"),
-            bisect: Some("expand / collapse a commit gap (Bisect) / file (Show)"),
-            grep: Some("fold file or folder highlighted by the path cursor"),
-            blame: FILE_FOLD,
-            stash: FILE_FOLD,
-            detail: FILE_FOLD,
-            ..NO_HELP
-        },
+        &[
+            (list(LOG), "toggle merge or fold enclosing merged branch"),
+            (
+                list(REFLOG),
+                "fold rebase, rebase chain, amend chain, or visits",
+            ),
+            (list(BISECT), "expand / collapse a commit gap"),
+            (
+                list(SEARCHES),
+                "fold file or folder highlighted by the path cursor",
+            ),
+            (show(DETAILED), "toggle current file fold"),
+            (status(DETAILED), "toggle section or file"),
+        ],
     ),
     (
         "",
-        HelpTexts {
-            reflog: Some("At a chain head: rebases / latest steps / folded chain"),
-            ..NO_HELP
-        },
+        &[(
+            list(REFLOG),
+            "At a chain head: rebases / latest steps / folded chain",
+        )],
     ),
     (
         "Z",
-        HelpTexts {
-            log: Some("expand / fold all merges (Log)"),
-            grep: Some("expand / fold all files and folders"),
-            ..NO_HELP
-        },
+        &[
+            (list(LOG), "expand / fold all merges"),
+            (list(SEARCHES), "expand / fold all files and folders"),
+        ],
     ),
     (
         "t / T",
-        HelpTexts {
-            log: Some("hide selected type (Log) or file category (Show) / clear filters"),
-            reflog: Some("hide selected file category / clear filters (Show)"),
-            bisect: Some("hide selected file category / clear filters (Show)"),
-            blame: Some("hide selected file category / clear filters (Show)"),
-            stash: Some("hide selected file category / clear filters (Show)"),
-            detail: Some("hide selected file category / clear filters (Show)"),
-            grep: Some("hide selected extension / clear filters"),
-            ..NO_HELP
-        },
+        &[
+            (list(LOG), "hide selected type / clear filters"),
+            (
+                show(DETAILED),
+                "hide selected file category / clear filters",
+            ),
+            (list(SEARCHES), "hide selected extension / clear filters"),
+        ],
     ),
     (
         "click gap",
-        HelpTexts {
-            bisect: Some("focus a commit count; click again or Enter/z expands / collapses"),
-            ..NO_HELP
-        },
+        &[(
+            list(BISECT),
+            "focus a commit count; click again or Enter/z expands / collapses",
+        )],
     ),
-    detail(
+    (
         "click path",
-        "focus folder or file; click again to fold (Show summaries)",
+        &[(
+            show(DETAILED),
+            "focus folder or file on summaries; click again to fold",
+        )],
     ),
-    detail(
+    (
         "click filter",
-        "toggle file category; summary totals follow visible files (Show)",
+        &[(
+            show(DETAILED),
+            "toggle file category; summary totals follow visible files",
+        )],
     ),
-    detail(
-        "",
-        ".go includes *_test.go; hide Go tests or lockfiles separately",
-    ),
-    (
-        "M",
-        HelpTexts {
-            log: Some("hide / show merge commits (Log)"),
-            ..NO_HELP
-        },
-    ),
-    (
-        "p",
-        HelpTexts {
-            blame: Some("blame the file before this commit"),
-            ..NO_HELP
-        },
-    ),
+    ("M", &[(list(LOG), "hide / show merge commits")]),
+    ("p", &[(list(BLAME), "blame the file before this commit")]),
     (
         "Backspace",
-        HelpTexts {
+        &[
             // A followed reference opens as a Log, whatever it was followed from.
-            log: Some("return after following a link or opening blame"),
-            reflog: Some("return after opening blame"),
-            bisect: Some("return to Bisect (Show) / Status / previous view"),
-            blame: Some("return to the previous blame or review"),
-            detail: Some("return after opening blame"),
-            file: Some("return to the previous blame, if any"),
-            github_file: Some("return to GitHub search results, if opened from search (also Esc)"),
-            range_diff: Some("return to the previous view, if any (also Esc)"),
-            branches: Some("return here from a branch Log"),
-            ..NO_HELP
-        },
+            (
+                anywhere(LOG),
+                "return after following a link or opening blame",
+            ),
+            (anywhere(REFLOG | DETAIL), "return after opening blame"),
+            (show(BISECT), "return to Bisect"),
+            (anywhere(BISECT), "return to the previous view"),
+            (anywhere(BLAME), "return to the previous blame or review"),
+            (list(FILE), "return to the previous blame, if any"),
+            (
+                list(GITHUB_FILE),
+                "return to GitHub search results, if opened from search (also Esc)",
+            ),
+            (
+                list(RANGE_DIFF),
+                "return to the previous view, if any (also Esc)",
+            ),
+            (list(BRANCHES), "return here from a branch Log"),
+        ],
     ),
     (
         "e",
-        HelpTexts {
-            grep: Some("open working file at matching line in editor"),
-            github_search: Some("open selected result on GitHub"),
-            github_file: Some("open selected line on GitHub"),
-            branches: Some("open branch PR on GitHub (current branch first for shared tips)"),
-            blame: Some("open working file at selected line in editor"),
-            file: Some("open working file at selected line in editor"),
-            ..detail("e", "open working file at cursor in editor (Show/Status)").1
-        },
+        &[
+            (list(GREP), "open working file at matching line in editor"),
+            (list(GITHUB_SEARCH), "open selected result on GitHub"),
+            (list(GITHUB_FILE), "open selected line on GitHub"),
+            (
+                list(BRANCHES),
+                "open branch PR on GitHub (current branch first for shared tips)",
+            ),
+            (
+                list(BLAME | FILE),
+                "open working file at selected line in editor",
+            ),
+            (
+                on(DETAILED, SHOW | STATUS),
+                "open working file at cursor in editor",
+            ),
+        ],
     ),
-    detail(
+    (
         "C",
-        "toggle code / all-line statistics (Show/Status summaries)",
+        &[(
+            on(DETAILED, SHOW | STATUS),
+            "toggle code / all-line statistics in summaries",
+        )],
     ),
-    detail(
+    (
         "U",
-        "cycle line, Unicode word, and character statistics (Show/Status)",
+        &[(
+            on(DETAILED, SHOW | STATUS),
+            "cycle line, Unicode word, and character statistics",
+        )],
     ),
     (
         "s",
-        HelpTexts {
-            log: FILE_SUMMARY,
-            reflog: Some("toggle file summary / patch (Show)"),
-            bisect: Some("toggle file summary / patch (Show)"),
-            blame: FILE_SUMMARY,
-            stash: Some("toggle file summary / patch (Show)"),
-            detail: FILE_SUMMARY,
-            ..NO_HELP
-        },
+        &[(on(DETAILED, SHOW | STATUS), "toggle file summary / patch")],
     ),
     (
         "Escape",
-        HelpTexts {
-            log: Some("return after following a commit link / return to Log / cancel"),
-            reflog: Some("return to Reflog / cancel"),
-            bisect: Some("return to Bisect (Show) / Status / cancel"),
-            blame: Some("return to Blame (Show) / previous blame or review / cancel"),
-            stash: Some("return to Stash / cancel"),
-            file: Some("close help / cancel search"),
-            range_diff: Some("return to previous view / close help / cancel search"),
-            grep: Some("close help / cancel search"),
-            github_search: Some("cancel file loading / close help / cancel search"),
-            github_file: Some("return to search results / close help / cancel search"),
-            branches: Some("cancel range-diff loading / return here from a branch Log / cancel"),
-            ..NO_HELP
-        },
+        &[
+            (list(LOG), "return after following a commit link / cancel"),
+            (
+                show(LOG),
+                "return after following a commit link / return to Log / cancel",
+            ),
+            (status(LOG), "return to Log / cancel"),
+            (on(REFLOG, SHOW | STATUS), "return to Reflog / cancel"),
+            (on(BISECT, SHOW | STATUS), "return to Bisect / cancel"),
+            (list(BISECT), "return to Status / cancel"),
+            (show(BLAME), "return to Blame / cancel"),
+            (
+                list(BLAME),
+                "return to the previous blame or review / cancel",
+            ),
+            (show(STASH), "return to Stash / cancel"),
+            (list(REFLOG | STASH), "cancel"),
+            (list(FILE | GREP), "close help / cancel search"),
+            (
+                list(RANGE_DIFF),
+                "return to previous view / close help / cancel search",
+            ),
+            (
+                list(GITHUB_SEARCH),
+                "cancel file loading / close help / cancel search",
+            ),
+            (
+                list(GITHUB_FILE),
+                "return to search results / close help / cancel search",
+            ),
+            (
+                list(BRANCHES),
+                "cancel range-diff loading / return here from a branch Log / cancel",
+            ),
+        ],
     ),
     (
         "Tab",
-        HelpTexts {
-            log: Some("switch Log / detail"),
-            reflog: Some("switch Reflog / Show"),
-            bisect: Some("switch Bisect / Show"),
-            blame: Some("switch Blame / detail"),
-            stash: Some("switch Stash / Show"),
-            grep: Some("open match in Blame / fold group"),
-            github_search: Some("open remote file / fold group"),
-            ..NO_HELP
-        },
+        &[
+            (list(LOG | BLAME), "switch to detail"),
+            (list(REFLOG | BISECT | STASH), "switch to Show"),
+            (on(LOG, SHOW | STATUS), "switch to Log"),
+            (on(REFLOG, SHOW | STATUS), "switch to Reflog"),
+            (on(BISECT, SHOW | STATUS), "switch to Bisect"),
+            (on(BLAME, SHOW | STATUS), "switch to Blame"),
+            (on(STASH, SHOW | STATUS), "switch to Stash"),
+            (list(GREP), "open match in Blame / fold group"),
+            (list(GITHUB_SEARCH), "open remote file / fold group"),
+        ],
     ),
-    pager("/, ?", "search forward / backward"),
-    pager("n, N", "repeat / reverse search"),
-    pager("Ctrl-L", "redraw the screen"),
-    pager("", ""),
-    pager("h", "close help"),
-    pager("q", "quit glog (or close help)"),
-    branches("", ""),
-    branches("", "  Refs use the same decorations as Log."),
-    branches("", "  Branches at the same commit share a node."),
-    branches(
+    // Status has no search.
+    (
+        "/, ?",
+        &[(on(EVERY_VIEW, LIST | SHOW), "search forward / backward")],
+    ),
+    (
+        "n, N",
+        &[(on(EVERY_VIEW, LIST | SHOW), "repeat / reverse search")],
+    ),
+    ("Ctrl-L", &[(anywhere(EVERY_VIEW), "redraw the screen")]),
+    ("", &[(anywhere(EVERY_VIEW), "")]),
+    ("h", &[(anywhere(EVERY_VIEW), "close help")]),
+    ("q", &[(anywhere(EVERY_VIEW), "quit glog (or close help)")]),
+    ("", &[(list(BRANCHES), "")]),
+    (
+        "",
+        &[(list(BRANCHES), "  Refs use the same decorations as Log.")],
+    ),
+    (
+        "",
+        &[(
+            list(BRANCHES),
+            "  Branches at the same commit share a node.",
+        )],
+    ),
+    (
         "r",
-        "range-diff with the stored remote counterpart (current branch first at shared tips)",
+        &[(
+            list(BRANCHES),
+            "range-diff with the stored remote counterpart (current branch first at shared tips)",
+        )],
     ),
-    branches(
+    (
         "",
-        "  Remote ranges replace the local branch in branching-point resolution.",
+        &[(
+            list(BRANCHES),
+            "  Remote ranges replace the local branch in branching-point resolution.",
+        )],
     ),
-    branches(
+    (
         "",
-        "  Patch summaries count distinct equivalent patches on shown branches.",
+        &[(
+            list(BRANCHES),
+            "  Patch summaries count distinct equivalent patches on shown branches.",
+        )],
     ),
-    branches(
+    (
         "",
-        "  Shared commits, merges, and empty commits do not count.",
+        &[(
+            list(BRANCHES),
+            "  Shared commits, merges, and empty commits do not count.",
+        )],
     ),
-    branches(
+    (
         "",
-        "  PR badges load using gh authentication; click a badge or e to open.",
+        &[(
+            list(BRANCHES),
+            "  PR badges load using gh authentication; click a badge or e to open.",
+        )],
     ),
-    branches(
+    (
         "",
-        "  Badges match the remote branch that git push targets.",
+        &[(
+            list(BRANCHES),
+            "  Badges match the remote branch that git push targets.",
+        )],
     ),
-    branches(
+    (
         "",
-        "  Dates show the latest ref update, or the commit date.",
+        &[(
+            list(BRANCHES),
+            "  Dates show the latest ref update, or the commit date.",
+        )],
     ),
-    branches(
+    (
         "",
-        "  The remote default tip is labelled, e.g. origin/main.",
+        &[(
+            list(BRANCHES),
+            "  The remote default tip is labelled, e.g. origin/main.",
+        )],
     ),
-    branches("", "  ◆ current branch   ● local branch   ○ remote tip"),
-    branches("", "  ● shared ancestor (where histories meet)"),
-    branches("", "  Merged branches open their full history."),
-    branches("", "  Merged tips alone do not cut off other Logs."),
+    (
+        "",
+        &[(
+            list(BRANCHES),
+            "  ◆ current branch   ● local branch   ○ remote tip",
+        )],
+    ),
+    (
+        "",
+        &[(list(BRANCHES), "  ● shared ancestor (where histories meet)")],
+    ),
+    (
+        "",
+        &[(list(BRANCHES), "  Merged branches open their full history.")],
+    ),
+    (
+        "",
+        &[(
+            list(BRANCHES),
+            "  Merged tips alone do not cut off other Logs.",
+        )],
+    ),
 ];
 
-fn help_text(view: HelpView) -> String {
+fn help_text(view: HelpView, pane: HelpPane) -> String {
     HELP_ROWS
         .iter()
         .filter_map(|(key, texts)| {
-            let text = texts.get(view)?;
+            let (_, text) = texts.iter().find(|(scope, _)| scope.contains(view, pane))?;
             Some(if key.is_empty() {
-                text.to_owned()
+                (*text).to_owned()
             } else {
                 format!("  {key:<18}{text}")
             })
@@ -2832,7 +2898,7 @@ mod tests {
         let normalize = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(
             normalize(&contents.join("\n")),
-            normalize(&help_text(HelpView::Log))
+            normalize(&help_text(HelpView::Log, HelpPane::List))
         );
         assert_eq!(app.selected, 0);
         assert_eq!(app.mode, Mode::Log);
