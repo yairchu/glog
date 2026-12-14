@@ -549,6 +549,13 @@ esac
                 fs::write("fail-verification", "").unwrap();
             }
             input::handle(Event::Key(KeyCode::Enter.into()), &mut app);
+            let pending = app.show_link_menu.as_ref().unwrap();
+            assert_eq!(
+                pending.options,
+                [("Checking if #7 is an issue or a PR".into(), None)]
+            );
+            input::handle(Event::Key(KeyCode::Enter.into()), &mut app);
+            assert!(app.checking_show_link() && !app.loading_message_link());
             let deadline = Instant::now() + Duration::from_secs(10);
             while app.checking_show_link() {
                 assert!(Instant::now() < deadline, "checking the PR timed out");
@@ -556,14 +563,17 @@ esac
                 app.poll_show_link_menu();
             }
             let menu = app.show_link_menu.as_ref().unwrap();
-            assert_eq!(menu.disabled(0), !verification_fails);
-            assert_eq!(menu.selected, 1);
+            assert_eq!(menu.selected, 0);
             assert_eq!(
-                menu.options[1],
-                (
+                menu.options,
+                [(
                     "Open issue #7 on GitHub".to_owned(),
                     Some(crate::commit_links::Target::Url(format!("{FORK}/issues/7")))
-                )
+                )]
+            );
+            assert_eq!(
+                app.status.as_deref(),
+                verification_fails.then_some("Couldn’t verify PR #7")
             );
             input::handle(Event::Key(KeyCode::Esc.into()), &mut app);
         }
@@ -783,8 +793,8 @@ esac
         });
         input::handle(click, &mut app);
         let menu = app.show_link_menu.as_ref().unwrap();
-        assert_eq!(menu.options.len(), 2);
-        assert!(menu.disabled(1));
+        assert_eq!(menu.options.len(), 1);
+        assert!(menu.disabled(0));
         press(&mut app, KeyCode::Esc);
 
         let open_menu = |app: &mut crate::app::App| {
@@ -800,8 +810,7 @@ esac
         metadata(&"0".repeat(squash.len()), 1);
         open_menu(&mut app);
         let menu = app.show_link_menu.as_ref().unwrap();
-        assert!(menu.disabled(0) && menu.disabled(1));
-        assert!(menu.options[1].0.contains("no matching PR found"));
+        assert_eq!(menu.options, [("No matching PR for #123456".into(), None)]);
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
         assert!(app.show_link_menu.is_some());
@@ -810,8 +819,7 @@ esac
         fs::remove_file("../metadata").unwrap();
         open_menu(&mut app);
         let menu = app.show_link_menu.as_ref().unwrap();
-        assert!(!menu.disabled(0) && menu.disabled(1));
-        assert!(menu.options[1].0.contains("couldn’t verify PR"));
+        assert_eq!(menu.options, [("Couldn’t verify PR #123456".into(), None)]);
         press(&mut app, KeyCode::Esc);
 
         metadata(&squash, 1);

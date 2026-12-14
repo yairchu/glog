@@ -51,7 +51,7 @@ pub(crate) struct ShowLinkMenu {
     pull_request: Option<PullRequestCheck>,
 }
 
-/// Check the PR whose browse option is `option`; opening it follows next.
+/// Check the reference represented by the pending menu option.
 struct PullRequestCheck {
     option: usize,
     number: u64,
@@ -70,7 +70,9 @@ impl ShowLinkMenu {
         self.pull_request.is_some()
     }
 
-    fn poll(&mut self) -> bool {
+    fn poll(&mut self, status: &mut Option<String>) -> bool {
+        use crate::commit_links::Target;
+
         let Some(check) = &self.pull_request else {
             return false;
         };
@@ -88,46 +90,51 @@ impl ShowLinkMenu {
         match result {
             Ok(Some(pr)) => {
                 let url = pr.repository;
-                self.options[option + 1].1 = Some(crate::commit_links::Target::Url(format!(
-                    "{url}/pull/{number}"
-                )));
-                if let Some(reason) = pr.unbrowsable {
-                    self.disable(option, reason.label());
+                let browse = format!("Browse PR #{number} commits");
+                self.options[option] = if let Some(reason) = pr.unbrowsable {
+                    (format!("{browse} ({})", reason.label()), None)
                 } else {
-                    self.options[option].1 = Some(crate::commit_links::Target::PullRequest {
-                        repository: url,
-                        number,
-                        issue_number: None,
-                    });
+                    (
+                        browse,
+                        Some(Target::PullRequest {
+                            repository: url.clone(),
+                            number,
+                            issue_number: None,
+                        }),
+                    )
+                };
+                self.options.insert(
+                    option + 1,
+                    (
+                        format!("Open PR #{number} on GitHub"),
+                        Some(Target::Url(format!("{url}/pull/{number}"))),
+                    ),
+                );
+                if self.selected > option {
+                    self.selected += 1;
                 }
             }
             Ok(None) | Err(_) => {
                 let reason = if result.is_ok() {
-                    self.disable(option, "no matching PR found");
-                    "no matching PR found"
+                    format!("No matching PR for #{number}")
                 } else {
-                    "couldn’t verify PR"
+                    format!("Couldn’t verify PR #{number}")
                 };
-                if let Some(url) = issue_url {
-                    self.options[option + 1] = (
-                        format!("Open issue #{number} on GitHub"),
-                        Some(crate::commit_links::Target::Url(url)),
-                    );
-                    if self.selected == option {
-                        self.selected = option + 1;
+                self.options[option] = if let Some(url) = issue_url {
+                    if result.is_err() {
+                        *status = Some(reason);
                     }
+                    self.selected = option;
+                    (
+                        format!("Open issue #{number} on GitHub"),
+                        Some(Target::Url(url)),
+                    )
                 } else {
-                    self.disable(option + 1, reason);
-                }
+                    (reason, None)
+                };
             }
         }
         true
-    }
-
-    fn disable(&mut self, option: usize, reason: &str) {
-        let (label, target) = &mut self.options[option];
-        *label = format!("{label} ({reason})");
-        *target = None;
     }
 }
 
@@ -4352,6 +4359,7 @@ impl App {
                 if let Some(commit) = self.commits.get(self.selected) {
                     let (url, number, merge) = (repository.clone(), *number, commit.hash.clone());
                     let local = self.repository.clone();
+                    self.status = None;
                     pull_request = Some(PullRequestCheck {
                         option: options.len(),
                         number,
@@ -4369,8 +4377,7 @@ impl App {
                         }),
                     });
                 }
-                options.push((format!("Browse PR #{number} commits"), Some(target.clone())));
-                options.push((format!("Open PR #{number} on GitHub"), None));
+                options.push((format!("Checking if #{number} is an issue or a PR"), None));
             } else {
                 options.push((label, Some(target)));
             }
@@ -4398,7 +4405,9 @@ impl App {
     }
 
     pub(crate) fn poll_show_link_menu(&mut self) -> bool {
-        self.show_link_menu.as_mut().is_some_and(ShowLinkMenu::poll)
+        self.show_link_menu
+            .as_mut()
+            .is_some_and(|menu| menu.poll(&mut self.status))
     }
 
     pub(crate) fn checking_show_link(&self) -> bool {
