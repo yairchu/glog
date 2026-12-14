@@ -612,24 +612,40 @@ esac
         in_upstream(&["merge", "--squash", "feature"]);
         in_upstream(&["commit", "-qm", "Combine changes (#123456)"]);
         let squash = in_upstream(&["rev-parse", "HEAD"]);
+        in_upstream(&["config", "uploadpack.allowFilter", "true"]);
 
         git(&[
             "clone",
             "-q",
             "--no-local",
             "--single-branch",
+            "--filter=blob:none",
             "upstream",
             "checkout",
         ]);
         env::set_current_dir(root.join("checkout")).unwrap();
         const URL: &str = "https://github.com/example/glog-fixture";
         git(&["remote", "set-url", "origin", URL]);
+        // Record whether each fetch from this partial clone can prompt.
+        let upload_pack = root.join("upload-pack");
+        fs::write(
+            &upload_pack,
+            "#!/bin/sh\necho \"prompt=$GIT_TERMINAL_PROMPT\" >> ../fetches\nexec git-upload-pack \"$@\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&upload_pack, fs::Permissions::from_mode(0o755)).unwrap();
+        git(&[
+            "config",
+            "remote.origin.uploadpack",
+            upload_pack.to_str().unwrap(),
+        ]);
         git(&[
             "config",
             &format!("url.{}.insteadOf", upstream.display()),
             URL,
         ]);
         assert!(git::tests::git_command(&["cat-file", "-e", &first])
+            .env("GIT_NO_LAZY_FETCH", "1")
             .status()
             .is_ok_and(|status| !status.success()));
         let refs = git(&["show-ref"]);
@@ -737,6 +753,19 @@ esac
         let menu = app.show_link_menu.as_ref().unwrap();
         assert!(!menu.disabled(0));
         assert_eq!(menu.options[0].0, "Browse PR #123456 commits");
+        fs::write("../fetches", "").unwrap();
+        // Let a fetch inherit no prompt setting from the test's environment.
+        struct RestorePrompt(Option<std::ffi::OsString>);
+        impl Drop for RestorePrompt {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(prompt) => env::set_var("GIT_TERMINAL_PROMPT", prompt),
+                    None => env::remove_var("GIT_TERMINAL_PROMPT"),
+                }
+            }
+        }
+        let _prompt = RestorePrompt(env::var_os("GIT_TERMINAL_PROMPT"));
+        env::remove_var("GIT_TERMINAL_PROMPT");
         press(&mut app, KeyCode::Enter);
         assert!(app.loading_message_link());
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -745,6 +774,8 @@ esac
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(app.mode, Mode::Log, "{:?}", app.message());
+        // Missing commits are fetched only without a terminal to prompt on.
+        assert_eq!(fs::read_to_string("../fetches").unwrap(), "prompt=0\n");
         assert_eq!(
             app.commits
                 .iter()
