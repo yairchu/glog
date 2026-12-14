@@ -456,6 +456,54 @@ esac
     }
 
     #[test]
+    fn forks_without_the_pr_report_the_upstream_pr_merged_elsewhere() {
+        let directory = TestDirectory::new();
+        let root = directory.path();
+        let _cwd = CurrentDirGuard::enter(root);
+        const FORK: &str = "https://github.com/me/fork";
+        const PROJECT: &str = "https://github.com/org/proj";
+        let gh = root.join("gh");
+        fs::write(
+            &gh,
+            format!(
+                r#"#!/bin/sh
+case "$*" in
+  'api repos/me/fork/pulls/7') echo 'HTTP 404: Not Found' >&2; exit 1 ;;
+  'api repos/me/fork') echo '{{"parent": {{"html_url": "{PROJECT}"}}}}' ;;
+  'api repos/org/proj/pulls/7') echo '{{"merged": true, "merge_commit_sha": "{}", "commits": 2}}' ;;
+  *) exit 1 ;;
+esac
+"#,
+                "b".repeat(40)
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let original_path = env::var_os("PATH").unwrap();
+        struct RestorePath(std::ffi::OsString);
+        impl Drop for RestorePath {
+            fn drop(&mut self) {
+                env::set_var("PATH", &self.0);
+            }
+        }
+        let _path = RestorePath(original_path.clone());
+        env::set_var(
+            "PATH",
+            env::join_paths(
+                std::iter::once(root.to_owned()).chain(env::split_paths(&original_path)),
+            )
+            .unwrap(),
+        );
+
+        let merge = "a".repeat(40);
+        let cancel = git::Cancel::default();
+        assert_eq!(
+            super::unbrowsable(FORK, 7, &merge, None, &cancel),
+            Ok((PROJECT.to_owned(), Some(super::Unbrowsable::NotMergedHere)))
+        );
+    }
+
+    #[test]
     fn shallow_clones_are_not_deepened_to_fetch_pr_commits() {
         let directory = TestDirectory::new();
         let root = directory.path();
