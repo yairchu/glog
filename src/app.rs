@@ -29,16 +29,14 @@ pub struct ShowRow {
     pub source: usize,
     pub file: Option<usize>,
     pub folded: bool,
-    pub fold_separator: bool,
     pub summary: bool,
 }
 
 impl ShowRow {
     /// The file whose patch text this row displays.
     fn patch_file(&self) -> Option<usize> {
-        self.file.filter(|_| {
-            !self.folded && !self.fold_separator && !self.summary && self.preview.is_none()
-        })
+        self.file
+            .filter(|_| !self.folded && !self.summary && self.preview.is_none())
     }
 
     /// Message entries are keyed by source line and never apply to patch rows.
@@ -2047,12 +2045,7 @@ impl App {
                 })
             })
             .min_by_key(|(_, row)| distance(row))
-            .or_else(|| {
-                candidates
-                    .iter()
-                    .filter(|(_, row)| !row.fold_separator)
-                    .min_by_key(|(_, row)| distance(row))
-            })
+            .or_else(|| candidates.iter().min_by_key(|(_, row)| distance(row)))
             .map(|(index, _)| *index);
         self.show_cursor = nested_cursor
             .and_then(|location| {
@@ -3045,7 +3038,6 @@ impl App {
                     source: source + index,
                     file: None,
                     folded: false,
-                    fold_separator: false,
                     summary: false,
                     preview: None,
                     path: None,
@@ -3094,7 +3086,6 @@ impl App {
                             source: file.start,
                             file: Some(file_index),
                             folded: true,
-                            fold_separator: false,
                             summary: true,
                             preview: None,
                             path: Some(groups.layout(file, Some(&group.path))),
@@ -3104,8 +3095,14 @@ impl App {
                     continue;
                 }
             }
-            if self.show_stat || file.submodule.is_some() {
-                let expanded = self.expanded_folds.contains(&file.key);
+            // Patch view folds files into the same summary rows as stat mode.
+            let folded_patch = !self.show_stat
+                && file.submodule.is_none()
+                && (self.collapsed_patches.contains(&file.key)
+                    || (self.raw_untracked_files.contains(&file.key)
+                        && !self.expanded_folds.contains(&file.key)));
+            if self.show_stat || file.submodule.is_some() || folded_patch {
+                let expanded = !folded_patch && self.expanded_folds.contains(&file.key);
                 let detail = if let Some((old, new)) = &file.submodule {
                     let dirty = lines[file.start..file.end].iter().any(|line| {
                         crate::ansi::plain(line)
@@ -3146,7 +3143,6 @@ impl App {
                     source: file.start,
                     file: Some(file_index),
                     folded: !expanded,
-                    fold_separator: false,
                     summary: true,
                     preview: None,
                     path: self.show_stat.then(|| groups.layout(file, None)),
@@ -3158,71 +3154,26 @@ impl App {
                             source: file.start + index,
                             file: Some(file_index),
                             folded: false,
-                            fold_separator: false,
                             summary: false,
                             preview: None,
                             path: None,
                         });
                     }
                 }
-            } else if self.collapsed_patches.contains(&file.key)
-                || (self.raw_untracked_files.contains(&file.key)
-                    && !self.expanded_folds.contains(&file.key))
-            {
-                rows.push(ShowRow {
-                    text: String::new(),
-                    source: file.start,
-                    file: Some(file_index),
-                    folded: false,
-                    fold_separator: true,
-                    summary: false,
-                    preview: None,
-                    path: None,
-                });
-                rows.push(ShowRow {
-                    text: format!(
-                        "▶ {}{} ({}; Enter/z to expand)",
-                        file.summary_path(),
-                        if file.lazy_untracked_path.is_some() {
-                            String::new()
-                        } else {
-                            format!(" — +{} −{}", file.additions, file.deletions)
-                        },
-                        if file.lazy_untracked_path.is_some() {
-                            "untracked file, contents not loaded"
-                        } else if self.raw_untracked_files.contains(&file.key) {
-                            "untracked file folded"
-                        } else {
-                            "patch folded"
-                        }
-                    ),
-                    source: file.start,
-                    file: Some(file_index),
-                    folded: true,
-                    fold_separator: false,
-                    summary: false,
-                    preview: None,
-                    path: None,
-                });
-                rows.push(ShowRow {
-                    text: String::new(),
-                    source: file.start,
-                    file: Some(file_index),
-                    folded: false,
-                    fold_separator: true,
-                    summary: false,
-                    preview: None,
-                    path: None,
-                });
             } else {
                 let patch_lines = &lines[file.start..file.end];
                 for (index, line) in patch_lines.iter().enumerate() {
+                    let text = patch_text(index, line);
                     rows.push(ShowRow {
-                        text: patch_text(index, line),
+                        // Mark the header as the fold point, opposite folded rows' ▶.
+                        text: if index == 0 {
+                            format!("\x1b[1;33m▼\x1b[m {text}")
+                        } else {
+                            text
+                        },
                         source: file.start + index,
                         file: Some(file_index),
                         folded: false,
-                        fold_separator: false,
                         summary: false,
                         preview: None,
                         path: None,
@@ -3237,7 +3188,6 @@ impl App {
                 source: source + index,
                 file: None,
                 folded: false,
-                fold_separator: false,
                 summary: false,
                 preview: None,
                 path: None,
@@ -3301,7 +3251,6 @@ impl App {
                 source: lines.len(),
                 file: None,
                 folded: false,
-                fold_separator: false,
                 summary: false,
                 preview: None,
                 path: None,
@@ -3388,7 +3337,6 @@ impl App {
                 source: lines.len(),
                 file: None,
                 folded: false,
-                fold_separator: false,
                 summary: false,
                 preview: None,
                 path: None,
@@ -3628,9 +3576,8 @@ impl App {
                     row.file
                         .is_some_and(|index| self.show_files[index].key == file.key)
                         && (self.show_stat
-                            || (!row.fold_separator
-                                && ((row.source == source && row.preview.as_ref() == preview)
-                                    || row.folded)))
+                            || (row.source == source && row.preview.as_ref() == preview)
+                            || row.folded)
                 })
                 .unwrap_or(self.show_cursor.min(self.show_rows.len().saturating_sub(1)));
             if !self.show_stat {
@@ -3913,7 +3860,6 @@ impl App {
         let candidates = || {
             self.show_rows.iter().enumerate().filter(|(index, row)| {
                 !self.submodule_rows.contains_key(index)
-                    && !row.fold_separator
                     && row
                         .file
                         .is_some_and(|file| row.source == self.show_files[file].start)
@@ -7083,7 +7029,8 @@ mod tests {
         assert!(app
             .show_rows
             .iter()
-            .any(|row| row.text.contains("untracked file")));
+            .any(|row| row.text.contains("untracked.txt")
+                && row.text.contains("contents not loaded")));
         app.toggle_show_stat();
         assert!(app.show_rows[0]
             .text

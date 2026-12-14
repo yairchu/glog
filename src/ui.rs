@@ -2126,7 +2126,7 @@ pub(crate) fn layout_show_rows(app: &mut App, width: u16) {
         starts.push(0);
         let mut widest = 0;
         for row in &app.show_rows {
-            let mut line = show_row_line(row, width);
+            let mut line = show_row_line(row);
             line.spans = ansi::display_spans(line.spans);
             widest = widest.max(line.width());
             let height = if app.show_wrap {
@@ -2171,8 +2171,7 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
     let rows = app.show_rows.len();
-    let cursor_line =
-        (app.show_cursor < rows).then(|| drawn_show_line(app, app.show_cursor, area.width, true));
+    let cursor_line = (app.show_cursor < rows).then(|| drawn_show_line(app, app.show_cursor, true));
     let cursor_background = cursor_line
         .as_ref()
         .map(|(_, background)| *background)
@@ -2242,7 +2241,7 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
     if !app.show_wrap && app.show_cursor < rows {
         // Reveal the source bytes the request targets, not whatever is styled
         // like them on screen.
-        let text = line_text(&show_row_line(&app.show_rows[app.show_cursor], area.width));
+        let text = line_text(&show_row_line(&app.show_rows[app.show_cursor]));
         let bytes = match request {
             Some(ShowScroll::Search) => app
                 .search
@@ -2359,7 +2358,7 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     let lines: Vec<_> = visible
         .clone()
-        .map(|index| drawn_show_line(app, index, area.width, false).0)
+        .map(|index| drawn_show_line(app, index, false).0)
         .collect();
     frame.render_widget(
         paragraph(Text::from(lines), app.show_wrap, within, horizontal),
@@ -2418,10 +2417,8 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 /// A Show row's text, before styles that depend on the view.
-fn show_row_line(row: &crate::app::ShowRow, width: u16) -> Line<'static> {
-    if row.fold_separator {
-        Line::from("━".repeat(width as usize))
-    } else if row.summary {
+fn show_row_line(row: &crate::app::ShowRow) -> Line<'static> {
+    if row.summary {
         summary_line(&row.text)
     } else {
         ansi::normalized_line(&row.text)
@@ -2429,9 +2426,9 @@ fn show_row_line(row: &crate::app::ShowRow, width: u16) -> Line<'static> {
 }
 
 /// A Show row with the styles of its content and the cursor.
-fn styled_show_line(app: &App, index: usize, width: u16, selected: bool) -> Line<'static> {
+fn styled_show_line(app: &App, index: usize, selected: bool) -> Line<'static> {
     let row = &app.show_rows[index];
-    let mut line = show_row_line(row, width);
+    let mut line = show_row_line(row);
     if let Some(ranges) = row.message_entry(&app.show_message_styles) {
         line = ansi::style_ranges(line, ranges.iter().cloned());
     }
@@ -2453,8 +2450,6 @@ fn styled_show_line(app: &App, index: usize, width: u16, selected: bool) -> Line
         line.style = Style::default()
             .fg(Color::Yellow)
             .add_modifier(Modifier::BOLD);
-    } else if row.fold_separator {
-        line.style = Style::default().fg(Color::Yellow);
     }
     if selected {
         line.style = line.style.bg(Color::DarkGray);
@@ -2481,8 +2476,8 @@ fn focused_path_range(app: &App, index: usize) -> Option<std::ops::Range<usize>>
 }
 
 /// Highlight search matches in a styled Show row, then expand its tabs.
-fn drawn_show_line(app: &App, index: usize, width: u16, selected: bool) -> (Line<'static>, Color) {
-    let mut line = styled_show_line(app, index, width, selected);
+fn drawn_show_line(app: &App, index: usize, selected: bool) -> (Line<'static>, Color) {
+    let mut line = styled_show_line(app, index, selected);
     // Keep the fill colour separate from search and path highlights.
     let background = line
         .spans

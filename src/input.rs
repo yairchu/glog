@@ -1263,7 +1263,6 @@ mod tests {
                     source,
                     file: None,
                     folded: false,
-                    fold_separator: false,
                     summary: false,
                 })
                 .collect();
@@ -1300,7 +1299,6 @@ mod tests {
                 source,
                 file: None,
                 folded: false,
-                fold_separator: false,
                 summary: false,
             })
             .collect();
