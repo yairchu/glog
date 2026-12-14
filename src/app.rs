@@ -4292,6 +4292,8 @@ impl App {
         links: impl IntoIterator<Item = (String, crate::commit_links::Target)>,
     ) {
         use crate::commit_links::Target;
+        // A new link choice supersedes a link still loading.
+        self.cancel_message_link();
         let mut options = Vec::new();
         let mut pull_request = None;
         for (label, target) in links {
@@ -4355,6 +4357,7 @@ impl App {
 
     pub fn follow_link(&mut self, target: &crate::commit_links::Target) {
         use crate::commit_links::Target;
+        self.cancel_message_link();
         match target {
             Target::Commit(hash) => self.follow_reference(hash),
             Target::Range(range) => self.follow_range(range),

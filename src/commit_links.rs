@@ -1064,6 +1064,31 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_link_menu_cancels_a_loading_quote() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("rules.txt", "unique rule\n").unwrap();
+        let older = commit("add rule");
+        commit(&format!("Keep \"unique rule\" from {older}"));
+        let loaded = git::load_log_at(&[], None).unwrap();
+        let mut app = crate::app::App::new(loaded.commits);
+        app.set_repository(Some(git::Repository::main().unwrap()));
+        app.switch_mode();
+
+        app.follow_link(&Target::Quote("unique rule".into()));
+        assert!(app.loading_message_link());
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text.contains("Keep"))
+            .unwrap();
+        app.open_show_link_or_toggle_file();
+        assert!(app.show_link_menu.is_some());
+        assert!(!app.loading_message_link());
+    }
+
+    #[test]
     fn quoted_message_links_search_the_direct_parent_in_a_path_filtered_log() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
