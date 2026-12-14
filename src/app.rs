@@ -124,7 +124,6 @@ impl ShowLinkMenu {
                     if result.is_err() {
                         *status = Some(reason);
                     }
-                    self.selected = option;
                     (
                         format!("Open issue #{number} on GitHub"),
                         Some(Target::Url(url)),
