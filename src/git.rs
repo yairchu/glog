@@ -17,6 +17,8 @@ mod empty_commits;
 pub(crate) mod interchanges;
 mod reflog;
 mod repository;
+#[cfg(windows)]
+mod windows_job;
 
 pub(crate) use reflog::{load_reflog_app, start_reflog_app, PendingReflog, Update as ReflogUpdate};
 
@@ -75,12 +77,6 @@ fn without_terminal(command: &mut Command) -> &mut Command {
                 Ok(())
             });
         }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        command.creation_flags(DETACHED_PROCESS);
     }
     command
 }
@@ -769,26 +765,37 @@ struct Cancelled {
     child: Option<(Child, Termination)>,
 }
 
-#[derive(Clone, Copy)]
 enum Termination {
     Child,
     #[cfg(unix)]
     ProcessGroup,
+    #[cfg(windows)]
+    Job(std::os::windows::io::OwnedHandle),
 }
 
 impl Termination {
-    fn detached() -> Self {
-        #[cfg(unix)]
-        return Self::ProcessGroup;
-        #[cfg(not(unix))]
-        return Self::Child;
+    fn spawn(command: &mut Command, detached: bool) -> std::io::Result<(Child, Self)> {
+        if detached {
+            without_terminal(command);
+            #[cfg(unix)]
+            return command.spawn().map(|child| (child, Self::ProcessGroup));
+            #[cfg(windows)]
+            return windows_job::spawn(command).map(|(child, job)| (child, Self::Job(job)));
+        }
+        command.spawn().map(|child| (child, Self::Child))
     }
 
-    fn kill(self, child: &mut Child) {
+    fn kill(&self, child: &mut Child) {
         #[cfg(unix)]
         if matches!(self, Self::ProcessGroup) {
             // SAFETY: setsid made the unreaped child's PID its process group ID.
             if unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) } == 0 {
+                return;
+            }
+        }
+        #[cfg(windows)]
+        if let Self::Job(job) = self {
+            if windows_job::terminate(job) {
                 return;
             }
         }
@@ -2596,13 +2603,8 @@ fn pipe_through_without_terminal_cancellable(
     input: &[u8],
     cancel: &Cancel,
 ) -> Option<Vec<u8>> {
-    pipe_through_with_termination(
-        without_terminal(command),
-        input,
-        cancel,
-        Termination::detached(),
-    )
-    .and_then(|(output, success)| success.then_some(output))
+    pipe_through_with_termination(command, input, cancel, true)
+        .and_then(|(output, success)| success.then_some(output))
 }
 
 /// Like [`Command::output`] without input, but cancellable.
@@ -2620,34 +2622,31 @@ pub(crate) fn read_output_cancellable(
     cancel: &Cancel,
     read_stdout: impl FnOnce(std::process::ChildStdout, &mut Vec<u8>) -> std::io::Result<usize>,
 ) -> std::io::Result<std::process::Output> {
-    read_output_with_termination(command, cancel, Termination::Child, read_stdout)
+    read_output_with_termination(command, cancel, false, read_stdout)
 }
 
-/// Run a Git command without prompting. On Unix, cancel its transport helpers
+/// Run a Git command without prompting and cancel its transport helpers
 /// along with Git so they close any inherited output pipes.
 pub(crate) fn output_without_terminal_cancellable(
     command: &mut Command,
     cancel: &Cancel,
 ) -> std::io::Result<std::process::Output> {
-    read_output_with_termination(
-        without_terminal(command),
-        cancel,
-        Termination::detached(),
-        |mut stdout, output| stdout.read_to_end(output),
-    )
+    read_output_with_termination(command, cancel, true, |mut stdout, output| {
+        stdout.read_to_end(output)
+    })
 }
 
 fn read_output_with_termination(
     command: &mut Command,
     cancel: &Cancel,
-    termination: Termination,
+    detached: bool,
     read_stdout: impl FnOnce(std::process::ChildStdout, &mut Vec<u8>) -> std::io::Result<usize>,
 ) -> std::io::Result<std::process::Output> {
-    let mut child = command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    let (mut child, termination) = Termination::spawn(command, detached)?;
     let pipes = child.stdout.take().zip(child.stderr.take());
     cancel.register_with_termination(child, termination);
     let (stdout, mut stderr) = pipes.ok_or_else(|| std::io::Error::other("missing pipes"))?;
@@ -2680,21 +2679,20 @@ fn pipe_through_with_status(
     input: &[u8],
     cancel: &Cancel,
 ) -> Option<(Vec<u8>, bool)> {
-    pipe_through_with_termination(command, input, cancel, Termination::Child)
+    pipe_through_with_termination(command, input, cancel, false)
 }
 
 fn pipe_through_with_termination(
     command: &mut Command,
     input: &[u8],
     cancel: &Cancel,
-    termination: Termination,
+    detached: bool,
 ) -> Option<(Vec<u8>, bool)> {
-    let mut child = command
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let (mut child, termination) = Termination::spawn(command, detached).ok()?;
     let mut stdin = child.stdin.take()?;
     let mut stdout = child.stdout.take()?;
     cancel.register_with_termination(child, termination);
@@ -2735,16 +2733,40 @@ pub(crate) mod tests {
             .success());
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn cancelling_a_detached_read_stops_helpers_holding_its_pipes() {
         use std::time::{Duration, Instant};
 
+        #[cfg(windows)]
+        const ROLE: &str = "GLOG_TEST_DETACHED_READ_ROLE";
+        #[cfg(windows)]
+        match env::var(ROLE).as_deref() {
+            Ok("parent") => {
+                let _helper = detached_read_test_command()
+                    .env(ROLE, "helper")
+                    .spawn()
+                    .unwrap();
+                // Leave the helper holding our inherited output pipes.
+                std::process::exit(0);
+            }
+            Ok("helper") => {
+                fs::write("ready", "").unwrap();
+                std::thread::sleep(Duration::from_secs(30));
+                return;
+            }
+            _ => {}
+        }
         let directory = TestDirectory::new();
+        #[cfg(unix)]
         let mut command = Command::new("sh");
-        command
-            .current_dir(directory.path())
-            .args(["-c", "sh -c 'touch ready; exec sleep 15' & wait"]);
+        #[cfg(unix)]
+        command.args(["-c", "sh -c 'touch ready; exec sleep 30' & wait"]);
+        #[cfg(windows)]
+        let mut command = detached_read_test_command();
+        #[cfg(windows)]
+        command.env(ROLE, "parent");
+        command.current_dir(directory.path());
         let cancel = super::Cancel::default();
         let worker_cancel = cancel.clone();
         let (send, receive) = std::sync::mpsc::channel();
@@ -2753,19 +2775,49 @@ pub(crate) mod tests {
             send.send(result).ok();
         });
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !directory.path().join("ready").exists() && Instant::now() < deadline {
+        let ready = || {
+            #[cfg(windows)]
+            // Test cancellation after Git's equivalent has already exited.
+            if !cancel
+                .0
+                .lock()
+                .unwrap()
+                .child
+                .as_mut()
+                .is_some_and(|(child, _)| {
+                    child
+                        .try_wait()
+                        .unwrap()
+                        .is_some_and(|status| status.success())
+                })
+            {
+                return false;
+            }
+            directory.path().join("ready").exists()
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
-        let started = directory.path().join("ready").exists();
+        let started = ready();
         cancel.cancel();
         assert!(started, "helper did not start");
         let output = receive
             .recv_timeout(Duration::from_secs(5))
             .expect("cancelled worker is still waiting on the helper's pipes")
             .unwrap();
-        assert!(!output.status.success());
+        assert_eq!(output.status.success(), cfg!(windows));
         worker.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    fn detached_read_test_command() -> Command {
+        let mut command = Command::new(env::current_exe().unwrap());
+        command.args([
+            "--exact",
+            "git::tests::cancelling_a_detached_read_stops_helpers_holding_its_pipes",
+        ]);
+        command
     }
 
     #[test]

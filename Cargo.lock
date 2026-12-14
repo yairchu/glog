@@ -372,6 +372,7 @@ dependencies = [
  "tree-sitter-typescript",
  "tui-input",
  "unicode-segmentation",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
