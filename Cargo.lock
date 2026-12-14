@@ -350,6 +350,7 @@ dependencies = [
  "crossterm",
  "editor-command",
  "image",
+ "libc",
  "mezura-core",
  "pulldown-cmark",
  "ratatui",
@@ -371,6 +372,7 @@ dependencies = [
  "tree-sitter-typescript",
  "tui-input",
  "unicode-segmentation",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -21,8 +21,13 @@ pub enum Target {
     PullRequest {
         repository: String,
         number: u64,
+        issue_number: Option<String>,
     },
     Url(String),
+}
+
+fn is_issue_number(token: &str) -> bool {
+    (1..=5).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// What a URL to this repository names in the local history.
@@ -63,6 +68,7 @@ pub fn collect_at(
         if title.trim().is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
+        let issue_number = is_issue_number(number).then(|| number.to_owned());
         let number: u64 = number.parse().ok().filter(|&number| number > 0)?;
         let repository = repository
             .get_or_insert_with(|| crate::git::github_repository_at(git_repository))
@@ -72,6 +78,7 @@ pub fn collect_at(
             target: Target::PullRequest {
                 repository: repository.clone(),
                 number,
+                issue_number,
             },
         })
     });
@@ -116,10 +123,7 @@ pub fn collect_at(
             // #rrggbb is far more likely a color than an issue or an abbreviated hash.
             let candidate = if prefixed && token.len() == 6 {
                 None
-            } else if prefixed
-                && (1..=5).contains(&token.len())
-                && token.bytes().all(|b| b.is_ascii_digit())
-            {
+            } else if prefixed && is_issue_number(token) {
                 // Short numeric references are issues even if they match a commit.
                 // A qualified owner/repo#number must not point at the local repository,
                 // and &#number; is an HTML character reference.
@@ -1061,6 +1065,31 @@ mod tests {
         input::handle(key(KeyCode::Tab), &mut app);
         assert_eq!(app.mode, Mode::Show);
         assert!(!app.poll_message_link());
+    }
+
+    #[test]
+    fn opening_a_link_menu_cancels_a_loading_quote() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("rules.txt", "unique rule\n").unwrap();
+        let older = commit("add rule");
+        commit(&format!("Keep \"unique rule\" from {older}"));
+        let loaded = git::load_log_at(&[], None).unwrap();
+        let mut app = crate::app::App::new(loaded.commits);
+        app.set_repository(Some(git::Repository::main().unwrap()));
+        app.switch_mode();
+
+        app.follow_link(&Target::Quote("unique rule".into()));
+        assert!(app.loading_message_link());
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text.contains("Keep"))
+            .unwrap();
+        app.open_show_link_or_toggle_file();
+        assert!(app.show_link_menu.is_some());
+        assert!(!app.loading_message_link());
     }
 
     #[test]

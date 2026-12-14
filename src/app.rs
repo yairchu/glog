@@ -46,47 +46,95 @@ impl ShowRow {
 }
 
 pub(crate) struct ShowLinkMenu {
-    pub options: Vec<(String, crate::commit_links::Target)>,
+    pub options: Vec<(String, Option<crate::commit_links::Target>)>,
     pub selected: usize,
     pull_request: Option<PullRequestCheck>,
 }
 
-/// Whether the menu's option to browse a PR's commits can succeed, checked
-/// while the menu is open.
-enum PullRequestCheck {
-    Pending {
-        option: usize,
-        read: git::BackgroundRead<Option<crate::github_pull_request::Unbrowsable>>,
-    },
-    Unbrowsable(usize),
+/// Check the reference represented by the pending menu option.
+struct PullRequestCheck {
+    option: usize,
+    number: u64,
+    has_issue: bool,
+    read: git::BackgroundRead<
+        Result<Option<crate::github_pull_request::VerifiedPullRequest>, String>,
+    >,
 }
 
 impl ShowLinkMenu {
     pub(crate) fn disabled(&self, option: usize) -> bool {
-        matches!(self.pull_request, Some(PullRequestCheck::Unbrowsable(index)) if index == option)
+        self.options[option].1.is_none()
     }
 
     fn checking(&self) -> bool {
-        matches!(self.pull_request, Some(PullRequestCheck::Pending { .. }))
+        self.pull_request.is_some()
     }
 
-    /// Grey out browsing a PR's commits once GitHub reports it would fail.
-    /// Other failures, such as a missing gh, leave it to report its error.
-    fn poll(&mut self) -> bool {
-        let Some(PullRequestCheck::Pending { option, read }) = &self.pull_request else {
+    fn poll(&mut self, status: &mut Option<String>) -> bool {
+        use crate::commit_links::Target;
+
+        let Some(check) = &self.pull_request else {
             return false;
         };
-        let option = *option;
-        let result = match read.try_recv() {
+        let result = match check.read.try_recv() {
             Ok(result) => result,
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("PR check stopped".into()),
         };
-        self.pull_request = result.map(|reason| {
-            let label = &mut self.options[option].0;
-            *label = format!("{label} ({})", reason.label());
-            PullRequestCheck::Unbrowsable(option)
-        });
+        let PullRequestCheck {
+            option,
+            number,
+            has_issue,
+            ..
+        } = self.pull_request.take().unwrap();
+        match result {
+            Ok(Some(pr)) => {
+                let url = pr.repository;
+                let browse = format!("Browse PR #{number} commits");
+                self.options[option] = if let Some(reason) = pr.unbrowsable {
+                    (format!("{browse} ({})", reason.label()), None)
+                } else {
+                    (
+                        browse,
+                        Some(Target::PullRequest {
+                            repository: url.clone(),
+                            number,
+                            issue_number: None,
+                        }),
+                    )
+                };
+                let open = (
+                    format!("Open PR #{number} on GitHub"),
+                    Some(Target::Url(format!("{url}/pull/{number}"))),
+                );
+                if has_issue {
+                    self.options[option + 1] = open;
+                } else {
+                    self.options.insert(option + 1, open);
+                    if self.selected > option {
+                        self.selected += 1;
+                    }
+                }
+            }
+            Ok(None) | Err(_) => {
+                let reason = if result.is_ok() {
+                    format!("No matching PR for #{number}")
+                } else {
+                    format!("Couldn’t verify PR #{number}")
+                };
+                if has_issue {
+                    self.options.remove(option);
+                    if self.selected > option {
+                        self.selected -= 1;
+                    }
+                    if result.is_err() {
+                        *status = Some(reason);
+                    }
+                } else {
+                    self.options[option] = (reason, None);
+                }
+            }
+        }
         true
     }
 }
@@ -2006,6 +2054,12 @@ impl App {
         if text == self.show_text {
             return;
         }
+        self.replace_show_text(text);
+    }
+
+    /// Replaces the Show text with a refreshed one, keeping folds and the
+    /// reading position where the files they belong to remain.
+    fn replace_show_text(&mut self, text: String) {
         let old_cursor = self.show_cursor;
         let old_continuation = self.show_cursor_continuation();
         let cursor_row = self.show_rows.get(old_cursor).cloned();
@@ -2984,13 +3038,22 @@ impl App {
         )
     }
 
+    /// Whether `file` shows as a regular patch that folds only on request,
+    /// rather than behind a summary row.
+    fn ordinary_patch(&self, file: &FileSection) -> bool {
+        !self.show_stat && !self.raw_untracked_files.contains(&file.key) && file.submodule.is_none()
+    }
+
     /// Whether patch view folds `file` into the same summary row as stat mode.
     fn folded_patch(&self, file: &FileSection) -> bool {
-        !self.show_stat
-            && file.submodule.is_none()
-            && (self.collapsed_patches.contains(&file.key)
-                || (self.raw_untracked_files.contains(&file.key)
-                    && !self.expanded_folds.contains(&file.key)))
+        if self.show_stat || file.submodule.is_some() {
+            false
+        } else if self.raw_untracked_files.contains(&file.key) {
+            // Untracked files start folded and keep their own fold state.
+            !self.expanded_folds.contains(&file.key)
+        } else {
+            self.collapsed_patches.contains(&file.key)
+        }
     }
 
     /// Whether `file` shows a summary row whose statistics need counting.
@@ -3739,9 +3802,8 @@ impl App {
         };
         let folded_start = file.filter(unloaded).map(|f| f.start);
         if let Some(file) = file.filter(|f| !unloaded(f)) {
-            if !self.show_stat {
-                self.collapsed_patches.remove(&file.key);
-            }
+            // Reveal the match in both stat and patch views.
+            self.collapsed_patches.remove(&file.key);
             self.expanded_folds.insert(file.key.clone());
         }
         // Revealing ancestor folders also changes rows for files whose
@@ -3826,9 +3888,7 @@ impl App {
             return;
         };
         let file = &self.show_files[file_index];
-        let ordinary_patch = !self.show_stat
-            && !self.raw_untracked_files.contains(&file.key)
-            && file.submodule.is_none();
+        let ordinary_patch = self.ordinary_patch(file);
         let path = file.key.clone();
         let source = file.start;
         if let Some((old, new)) = &file.submodule {
@@ -3880,6 +3940,8 @@ impl App {
                 self.collapsed_patches.insert(path);
             }
         } else if loaded || !self.expanded_folds.remove(&path) {
+            // A file unfolded in the summary stays unfolded in patch view.
+            self.collapsed_patches.remove(&path);
             self.expanded_folds.insert(path);
         }
         self.search_match = None;
@@ -4225,6 +4287,26 @@ impl App {
         self.search_match = None;
     }
 
+    /// Whether Enter on this row toggles its file. In patch view,
+    /// only the header folds, so Enter never moves the reading position.
+    fn enter_folds_at(&self, cursor: usize) -> bool {
+        if let Some((path, index)) = self.submodule_rows.get(&cursor) {
+            return self
+                .submodules
+                .get(path)
+                .is_some_and(|child| child.enter_folds_at(*index));
+        }
+        // Image previews sit inside the patch, so they don't fold it either.
+        self.show_rows.get(cursor).is_some_and(|row| {
+            row.file
+                .filter(|_| !row.folded && !row.summary)
+                .is_none_or(|index| {
+                    self.show_stat
+                        || (row.preview.is_none() && row.source == self.show_files[index].start)
+                })
+        })
+    }
+
     pub(crate) fn open_show_link_or_toggle_file(&mut self) {
         let Some(row) = self.show_rows.get(self.show_cursor) else {
             return;
@@ -4233,7 +4315,9 @@ impl App {
             .message_entry(&self.show_links)
             .filter(|links| !links.is_empty())
         else {
-            self.toggle_show_file();
+            if self.enter_folds_at(self.show_cursor) {
+                self.toggle_show_file();
+            }
             return;
         };
         let text = crate::ansi::plain(&row.text);
@@ -4256,34 +4340,54 @@ impl App {
         links: impl IntoIterator<Item = (String, crate::commit_links::Target)>,
     ) {
         use crate::commit_links::Target;
-        let mut options = Vec::new();
+        // A new link choice supersedes a link still loading.
+        self.cancel_message_link();
+        let mut options: Vec<(String, Option<Target>)> = Vec::new();
         let mut pull_request = None;
         for (label, target) in links {
-            if options.iter().any(|(_, existing)| existing == &target) {
+            if options
+                .iter()
+                .any(|(_, existing)| existing.as_ref() == Some(&target))
+            {
                 continue;
             }
-            if let Target::PullRequest { repository, number } = &target {
+            if let Target::PullRequest {
+                repository,
+                number,
+                issue_number,
+            } = &target
+            {
                 if let Some(commit) = self.commits.get(self.selected) {
                     let (url, number, merge) = (repository.clone(), *number, commit.hash.clone());
-                    pull_request = Some(PullRequestCheck::Pending {
+                    let local = self.repository.clone();
+                    self.status = None;
+                    pull_request = Some(PullRequestCheck {
                         option: options.len(),
+                        number,
+                        has_issue: issue_number.is_some(),
                         read: git::BackgroundRead::start(move |cancel| {
-                            crate::github_pull_request::unbrowsable(&url, number, &merge, cancel)
-                                .ok()
-                                .flatten()
+                            crate::github_pull_request::check(
+                                &url,
+                                number,
+                                &merge,
+                                local.as_ref(),
+                                cancel,
+                            )
                         }),
                     });
                 }
-                options.push((format!("Browse PR #{number} commits"), target.clone()));
-                options.push((
-                    format!("Open PR #{number} on GitHub"),
-                    Target::Url(format!("{repository}/pull/{number}")),
-                ));
+                options.push((format!("Checking if #{number} is an issue or a PR"), None));
+                if let Some(issue) = issue_number {
+                    options.push((
+                        format!("Open issue #{number} on GitHub"),
+                        Some(Target::Url(format!("{repository}/issues/{issue}"))),
+                    ));
+                }
             } else {
-                options.push((label, target));
+                options.push((label, Some(target)));
             }
         }
-        if let [(_, target)] = options.as_slice() {
+        if let [(_, Some(target))] = options.as_slice() {
             self.follow_link(target);
         } else {
             self.show_link_menu = Some(ShowLinkMenu {
@@ -4295,20 +4399,20 @@ impl App {
     }
 
     pub(crate) fn select_show_link(&mut self) {
-        if self
+        if let Some(menu) = self
             .show_link_menu
-            .as_ref()
-            .is_some_and(|menu| menu.disabled(menu.selected))
+            .take_if(|menu| !menu.disabled(menu.selected))
         {
-            return;
-        }
-        if let Some(menu) = self.show_link_menu.take() {
-            self.follow_link(&menu.options[menu.selected].1);
+            if let Some(target) = &menu.options[menu.selected].1 {
+                self.follow_link(target);
+            }
         }
     }
 
     pub(crate) fn poll_show_link_menu(&mut self) -> bool {
-        self.show_link_menu.as_mut().is_some_and(ShowLinkMenu::poll)
+        self.show_link_menu
+            .as_mut()
+            .is_some_and(|menu| menu.poll(&mut self.status))
     }
 
     pub(crate) fn checking_show_link(&self) -> bool {
@@ -4319,6 +4423,7 @@ impl App {
 
     pub fn follow_link(&mut self, target: &crate::commit_links::Target) {
         use crate::commit_links::Target;
+        self.cancel_message_link();
         match target {
             Target::Commit(hash) => self.follow_reference(hash),
             Target::Range(range) => self.follow_range(range),
@@ -4360,13 +4465,15 @@ impl App {
                     },
                 );
             }
-            Target::PullRequest { repository, number } => {
+            Target::PullRequest {
+                repository, number, ..
+            } => {
                 let url = repository.clone();
                 let number = *number;
                 self.load_message_link(
                     crate::activity::Task::PullRequestCommits,
                     move |repository, revision, cancel| {
-                        let commits = crate::github_pull_request::commits(
+                        let (url, commits) = crate::github_pull_request::commits(
                             &url,
                             number,
                             revision,
@@ -4374,7 +4481,6 @@ impl App {
                             cancel,
                         )?;
                         let mut target = App::new(commits);
-                        target.set_repository(repository);
                         target.context = format!("{url}/pull/{number}");
                         target.title_revision = Some(format!("PR #{number}"));
                         Ok(target)
@@ -4453,7 +4559,18 @@ impl App {
             Err(TryRecvError::Disconnected) => Err("Could not load commit message link".into()),
         };
         self.pending_message_link = None;
-        self.enter_followed(result.map(|app| *app));
+        let loaded = result.map(|app| {
+            let mut target = *app;
+            // A loaded Log, such as a PR's commits, follows like any other.
+            if target.history == History::Log {
+                self.prepare_followed(&mut target);
+                target.refresh_log_folds();
+                // Filters carried over may hide the newest commit.
+                target.top();
+            }
+            target
+        });
+        self.enter_followed(loaded);
         true
     }
 
@@ -6656,6 +6773,119 @@ mod tests {
             app.submit_search();
             assert!(app.show_rows[app.show_cursor].text.contains(body));
         }
+    }
+
+    #[test]
+    fn enter_folds_patches_only_from_their_header() {
+        use crossterm::event::{Event, KeyCode, KeyEvent};
+
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Show;
+        app.show_text = "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-before\n+edited text\n".into();
+        app.ensure_show_rows();
+        let body = |app: &App| {
+            app.show_rows
+                .iter()
+                .position(|row| row.text.contains("edited text"))
+        };
+        app.show_cursor = body(&app).unwrap();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), &mut app);
+        assert_eq!(app.show_cursor, body(&app).unwrap());
+
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text.contains("diff --git"))
+            .unwrap();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), &mut app);
+        assert!(app.show_rows[app.show_cursor].folded);
+        assert_eq!(body(&app), None);
+    }
+
+    #[test]
+    fn file_unfolded_in_stat_view_stays_unfolded_in_patch_view() {
+        use crossterm::event::{Event, KeyCode, KeyEvent};
+
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Show;
+        app.show_text = "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-before\n+edited text\n".into();
+        app.ensure_show_rows();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Char('z'))), &mut app);
+        app.toggle_show_stat();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), &mut app);
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text.contains("edited text"))
+            .unwrap();
+        app.toggle_show_stat();
+        assert!(app.show_rows[app.show_cursor].text.contains("edited text"));
+    }
+
+    #[test]
+    fn patch_folded_before_a_file_becomes_untracked_can_be_unfolded() {
+        use crossterm::event::{Event, KeyCode, KeyEvent};
+
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Show;
+        app.show_text = "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-before\n+edited text\n".into();
+        app.ensure_show_rows();
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text.contains("edited text"))
+            .unwrap();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Char('z'))), &mut app);
+
+        // As after `git rm --cached file.txt`, with the file's contents loaded.
+        app.replace_show_text(
+            "diff --git a/file.txt b/file.txt\nnew file mode 100644\n--- /dev/null\n+++ b/file.txt\n@@ -0,0 +1 @@\n+edited text\n".into(),
+        );
+        app.raw_untracked_files.insert(b"file.txt".to_vec());
+        app.rebuild_show_rows();
+        app.show_cursor = app.show_rows.iter().position(|row| row.folded).unwrap();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), &mut app);
+        let body = app
+            .show_rows
+            .iter()
+            .position(|row| row.text == "+edited text")
+            .unwrap();
+        app.show_cursor = body;
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), &mut app);
+        assert_eq!(app.show_cursor, body);
+        assert_eq!(app.show_rows[body].text, "+edited text");
+
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text.contains("diff --git"))
+            .unwrap();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), &mut app);
+        assert!(app.show_rows[app.show_cursor].folded);
+    }
+
+    #[test]
+    fn search_in_stat_view_keeps_the_match_revealed_in_patch_view() {
+        use crossterm::event::{Event, KeyCode, KeyEvent};
+
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Show;
+        app.show_text =
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-before\n+needle\n"
+                .into();
+        app.ensure_show_rows();
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text == "+needle")
+            .unwrap();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Char('z'))), &mut app);
+        app.toggle_show_stat();
+        app.search_input = Some("needle".into());
+        app.submit_search();
+        assert_eq!(app.show_rows[app.show_cursor].text, "+needle");
+        app.toggle_show_stat();
+        assert_eq!(app.show_rows[app.show_cursor].text, "+needle");
     }
 
     #[test]

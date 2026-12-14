@@ -697,6 +697,23 @@ mod tests {
     }
 
     #[test]
+    fn enter_on_an_image_preview_keeps_the_patch_unfolded() {
+        let mut app = preview_app();
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.preview.is_some())
+            .unwrap();
+        let cursor = app.show_cursor;
+        crate::input::handle(
+            crossterm::event::Event::Key(crossterm::event::KeyCode::Enter.into()),
+            &mut app,
+        );
+        assert_eq!(app.show_cursor, cursor);
+        assert!(app.show_rows.iter().all(|row| !row.folded));
+    }
+
+    #[test]
     fn images_clip_scroll_resize_fold_and_leave_help_clear() {
         let mut app = preview_app();
         let mut terminal = Terminal::new(TestBackend::new(30, 9)).unwrap();

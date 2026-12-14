@@ -17,6 +17,8 @@ mod empty_commits;
 pub(crate) mod interchanges;
 mod reflog;
 mod repository;
+#[cfg(windows)]
+mod windows_job;
 
 pub(crate) use reflog::{load_reflog_app, start_reflog_app, PendingReflog, Update as ReflogUpdate};
 
@@ -57,6 +59,26 @@ pub(crate) fn read_concurrently<T: Sync, R: Send>(
             .flat_map(|reader| reader.join().expect("reader panicked"))
             .collect()
     })
+}
+
+/// Detach a network command from the terminal, so prompts from ssh or
+/// credential helpers fail instead of drawing over the TUI and reading keys.
+fn without_terminal(command: &mut Command) -> &mut Command {
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is async-signal-safe and touches no parent state.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    command
 }
 
 /// Build a reader for an explicitly selected repository without changing process state.
@@ -612,7 +634,7 @@ pub(crate) fn load_log_cancellable(
     repository: Option<&Repository>,
     cancel: &Cancel,
 ) -> Result<LoadedLog, String> {
-    let (commits, sources) = read_log_sources_at(user_args, repository, cancel)?;
+    let (commits, sources) = read_log_sources_at(user_args, repository, Missing::Fetch, cancel)?;
     let interchanges = (!commits.is_empty())
         .then(|| interchanges::Pending::new(user_args, sources, repository, &commits));
     Ok(LoadedLog {
@@ -626,23 +648,48 @@ fn read_log_at(
     user_args: &[String],
     repository: Option<&Repository>,
 ) -> Result<Vec<Commit>, String> {
-    Ok(read_log_sources_at(user_args, repository, &Cancel::default())?.0)
+    Ok(read_log_sources_at(user_args, repository, Missing::Fetch, &Cancel::default())?.0)
+}
+
+/// Commits already in the repository. A partial clone's missing commits
+/// fail the read rather than being fetched from its promisor remote, which
+/// can prompt on the terminal. Git before `GIT_NO_LAZY_FETCH` fetches them
+/// anyway, so the read is also detached from the terminal.
+pub(crate) fn read_present_log_cancellable(
+    user_args: &[String],
+    repository: Option<&Repository>,
+    cancel: &Cancel,
+) -> Result<Vec<Commit>, String> {
+    Ok(read_log_sources_at(user_args, repository, Missing::Fail, cancel)?.0)
+}
+
+/// What a log read does with objects a partial clone lacks.
+enum Missing {
+    Fetch,
+    Fail,
 }
 
 fn read_log_sources_at(
     user_args: &[String],
     repository: Option<&Repository>,
+    missing: Missing,
     cancel: &Cancel,
 ) -> Result<(Vec<Commit>, HashSet<String>), String> {
     cancel.check()?;
-    let output =
-        output_cancellable(&mut log_command(user_args, repository)?, cancel).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                "git executable not found".to_owned()
-            } else {
-                format!("could not run git log: {error}")
-            }
-        })?;
+    let mut command = log_command(user_args, repository)?;
+    let output = match missing {
+        Missing::Fetch => output_cancellable(&mut command, cancel),
+        Missing::Fail => {
+            output_without_terminal_cancellable(command.env("GIT_NO_LAZY_FETCH", "1"), cancel)
+        }
+    }
+    .map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            "git executable not found".to_owned()
+        } else {
+            format!("could not run git log: {error}")
+        }
+    })?;
     cancel.check()?;
     let (mut commits, sources) = if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -715,7 +762,45 @@ pub struct Cancel(Arc<Mutex<Cancelled>>);
 #[derive(Default)]
 struct Cancelled {
     cancelled: bool,
-    child: Option<Child>,
+    child: Option<(Child, Termination)>,
+}
+
+enum Termination {
+    Child,
+    #[cfg(unix)]
+    ProcessGroup,
+    #[cfg(windows)]
+    Job(std::os::windows::io::OwnedHandle),
+}
+
+impl Termination {
+    fn spawn(command: &mut Command, detached: bool) -> std::io::Result<(Child, Self)> {
+        if detached {
+            without_terminal(command);
+            #[cfg(unix)]
+            return command.spawn().map(|child| (child, Self::ProcessGroup));
+            #[cfg(windows)]
+            return windows_job::spawn(command).map(|(child, job)| (child, Self::Job(job)));
+        }
+        command.spawn().map(|child| (child, Self::Child))
+    }
+
+    fn kill(&self, child: &mut Child) {
+        #[cfg(unix)]
+        if matches!(self, Self::ProcessGroup) {
+            // SAFETY: setsid made the unreaped child's PID its process group ID.
+            if unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) } == 0 {
+                return;
+            }
+        }
+        #[cfg(windows)]
+        if let Self::Job(job) = self {
+            if windows_job::terminate(job) {
+                return;
+            }
+        }
+        let _ = child.kill();
+    }
 }
 
 impl Cancel {
@@ -733,21 +818,41 @@ impl Cancel {
     pub fn cancel(&self) {
         let mut state = self.0.lock().unwrap();
         state.cancelled = true;
-        if let Some(child) = &mut state.child {
-            let _ = child.kill();
+        if let Some((child, termination)) = &mut state.child {
+            termination.kill(child);
         }
     }
 
-    fn register(&self, mut child: Child) {
+    fn register(&self, child: Child) {
+        self.register_with_termination(child, Termination::Child);
+    }
+
+    fn register_with_termination(&self, mut child: Child, termination: Termination) {
         let mut state = self.0.lock().unwrap();
         if state.cancelled {
-            let _ = child.kill();
+            termination.kill(&mut child);
         }
-        state.child = Some(child);
+        state.child = Some((child, termination));
     }
 
-    fn take(&self) -> Option<Child> {
-        self.0.lock().unwrap().child.take()
+    /// Wait for the registered child. Its termination, such as a Windows
+    /// job that kills its processes when closed, stays alive until it exits.
+    fn wait(&self) -> Option<std::io::Result<std::process::ExitStatus>> {
+        self.finish(false)
+    }
+
+    /// Like [`Self::wait`], but stop the child first.
+    fn kill_and_wait(&self) -> Option<std::io::Result<std::process::ExitStatus>> {
+        self.finish(true)
+    }
+
+    fn finish(&self, kill: bool) -> Option<std::io::Result<std::process::ExitStatus>> {
+        let (mut child, termination) = self.0.lock().unwrap().child.take()?;
+        if kill {
+            termination.kill(&mut child);
+        }
+        // The termination binding outlives this wait.
+        Some(child.wait())
     }
 }
 
@@ -1032,15 +1137,45 @@ pub(crate) fn github_repository_at(repository: Option<&Repository>) -> Option<St
 }
 
 /// Use origin if it exists; otherwise the sole GitHub repository among the remotes.
-/// Preserve a stored GitHub URL even if transport is rewritten; resolve aliases locally.
 pub(crate) fn github_remote_at(repository: Option<&Repository>) -> Option<(String, String)> {
+    let remotes = remote_urls(repository)?;
+    let github_url = |(remote, stored): &(String, String)| {
+        remote_github_url(repository, remote, stored).map(|url| (remote.clone(), url))
+    };
+    if let Some(origin) = remotes.iter().find(|(remote, _)| remote == "origin") {
+        return github_url(origin);
+    }
+    let mut repositories = remotes.iter().filter_map(github_url);
+    let (remote, url) = repositories.next()?;
+    repositories
+        .all(|(_, other)| other == url)
+        .then_some((remote, url))
+}
+
+/// Every remote's GitHub repository, origin's first, each repository once.
+pub(crate) fn github_remotes_at(repository: Option<&Repository>) -> Vec<(String, String)> {
+    let mut remotes: Vec<_> = remote_urls(repository)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(remote, stored)| {
+            let url = remote_github_url(repository, &remote, &stored)?;
+            Some((remote, url))
+        })
+        .collect();
+    remotes.sort_by_key(|(remote, _)| remote != "origin");
+    let mut seen = std::collections::HashSet::new();
+    remotes.retain(|(_, url)| seen.insert(url.clone()));
+    remotes
+}
+
+/// Each remote in configuration order, with the URL Git fetches from first.
+fn remote_urls(repository: Option<&Repository>) -> Option<Vec<(String, String)>> {
     let output = read_command_at(repository)
         .args(["config", "--get-regexp", r"^remote\..*\.url$"])
         .output()
         .ok()?;
     let config = String::from_utf8(output.stdout).ok()?;
-    // Git fetches from a remote's first URL.
-    let mut remotes: Vec<(&str, &str)> = Vec::new();
+    let mut remotes: Vec<(String, String)> = Vec::new();
     for line in config.lines() {
         let Some((remote, url)) = line
             .split_once(' ')
@@ -1048,33 +1183,30 @@ pub(crate) fn github_remote_at(repository: Option<&Repository>) -> Option<(Strin
         else {
             continue;
         };
-        if !remotes.iter().any(|(seen, _)| *seen == remote) {
-            remotes.push((remote, url));
+        if !remotes.iter().any(|(seen, _)| seen == remote) {
+            remotes.push((remote.to_owned(), url.to_owned()));
         }
     }
-    let github_url = |(remote, stored): (&str, &str)| {
-        github_repository_url(stored).or_else(|| {
-            let output = read_command_at(repository)
-                .args(["remote", "get-url", remote])
-                .output()
-                .ok()?;
-            if !output.status.success() {
-                return None;
-            }
-            let url = String::from_utf8(output.stdout).ok()?;
-            github_repository_url(url.trim())
-        })
-    };
-    if let Some(&origin) = remotes.iter().find(|(remote, _)| *remote == "origin") {
-        return github_url(origin).map(|url| (origin.0.to_owned(), url));
-    }
-    let mut repositories = remotes
-        .into_iter()
-        .filter_map(|remote| github_url(remote).map(|url| (remote.0, url)));
-    let (remote, url) = repositories.next()?;
-    repositories
-        .all(|(_, other)| other == url)
-        .then(|| (remote.to_owned(), url))
+    Some(remotes)
+}
+
+/// Preserve a stored GitHub URL even if transport is rewritten; resolve aliases locally.
+fn remote_github_url(
+    repository: Option<&Repository>,
+    remote: &str,
+    stored: &str,
+) -> Option<String> {
+    github_repository_url(stored).or_else(|| {
+        let output = read_command_at(repository)
+            .args(["remote", "get-url", remote])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let url = String::from_utf8(output.stdout).ok()?;
+        github_repository_url(url.trim())
+    })
 }
 
 pub(crate) fn github_repository_url(remote: &str) -> Option<String> {
@@ -2448,14 +2580,14 @@ pub(crate) fn patch_ids(
             cancel[1].register(patch);
             let mut text = String::new();
             output.read_to_string(&mut text).ok()?;
-            cancel[1].take()?.wait().ok()?.success().then_some(text)
+            cancel[1].wait()?.ok()?.success().then_some(text)
         })();
         if read.is_none() {
             cancel[0].cancel();
         }
         let success = cancel[0]
-            .take()
-            .and_then(|mut child| child.wait().ok())
+            .wait()
+            .and_then(Result::ok)
             .is_some_and(|status| status.success());
         let written = matches!(writer.join(), Ok(Ok(())));
         (success && written).then_some(read).flatten()
@@ -2481,6 +2613,16 @@ pub(crate) fn pipe_through_cancellable(
         .and_then(|(output, success)| success.then_some(output))
 }
 
+/// Read object metadata without letting older Git versions prompt during a lazy fetch.
+fn pipe_through_without_terminal_cancellable(
+    command: &mut Command,
+    input: &[u8],
+    cancel: &Cancel,
+) -> Option<Vec<u8>> {
+    pipe_through_with_termination(command, input, cancel, true)
+        .and_then(|(output, success)| success.then_some(output))
+}
+
 /// Like [`Command::output`] without input, but cancellable.
 pub(crate) fn output_cancellable(
     command: &mut Command,
@@ -2496,13 +2638,33 @@ pub(crate) fn read_output_cancellable(
     cancel: &Cancel,
     read_stdout: impl FnOnce(std::process::ChildStdout, &mut Vec<u8>) -> std::io::Result<usize>,
 ) -> std::io::Result<std::process::Output> {
-    let mut child = command
+    read_output_with_termination(command, cancel, false, read_stdout)
+}
+
+/// Run a Git command without prompting and cancel its transport helpers
+/// along with Git so they close any inherited output pipes.
+pub(crate) fn output_without_terminal_cancellable(
+    command: &mut Command,
+    cancel: &Cancel,
+) -> std::io::Result<std::process::Output> {
+    read_output_with_termination(command, cancel, true, |mut stdout, output| {
+        stdout.read_to_end(output)
+    })
+}
+
+fn read_output_with_termination(
+    command: &mut Command,
+    cancel: &Cancel,
+    detached: bool,
+    read_stdout: impl FnOnce(std::process::ChildStdout, &mut Vec<u8>) -> std::io::Result<usize>,
+) -> std::io::Result<std::process::Output> {
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    let (mut child, termination) = Termination::spawn(command, detached)?;
     let pipes = child.stdout.take().zip(child.stderr.take());
-    cancel.register(child);
+    cancel.register_with_termination(child, termination);
     let (stdout, mut stderr) = pipes.ok_or_else(|| std::io::Error::other("missing pipes"))?;
     std::thread::scope(|scope| {
         let errors = scope.spawn(move || {
@@ -2515,9 +2677,8 @@ pub(crate) fn read_output_cancellable(
             .join()
             .map_err(|_| std::io::Error::other("stderr reader panicked"))?;
         let status = cancel
-            .take()
-            .ok_or_else(|| std::io::Error::other("cancelled"))?
-            .wait()?;
+            .wait()
+            .ok_or_else(|| std::io::Error::other("cancelled"))??;
         read?;
         Ok(std::process::Output {
             status,
@@ -2533,21 +2694,29 @@ fn pipe_through_with_status(
     input: &[u8],
     cancel: &Cancel,
 ) -> Option<(Vec<u8>, bool)> {
-    let mut child = command
+    pipe_through_with_termination(command, input, cancel, false)
+}
+
+fn pipe_through_with_termination(
+    command: &mut Command,
+    input: &[u8],
+    cancel: &Cancel,
+    detached: bool,
+) -> Option<(Vec<u8>, bool)> {
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let (mut child, termination) = Termination::spawn(command, detached).ok()?;
     let mut stdin = child.stdin.take()?;
     let mut stdout = child.stdout.take()?;
-    cancel.register(child);
+    cancel.register_with_termination(child, termination);
     std::thread::scope(|scope| {
         let writer = scope.spawn(move || stdin.write_all(input));
         let mut output = Vec::new();
         let read = stdout.read_to_end(&mut output);
         let written = writer.join();
-        let status = cancel.take()?.wait().ok()?;
+        let status = cancel.wait()?.ok()?;
         // A failing command may stop reading early, so only a successful one
         // must have taken all the input.
         let written = matches!(written, Ok(Ok(())));
@@ -2568,6 +2737,104 @@ pub(crate) fn stderr_message(prefix: &str, stderr: &[u8]) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn commands_without_terminal_cannot_prompt_on_it() {
+        let mut probe = Command::new("sh");
+        probe.args(["-c", ": </dev/tty"]);
+        assert!(!super::without_terminal(&mut probe)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn cancelling_a_detached_read_stops_helpers_holding_its_pipes() {
+        use std::time::{Duration, Instant};
+
+        #[cfg(windows)]
+        const ROLE: &str = "GLOG_TEST_DETACHED_READ_ROLE";
+        #[cfg(windows)]
+        match env::var(ROLE).as_deref() {
+            Ok("parent") => {
+                let _helper = detached_read_test_command()
+                    .env(ROLE, "helper")
+                    .spawn()
+                    .unwrap();
+                // Leave the helper holding our inherited output pipes.
+                std::process::exit(0);
+            }
+            Ok("helper") => {
+                fs::write("ready", "").unwrap();
+                std::thread::sleep(Duration::from_secs(30));
+                return;
+            }
+            _ => {}
+        }
+        let directory = TestDirectory::new();
+        #[cfg(unix)]
+        let mut command = Command::new("sh");
+        #[cfg(unix)]
+        command.args(["-c", "sh -c 'touch ready; exec sleep 30' & wait"]);
+        #[cfg(windows)]
+        let mut command = detached_read_test_command();
+        #[cfg(windows)]
+        command.env(ROLE, "parent");
+        command.current_dir(directory.path());
+        let cancel = super::Cancel::default();
+        let worker_cancel = cancel.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = super::output_without_terminal_cancellable(&mut command, &worker_cancel);
+            send.send(result).ok();
+        });
+
+        let ready = || {
+            #[cfg(windows)]
+            // Test cancellation after Git's equivalent has already exited.
+            if !cancel
+                .0
+                .lock()
+                .unwrap()
+                .child
+                .as_mut()
+                .is_some_and(|(child, _)| {
+                    child
+                        .try_wait()
+                        .unwrap()
+                        .is_some_and(|status| status.success())
+                })
+            {
+                return false;
+            }
+            directory.path().join("ready").exists()
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let started = ready();
+        cancel.cancel();
+        assert!(started, "helper did not start");
+        let output = receive
+            .recv_timeout(Duration::from_secs(5))
+            .expect("cancelled worker is still waiting on the helper's pipes")
+            .unwrap();
+        assert_eq!(output.status.success(), cfg!(windows));
+        worker.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    fn detached_read_test_command() -> Command {
+        let mut command = Command::new(env::current_exe().unwrap());
+        command.args([
+            "--exact",
+            "git::tests::cancelling_a_detached_read_stops_helpers_holding_its_pipes",
+        ]);
+        command
+    }
+
     #[test]
     fn delta_highlighting_disables_terminal_queries_when_supported() {
         let Ok(help) = Command::new("delta").arg("--help").output() else {

@@ -1,7 +1,7 @@
 //! Detect content-free commits from actual objects, independent of log filters.
 use std::collections::{HashMap, HashSet};
 
-use super::{pipe_through_cancellable, Cancel, Commit, Repository};
+use super::{pipe_through_without_terminal_cancellable, Cancel, Commit, Repository};
 
 struct Header {
     tree: String,
@@ -86,7 +86,7 @@ fn listed_headers<'a>(
     if input.is_empty() || cancel.is_cancelled() {
         return HashMap::new();
     }
-    let Some(output) = pipe_through_cancellable(
+    let Some(output) = pipe_through_without_terminal_cancellable(
         crate::git::read_command_at(repository)
             .args([
                 "rev-list",
@@ -123,7 +123,7 @@ fn read_headers<'a>(
     if input.is_empty() || cancel.is_cancelled() {
         return HashMap::new();
     }
-    pipe_through_cancellable(
+    pipe_through_without_terminal_cancellable(
         crate::git::read_command_at(repository)
             .args(["cat-file", "--batch"])
             .env("GIT_NO_LAZY_FETCH", "1"),
@@ -143,7 +143,7 @@ fn empty_trees(
         return HashSet::new();
     }
     let input: String = trees.iter().map(|tree| format!("{tree}\n")).collect();
-    let Some(output) = pipe_through_cancellable(
+    let Some(output) = pipe_through_without_terminal_cancellable(
         crate::git::read_command_at(repository)
             .args(["cat-file", "--batch-check"])
             .env("GIT_NO_LAZY_FETCH", "1"),

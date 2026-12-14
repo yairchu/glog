@@ -672,8 +672,6 @@ const GITHUB_FILE: u16 = view_bit(HelpView::GithubFile);
 const EVERY_VIEW: u16 = u16::MAX;
 /// Sessions with Show and Status panes.
 const DETAILED: u16 = LOG | REFLOG | BISECT | BLAME | STASH | DETAIL;
-/// Sessions that open glog commands and the view menu.
-const BROWSERS: u16 = DETAILED | FILE | BRANCHES;
 /// Searches, whose results fold by path.
 const SEARCHES: u16 = GREP | GITHUB_SEARCH;
 /// Plain text pagers.
@@ -810,11 +808,11 @@ const HELP_ROWS: &[HelpRow] = &[
     (
         ":command",
         &[(
-            anywhere(BROWSERS),
+            anywhere(EVERY_VIEW),
             "open a glog command (e.g. :grep TODO; :help lists them); Esc returns",
         )],
     ),
-    ("V", &[(anywhere(BROWSERS), "open the view menu")]),
+    ("V", &[(anywhere(EVERY_VIEW), "open the view menu")]),
     (
         "W",
         &[
@@ -2872,6 +2870,39 @@ mod tests {
     use crate::input::handle;
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{backend::TestBackend, Terminal};
+
+    #[test]
+    fn every_help_screen_lists_the_command_prompt_and_view_menu() {
+        for (name, view) in [
+            ("Log", HelpView::Log),
+            ("Reflog", HelpView::Reflog),
+            ("Bisect", HelpView::Bisect),
+            ("Blame", HelpView::Blame),
+            ("Stash", HelpView::Stash),
+            ("Detail", HelpView::Detail),
+            ("File", HelpView::File),
+            ("Branches", HelpView::Branches),
+            ("Range Diff", HelpView::RangeDiff),
+            ("Grep", HelpView::Grep),
+            ("GitHub Search", HelpView::GithubSearch),
+            ("GitHub File", HelpView::GithubFile),
+        ] {
+            for (pane_name, pane) in [
+                ("List", HelpPane::List),
+                ("Show", HelpPane::Show),
+                ("Status", HelpPane::Status),
+            ] {
+                let text = help_text(view, pane);
+                for key in [":command", "V"] {
+                    assert!(
+                        text.lines()
+                            .any(|line| line.split_whitespace().next() == Some(key)),
+                        "{name} {pane_name} help omits {key}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn help_wraps_and_scrolls_every_description_without_moving_the_underlying_view() {
