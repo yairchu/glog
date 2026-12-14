@@ -195,6 +195,56 @@ mod tests {
     };
 
     #[test]
+    fn gh_without_paginated_slurp_asks_for_an_upgrade() {
+        let directory = TestDirectory::new();
+        let root = directory.path();
+        let _cwd = CurrentDirGuard::enter(root);
+        let merge = "a".repeat(40);
+        let gh = root.join("gh");
+        fs::write(
+            &gh,
+            format!(
+                r#"#!/bin/sh
+case "$*" in
+  'api repos/example/glog-fixture/pulls/7') echo '{{"merged": true, "merge_commit_sha": "{merge}", "commits": 2}}' ;;
+  *--slurp*) echo 'unknown flag: --slurp' >&2; exit 1 ;;
+  *) exit 1 ;;
+esac
+"#
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let original_path = env::var_os("PATH").unwrap();
+        struct RestorePath(std::ffi::OsString);
+        impl Drop for RestorePath {
+            fn drop(&mut self) {
+                env::set_var("PATH", &self.0);
+            }
+        }
+        let _path = RestorePath(original_path.clone());
+        env::set_var(
+            "PATH",
+            env::join_paths(
+                std::iter::once(root.to_owned()).chain(env::split_paths(&original_path)),
+            )
+            .unwrap(),
+        );
+
+        let error = match super::commits(
+            "https://github.com/example/glog-fixture",
+            7,
+            &merge,
+            None,
+            &git::Cancel::default(),
+        ) {
+            Ok(_) => panic!("listing commits with an old gh should fail"),
+            Err(error) => error,
+        };
+        assert!(error.contains("upgrade gh"), "{error}");
+    }
+
+    #[test]
     fn show_opens_verified_pr_commits_missing_from_the_clone() {
         let directory = TestDirectory::new();
         let root = directory.path();
