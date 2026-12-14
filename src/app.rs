@@ -2006,6 +2006,12 @@ impl App {
         if text == self.show_text {
             return;
         }
+        self.replace_show_text(text);
+    }
+
+    /// Replaces the Show text with a refreshed one, keeping folds and the
+    /// reading position where the files they belong to remain.
+    fn replace_show_text(&mut self, text: String) {
         let old_cursor = self.show_cursor;
         let old_continuation = self.show_cursor_continuation();
         let cursor_row = self.show_rows.get(old_cursor).cloned();
@@ -6656,6 +6662,32 @@ mod tests {
             app.submit_search();
             assert!(app.show_rows[app.show_cursor].text.contains(body));
         }
+    }
+
+    #[test]
+    fn patch_folded_before_a_file_becomes_untracked_can_be_unfolded() {
+        use crossterm::event::{Event, KeyCode, KeyEvent};
+
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Show;
+        app.show_text = "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-before\n+edited text\n".into();
+        app.ensure_show_rows();
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text.contains("edited text"))
+            .unwrap();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Char('z'))), &mut app);
+
+        // As after `git rm --cached file.txt`, with the file's contents loaded.
+        app.replace_show_text(
+            "diff --git a/file.txt b/file.txt\nnew file mode 100644\n--- /dev/null\n+++ b/file.txt\n@@ -0,0 +1 @@\n+edited text\n".into(),
+        );
+        app.raw_untracked_files.insert(b"file.txt".to_vec());
+        app.rebuild_show_rows();
+        app.show_cursor = app.show_rows.iter().position(|row| row.folded).unwrap();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), &mut app);
+        assert!(app.show_rows.iter().any(|row| row.text == "+edited text"));
     }
 
     #[test]
