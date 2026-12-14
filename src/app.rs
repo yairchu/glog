@@ -4248,11 +4248,14 @@ impl App {
                 .get(path)
                 .is_some_and(|child| child.enter_folds_at(*index));
         }
+        // Image previews sit inside the patch, so they don't fold it either.
         self.show_rows.get(cursor).is_some_and(|row| {
-            row.patch_file().is_none_or(|index| {
-                let file = &self.show_files[index];
-                !self.ordinary_patch(file) || row.source == file.start
-            })
+            row.file
+                .filter(|_| !row.folded && !row.summary)
+                .is_none_or(|index| {
+                    let file = &self.show_files[index];
+                    !self.ordinary_patch(file) || row.source == file.start
+                })
         })
     }
 
