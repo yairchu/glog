@@ -3892,6 +3892,8 @@ impl App {
                 self.collapsed_patches.insert(path);
             }
         } else if loaded || !self.expanded_folds.remove(&path) {
+            // A file unfolded in the summary stays unfolded in patch view.
+            self.collapsed_patches.remove(&path);
             self.expanded_folds.insert(path);
         }
         self.search_match = None;
@@ -6714,6 +6716,26 @@ mod tests {
         crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), &mut app);
         assert!(app.show_rows[app.show_cursor].folded);
         assert_eq!(body(&app), None);
+    }
+
+    #[test]
+    fn file_unfolded_in_stat_view_stays_unfolded_in_patch_view() {
+        use crossterm::event::{Event, KeyCode, KeyEvent};
+
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Show;
+        app.show_text = "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-before\n+edited text\n".into();
+        app.ensure_show_rows();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Char('z'))), &mut app);
+        app.toggle_show_stat();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Enter)), &mut app);
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text.contains("edited text"))
+            .unwrap();
+        app.toggle_show_stat();
+        assert!(app.show_rows[app.show_cursor].text.contains("edited text"));
     }
 
     #[test]
