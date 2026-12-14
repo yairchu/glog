@@ -1052,15 +1052,45 @@ pub(crate) fn github_repository_at(repository: Option<&Repository>) -> Option<St
 }
 
 /// Use origin if it exists; otherwise the sole GitHub repository among the remotes.
-/// Preserve a stored GitHub URL even if transport is rewritten; resolve aliases locally.
 pub(crate) fn github_remote_at(repository: Option<&Repository>) -> Option<(String, String)> {
+    let remotes = remote_urls(repository)?;
+    let github_url = |(remote, stored): &(String, String)| {
+        remote_github_url(repository, remote, stored).map(|url| (remote.clone(), url))
+    };
+    if let Some(origin) = remotes.iter().find(|(remote, _)| remote == "origin") {
+        return github_url(origin);
+    }
+    let mut repositories = remotes.iter().filter_map(github_url);
+    let (remote, url) = repositories.next()?;
+    repositories
+        .all(|(_, other)| other == url)
+        .then_some((remote, url))
+}
+
+/// Every remote's GitHub repository, origin's first, each repository once.
+pub(crate) fn github_remotes_at(repository: Option<&Repository>) -> Vec<(String, String)> {
+    let mut remotes: Vec<_> = remote_urls(repository)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(remote, stored)| {
+            let url = remote_github_url(repository, &remote, &stored)?;
+            Some((remote, url))
+        })
+        .collect();
+    remotes.sort_by_key(|(remote, _)| remote != "origin");
+    let mut seen = std::collections::HashSet::new();
+    remotes.retain(|(_, url)| seen.insert(url.clone()));
+    remotes
+}
+
+/// Each remote in configuration order, with the URL Git fetches from first.
+fn remote_urls(repository: Option<&Repository>) -> Option<Vec<(String, String)>> {
     let output = read_command_at(repository)
         .args(["config", "--get-regexp", r"^remote\..*\.url$"])
         .output()
         .ok()?;
     let config = String::from_utf8(output.stdout).ok()?;
-    // Git fetches from a remote's first URL.
-    let mut remotes: Vec<(&str, &str)> = Vec::new();
+    let mut remotes: Vec<(String, String)> = Vec::new();
     for line in config.lines() {
         let Some((remote, url)) = line
             .split_once(' ')
@@ -1068,33 +1098,30 @@ pub(crate) fn github_remote_at(repository: Option<&Repository>) -> Option<(Strin
         else {
             continue;
         };
-        if !remotes.iter().any(|(seen, _)| *seen == remote) {
-            remotes.push((remote, url));
+        if !remotes.iter().any(|(seen, _)| seen == remote) {
+            remotes.push((remote.to_owned(), url.to_owned()));
         }
     }
-    let github_url = |(remote, stored): (&str, &str)| {
-        github_repository_url(stored).or_else(|| {
-            let output = read_command_at(repository)
-                .args(["remote", "get-url", remote])
-                .output()
-                .ok()?;
-            if !output.status.success() {
-                return None;
-            }
-            let url = String::from_utf8(output.stdout).ok()?;
-            github_repository_url(url.trim())
-        })
-    };
-    if let Some(&origin) = remotes.iter().find(|(remote, _)| *remote == "origin") {
-        return github_url(origin).map(|url| (origin.0.to_owned(), url));
-    }
-    let mut repositories = remotes
-        .into_iter()
-        .filter_map(|remote| github_url(remote).map(|url| (remote.0, url)));
-    let (remote, url) = repositories.next()?;
-    repositories
-        .all(|(_, other)| other == url)
-        .then(|| (remote.to_owned(), url))
+    Some(remotes)
+}
+
+/// Preserve a stored GitHub URL even if transport is rewritten; resolve aliases locally.
+fn remote_github_url(
+    repository: Option<&Repository>,
+    remote: &str,
+    stored: &str,
+) -> Option<String> {
+    github_repository_url(stored).or_else(|| {
+        let output = read_command_at(repository)
+            .args(["remote", "get-url", remote])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let url = String::from_utf8(output.stdout).ok()?;
+        github_repository_url(url.trim())
+    })
 }
 
 pub(crate) fn github_repository_url(remote: &str) -> Option<String> {

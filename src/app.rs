@@ -53,25 +53,33 @@ pub(crate) struct ShowLinkMenu {
 
 /// Whether the menu's option to browse a PR's commits can succeed, checked
 /// while the menu is open.
+/// Checks the PR whose browse option is `option`; opening it follows next.
 enum PullRequestCheck {
     Pending {
         option: usize,
-        read: git::BackgroundRead<Option<crate::github_pull_request::Unbrowsable>>,
+        read:
+            git::BackgroundRead<Option<(String, Option<crate::github_pull_request::Unbrowsable>)>>,
     },
     Unbrowsable(usize),
 }
 
 impl ShowLinkMenu {
+    /// Opening a PR waits for the check to find which repository merged it.
     pub(crate) fn disabled(&self, option: usize) -> bool {
-        matches!(self.pull_request, Some(PullRequestCheck::Unbrowsable(index)) if index == option)
+        match self.pull_request {
+            Some(PullRequestCheck::Unbrowsable(index)) => index == option,
+            Some(PullRequestCheck::Pending { option: index, .. }) => index + 1 == option,
+            None => false,
+        }
     }
 
     fn checking(&self) -> bool {
         matches!(self.pull_request, Some(PullRequestCheck::Pending { .. }))
     }
 
-    /// Grey out browsing a PR's commits once GitHub reports it would fail.
-    /// Other failures, such as a missing gh, leave it to report its error.
+    /// Point the PR's options at the repository that merged it, and grey out
+    /// browsing its commits once GitHub reports it would fail. Other
+    /// failures, such as a missing gh, leave browsing to report its error.
     fn poll(&mut self) -> bool {
         let Some(PullRequestCheck::Pending { option, read }) = &self.pull_request else {
             return false;
@@ -82,11 +90,21 @@ impl ShowLinkMenu {
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
         };
-        self.pull_request = result.map(|reason| {
+        self.pull_request = None;
+        let Some((url, reason)) = result else {
+            return true;
+        };
+        if let [(_, crate::commit_links::Target::PullRequest { repository, number }), (_, open), ..] =
+            &mut self.options[option..]
+        {
+            *open = crate::commit_links::Target::Url(format!("{url}/pull/{number}"));
+            *repository = url;
+        }
+        if let Some(reason) = reason {
             let label = &mut self.options[option].0;
             *label = format!("{label} ({})", reason.label());
-            PullRequestCheck::Unbrowsable(option)
-        });
+            self.pull_request = Some(PullRequestCheck::Unbrowsable(option));
+        }
         true
     }
 }
@@ -4303,12 +4321,18 @@ impl App {
             if let Target::PullRequest { repository, number } = &target {
                 if let Some(commit) = self.commits.get(self.selected) {
                     let (url, number, merge) = (repository.clone(), *number, commit.hash.clone());
+                    let local = self.repository.clone();
                     pull_request = Some(PullRequestCheck::Pending {
                         option: options.len(),
                         read: git::BackgroundRead::start(move |cancel| {
-                            crate::github_pull_request::unbrowsable(&url, number, &merge, cancel)
-                                .ok()
-                                .flatten()
+                            crate::github_pull_request::unbrowsable(
+                                &url,
+                                number,
+                                &merge,
+                                local.as_ref(),
+                                cancel,
+                            )
+                            .ok()
                         }),
                     });
                 }
@@ -4405,7 +4429,7 @@ impl App {
                 self.load_message_link(
                     crate::activity::Task::PullRequestCommits,
                     move |repository, revision, cancel| {
-                        let commits = crate::github_pull_request::commits(
+                        let (url, commits) = crate::github_pull_request::commits(
                             &url,
                             number,
                             revision,

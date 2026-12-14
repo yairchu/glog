@@ -15,6 +15,17 @@ struct Revision {
     sha: String,
 }
 
+#[derive(Deserialize)]
+struct Repository {
+    parent: Option<Upstream>,
+    source: Option<Upstream>,
+}
+
+#[derive(Deserialize)]
+struct Upstream {
+    html_url: String,
+}
+
 /// Why a pull request's original commits can't be browsed from a commit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Unbrowsable {
@@ -46,8 +57,12 @@ impl Unbrowsable {
 }
 
 impl PullRequest {
+    fn merged_as(&self, merge: &str) -> bool {
+        self.merged && self.merge_commit_sha.as_deref() == Some(merge)
+    }
+
     fn unbrowsable(&self, merge: &str) -> Option<Unbrowsable> {
-        if !self.merged || self.merge_commit_sha.as_deref() != Some(merge) {
+        if !self.merged_as(merge) {
             Some(Unbrowsable::NotMergedHere)
         } else if self.commits < 2 {
             Some(Unbrowsable::SingleCommit)
@@ -72,25 +87,94 @@ fn pull_request(endpoint: &str, number: u64, cancel: &git::Cancel) -> Result<Pul
         .map_err(|error| format!("Could not read PR #{number}: {error}"))
 }
 
-/// Check whether `commits` can succeed, reading only the PR's metadata.
+/// Find the repository whose PR `number` was merged as `merge`.
+///
+/// A squash subject's number refers to the repository that merged it, which
+/// differs from `url` when origin is a fork. Try `url`, then the repositories
+/// it was forked from, then the other GitHub remotes. If none merged the PR
+/// as `merge`, keep `url` and its PR.
+fn resolve(
+    url: &str,
+    number: u64,
+    merge: &str,
+    repository: Option<&git::Repository>,
+    cancel: &git::Cancel,
+) -> Result<(String, PullRequest), String> {
+    let pull = pull_request(&endpoint(url, number)?, number, cancel)?;
+    if pull.merged_as(merge) {
+        return Ok((url.to_owned(), pull));
+    }
+    let upstreams = || -> Vec<String> {
+        let Some(slug) = url.strip_prefix("https://github.com/") else {
+            return Vec::new();
+        };
+        crate::github_search::run(
+            Command::new("gh").args(["api", &format!("repos/{slug}")]),
+            cancel,
+        )
+        .ok()
+        .and_then(|response| serde_json::from_slice::<Repository>(&response).ok())
+        .map(|fork| {
+            [fork.parent, fork.source]
+                .into_iter()
+                .flatten()
+                .map(|upstream| upstream.html_url)
+                .collect()
+        })
+        .unwrap_or_default()
+    };
+    let remotes = || {
+        git::github_remotes_at(repository)
+            .into_iter()
+            .map(|(_, url)| url)
+    };
+    let mut tried = vec![url.to_owned()];
+    for candidate in upstreams().into_iter().chain(remotes()) {
+        cancel.check()?;
+        if tried
+            .iter()
+            .any(|seen| seen.eq_ignore_ascii_case(&candidate))
+        {
+            continue;
+        }
+        // Another repository may have no such PR; that's just not a match.
+        let found = endpoint(&candidate, number)
+            .and_then(|endpoint| pull_request(&endpoint, number, cancel));
+        if let Ok(found) = found {
+            if found.merged_as(merge) {
+                return Ok((candidate, found));
+            }
+        }
+        tried.push(candidate);
+    }
+    cancel.check()?;
+    Ok((url.to_owned(), pull))
+}
+
+/// Check whether `commits` can succeed, reading only PR metadata.
+/// Return the repository that merged the PR, as `resolve` finds it.
 pub(crate) fn unbrowsable(
     url: &str,
     number: u64,
     merge: &str,
+    repository: Option<&git::Repository>,
     cancel: &git::Cancel,
-) -> Result<Option<Unbrowsable>, String> {
-    Ok(pull_request(&endpoint(url, number)?, number, cancel)?.unbrowsable(merge))
+) -> Result<(String, Option<Unbrowsable>), String> {
+    let (url, pull) = resolve(url, number, merge, repository, cancel)?;
+    let reason = pull.unbrowsable(merge);
+    Ok((url, reason))
 }
 
+/// Load the PR's original commits, with the repository that merged it.
 pub(crate) fn commits(
     url: &str,
     number: u64,
     merge: &str,
     repository: Option<&git::Repository>,
     cancel: &git::Cancel,
-) -> Result<Vec<git::Commit>, String> {
-    let endpoint = endpoint(url, number)?;
-    let pull = pull_request(&endpoint, number, cancel)?;
+) -> Result<(String, Vec<git::Commit>), String> {
+    let (url, pull) = resolve(url, number, merge, repository, cancel)?;
+    let endpoint = endpoint(&url, number)?;
     if let Some(reason) = pull.unbrowsable(merge) {
         return Err(reason.error(number));
     }
@@ -137,7 +221,7 @@ pub(crate) fn commits(
     args.push("--".to_owned());
     let load = || git::load_log_cancellable(&args, repository, cancel).map(|log| log.commits);
     match load() {
-        Ok(commits) if commits.len() == pull.commits => return Ok(commits),
+        Ok(commits) if commits.len() == pull.commits => return Ok((url, commits)),
         _ => cancel.check()?,
     }
 
@@ -153,11 +237,12 @@ pub(crate) fn commits(
             "PR #{number}'s commits are not in this shallow clone; unshallow it to browse them"
         ));
     }
-    let (remote, _) = git::github_remote_at(repository)
-        .filter(|(_, current_url)| current_url == url)
-        .ok_or("The GitHub remote changed; reopen the commit and try again")?;
-    // The PR head ref can survive deletion of its source branch.
-    // Use the configured remote for authentication without updating refs.
+    // The PR head ref can survive deletion of its source branch. Prefer a
+    // configured remote, for its authentication, and never update refs.
+    let remote = git::github_remotes_at(repository)
+        .into_iter()
+        .find(|(_, remote_url)| remote_url.eq_ignore_ascii_case(&url))
+        .map_or_else(|| url.clone(), |(remote, _)| remote);
     let output = git::output_cancellable(
         git::without_terminal(&mut git::read_command_at(repository)).args([
             "fetch",
@@ -189,7 +274,7 @@ pub(crate) fn commits(
             "Could not find all original commits of PR #{number}"
         ));
     }
-    Ok(commits)
+    Ok((url, commits))
 }
 
 #[cfg(all(test, unix))]
@@ -260,6 +345,102 @@ esac
             Err(error) => error,
         };
         assert!(error.contains("upgrade gh"), "{error}");
+    }
+
+    #[test]
+    fn fork_clones_find_the_pr_in_the_repository_that_merged_it() {
+        let directory = TestDirectory::new();
+        let root = directory.path();
+        let _cwd = CurrentDirGuard::enter(root);
+        let upstream = root.join("upstream");
+        git(&["init", "-q", "-b", "main", upstream.to_str().unwrap()]);
+        let in_upstream = |args: &[&str]| {
+            let mut command = vec!["-C", upstream.to_str().unwrap()];
+            command.extend_from_slice(args);
+            git(&command)
+        };
+        in_upstream(&["commit", "--allow-empty", "-qm", "base"]);
+        in_upstream(&["switch", "-qc", "feature"]);
+        in_upstream(&["commit", "--allow-empty", "-qm", "first change"]);
+        let first = in_upstream(&["rev-parse", "HEAD"]);
+        in_upstream(&["commit", "--allow-empty", "-qm", "second change"]);
+        let second = in_upstream(&["rev-parse", "HEAD"]);
+        in_upstream(&["update-ref", "refs/pull/7/head", &second]);
+        in_upstream(&["switch", "-q", "main"]);
+        in_upstream(&["commit", "--allow-empty", "-qm", "Combine changes (#7)"]);
+        let squash = in_upstream(&["rev-parse", "HEAD"]);
+
+        git(&["clone", "-q", "--single-branch", "upstream", "checkout"]);
+        env::set_current_dir(root.join("checkout")).unwrap();
+        const FORK: &str = "https://github.com/me/fork";
+        const PROJECT: &str = "https://github.com/org/proj";
+        git(&["remote", "set-url", "origin", FORK]);
+        // Fetching from the merging repository works with no remote for it.
+        git(&[
+            "config",
+            &format!("url.{}.insteadOf", upstream.display()),
+            PROJECT,
+        ]);
+
+        let gh = root.join("gh");
+        fs::write(
+            &gh,
+            format!(
+                r#"#!/bin/sh
+case "$*" in
+  'api repos/me/fork/pulls/7') echo '{{"merged": true, "merge_commit_sha": "{other}", "commits": 1}}' ;;
+  'api repos/me/fork') cat ../fork ;;
+  'api repos/org/proj/pulls/7') echo '{{"merged": true, "merge_commit_sha": "{squash}", "commits": 2}}' ;;
+  'api --paginate --slurp repos/org/proj/pulls/7/commits?per_page=100') echo '[[{{"sha": "{first}"}}, {{"sha": "{second}"}}]]' ;;
+  *) exit 1 ;;
+esac
+"#,
+                other = "b".repeat(40)
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let original_path = env::var_os("PATH").unwrap();
+        struct RestorePath(std::ffi::OsString);
+        impl Drop for RestorePath {
+            fn drop(&mut self) {
+                env::set_var("PATH", &self.0);
+            }
+        }
+        let _path = RestorePath(original_path.clone());
+        env::set_var(
+            "PATH",
+            env::join_paths(
+                std::iter::once(root.to_owned()).chain(env::split_paths(&original_path)),
+            )
+            .unwrap(),
+        );
+        let cancel = git::Cancel::default();
+        let check = || super::unbrowsable(FORK, 7, &squash, None, &cancel).unwrap();
+
+        fs::write(
+            "../fork",
+            format!(r#"{{"parent": {{"html_url": "{PROJECT}"}}}}"#),
+        )
+        .unwrap();
+        assert_eq!(check(), (PROJECT.to_owned(), None));
+        let (url, commits) = super::commits(FORK, 7, &squash, None, &cancel).unwrap();
+        assert_eq!(url, PROJECT);
+        assert_eq!(
+            commits
+                .iter()
+                .map(|commit| &commit.hash)
+                .collect::<Vec<_>>(),
+            [&second, &first]
+        );
+
+        fs::write("../fork", "{}").unwrap();
+        assert_eq!(
+            check(),
+            (FORK.to_owned(), Some(super::Unbrowsable::NotMergedHere))
+        );
+        git(&["remote", "add", "upstream", PROJECT]);
+        assert_eq!(check(), (PROJECT.to_owned(), None));
     }
 
     #[test]
