@@ -4437,7 +4437,6 @@ impl App {
                             cancel,
                         )?;
                         let mut target = App::new(commits);
-                        target.set_repository(repository);
                         target.context = format!("{url}/pull/{number}");
                         target.title_revision = Some(format!("PR #{number}"));
                         Ok(target)
@@ -4516,7 +4515,16 @@ impl App {
             Err(TryRecvError::Disconnected) => Err("Could not load commit message link".into()),
         };
         self.pending_message_link = None;
-        self.enter_followed(result.map(|app| *app));
+        let loaded = result.map(|app| {
+            let mut target = *app;
+            // A loaded Log, such as a PR's commits, follows like any other.
+            if target.history == History::Log {
+                self.prepare_followed(&mut target);
+                target.refresh_log_folds();
+            }
+            target
+        });
+        self.enter_followed(loaded);
         true
     }
 
