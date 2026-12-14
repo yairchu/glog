@@ -651,7 +651,8 @@ fn read_log_at(
 
 /// Commits already in the repository. A partial clone's missing commits
 /// fail the read rather than being fetched from its promisor remote, which
-/// can prompt on the terminal.
+/// can prompt on the terminal. Git before `GIT_NO_LAZY_FETCH` fetches them
+/// anyway, so the read is also detached from the terminal.
 pub(crate) fn read_present_log_cancellable(
     user_args: &[String],
     repository: Option<&Repository>,
@@ -675,7 +676,7 @@ fn read_log_sources_at(
     cancel.check()?;
     let mut command = log_command(user_args, repository)?;
     if matches!(missing, Missing::Fail) {
-        command.env("GIT_NO_LAZY_FETCH", "1");
+        without_terminal(&mut command).env("GIT_NO_LAZY_FETCH", "1");
     }
     let output = output_cancellable(&mut command, cancel).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
