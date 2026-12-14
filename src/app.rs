@@ -3748,9 +3748,8 @@ impl App {
         };
         let folded_start = file.filter(unloaded).map(|f| f.start);
         if let Some(file) = file.filter(|f| !unloaded(f)) {
-            if !self.show_stat {
-                self.collapsed_patches.remove(&file.key);
-            }
+            // Reveal the match in both stat and patch views.
+            self.collapsed_patches.remove(&file.key);
             self.expanded_folds.insert(file.key.clone());
         }
         // Revealing ancestor folders also changes rows for files whose
