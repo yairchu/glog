@@ -19,6 +19,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 ### Fixed
 
 - Press `z` to fold files directly in a patch, including newly added files.
+  Folded files show the same row as in the file summary, and `▼` marks the
+  header of each unfolded file.
 
 ## 1.3.0 - 2026-12-13
 
