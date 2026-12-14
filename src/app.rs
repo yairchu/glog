@@ -2992,11 +2992,14 @@ impl App {
 
     /// Whether patch view folds `file` into the same summary row as stat mode.
     fn folded_patch(&self, file: &FileSection) -> bool {
-        !self.show_stat
-            && file.submodule.is_none()
-            && (self.collapsed_patches.contains(&file.key)
-                || (self.raw_untracked_files.contains(&file.key)
-                    && !self.expanded_folds.contains(&file.key)))
+        if self.show_stat || file.submodule.is_some() {
+            false
+        } else if self.raw_untracked_files.contains(&file.key) {
+            // Untracked files start folded and keep their own fold state.
+            !self.expanded_folds.contains(&file.key)
+        } else {
+            self.collapsed_patches.contains(&file.key)
+        }
     }
 
     /// Whether `file` shows a summary row whose statistics need counting.
