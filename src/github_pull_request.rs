@@ -100,9 +100,14 @@ fn resolve(
     repository: Option<&git::Repository>,
     cancel: &git::Cancel,
 ) -> Result<(String, PullRequest), String> {
-    let pull = pull_request(&endpoint(url, number)?, number, cancel)?;
-    if pull.merged_as(merge) {
-        return Ok((url.to_owned(), pull));
+    let lookup = |candidate: &str| {
+        endpoint(candidate, number).and_then(|endpoint| pull_request(&endpoint, number, cancel))
+    };
+    // A fork usually has no PR with the number, so a failed lookup here
+    // mustn't stop the search; report it only if no other repository matches.
+    let origin = lookup(url);
+    if origin.as_ref().is_ok_and(|pull| pull.merged_as(merge)) {
+        return origin.map(|pull| (url.to_owned(), pull));
     }
     let upstreams = || -> Vec<String> {
         let Some(slug) = url.strip_prefix("https://github.com/") else {
@@ -138,9 +143,7 @@ fn resolve(
             continue;
         }
         // Another repository may have no such PR; that's just not a match.
-        let found = endpoint(&candidate, number)
-            .and_then(|endpoint| pull_request(&endpoint, number, cancel));
-        if let Ok(found) = found {
+        if let Ok(found) = lookup(&candidate) {
             if found.merged_as(merge) {
                 return Ok((candidate, found));
             }
@@ -148,7 +151,7 @@ fn resolve(
         tried.push(candidate);
     }
     cancel.check()?;
-    Ok((url.to_owned(), pull))
+    origin.map(|pull| (url.to_owned(), pull))
 }
 
 /// Check whether `commits` can succeed, reading only PR metadata.
@@ -388,14 +391,13 @@ esac
             format!(
                 r#"#!/bin/sh
 case "$*" in
-  'api repos/me/fork/pulls/7') echo '{{"merged": true, "merge_commit_sha": "{other}", "commits": 1}}' ;;
+  'api repos/me/fork/pulls/7') cat ../fork-pull 2>/dev/null || {{ echo 'HTTP 404: Not Found' >&2; exit 1; }} ;;
   'api repos/me/fork') cat ../fork ;;
   'api repos/org/proj/pulls/7') echo '{{"merged": true, "merge_commit_sha": "{squash}", "commits": 2}}' ;;
   'api --paginate --slurp repos/org/proj/pulls/7/commits?per_page=100') echo '[[{{"sha": "{first}"}}, {{"sha": "{second}"}}]]' ;;
   *) exit 1 ;;
 esac
-"#,
-                other = "b".repeat(40)
+"#
             ),
         )
         .unwrap();
@@ -421,6 +423,16 @@ esac
         fs::write(
             "../fork",
             format!(r#"{{"parent": {{"html_url": "{PROJECT}"}}}}"#),
+        )
+        .unwrap();
+        // The fork usually has no PR with the number.
+        assert_eq!(check(), (PROJECT.to_owned(), None));
+        fs::write(
+            "../fork-pull",
+            format!(
+                r#"{{"merged": true, "merge_commit_sha": "{}", "commits": 1}}"#,
+                "b".repeat(40)
+            ),
         )
         .unwrap();
         assert_eq!(check(), (PROJECT.to_owned(), None));
