@@ -562,13 +562,19 @@ esac
                         "#6".into(),
                         Some(crate::commit_links::Target::Url(format!("{FORK}/issues/6")))
                     ),
-                    ("Checking if #7 is an issue or a PR".into(), None)
+                    ("Checking if #7 is an issue or a PR".into(), None),
+                    (
+                        "Open issue #7 on GitHub".into(),
+                        Some(crate::commit_links::Target::Url(format!("{FORK}/issues/7")))
+                    )
                 ]
             );
             input::handle(Event::Key(KeyCode::Down.into()), &mut app);
             input::handle(Event::Key(KeyCode::Enter.into()), &mut app);
             assert!(app.checking_show_link() && !app.loading_message_link());
-            input::handle(Event::Key(KeyCode::Up.into()), &mut app);
+            input::handle(Event::Key(KeyCode::Down.into()), &mut app);
+            let pending = app.show_link_menu.as_ref().unwrap();
+            assert!(!pending.disabled(pending.selected));
             let deadline = Instant::now() + Duration::from_secs(10);
             while app.checking_show_link() {
                 assert!(Instant::now() < deadline, "checking the PR timed out");
@@ -576,7 +582,7 @@ esac
                 app.poll_show_link_menu();
             }
             let menu = app.show_link_menu.as_ref().unwrap();
-            assert_eq!(menu.selected, 0);
+            assert_eq!(menu.selected, 1);
             assert_eq!(
                 menu.options[1],
                 (

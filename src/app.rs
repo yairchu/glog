@@ -55,7 +55,7 @@ pub(crate) struct ShowLinkMenu {
 struct PullRequestCheck {
     option: usize,
     number: u64,
-    issue_url: Option<String>,
+    has_issue: bool,
     read: git::BackgroundRead<
         Result<Option<crate::github_pull_request::VerifiedPullRequest>, String>,
     >,
@@ -84,7 +84,7 @@ impl ShowLinkMenu {
         let PullRequestCheck {
             option,
             number,
-            issue_url,
+            has_issue,
             ..
         } = self.pull_request.take().unwrap();
         match result {
@@ -103,15 +103,17 @@ impl ShowLinkMenu {
                         }),
                     )
                 };
-                self.options.insert(
-                    option + 1,
-                    (
-                        format!("Open PR #{number} on GitHub"),
-                        Some(Target::Url(format!("{url}/pull/{number}"))),
-                    ),
+                let open = (
+                    format!("Open PR #{number} on GitHub"),
+                    Some(Target::Url(format!("{url}/pull/{number}"))),
                 );
-                if self.selected > option {
-                    self.selected += 1;
+                if has_issue {
+                    self.options[option + 1] = open;
+                } else {
+                    self.options.insert(option + 1, open);
+                    if self.selected > option {
+                        self.selected += 1;
+                    }
                 }
             }
             Ok(None) | Err(_) => {
@@ -120,17 +122,17 @@ impl ShowLinkMenu {
                 } else {
                     format!("Couldn’t verify PR #{number}")
                 };
-                self.options[option] = if let Some(url) = issue_url {
+                if has_issue {
+                    self.options.remove(option);
+                    if self.selected > option {
+                        self.selected -= 1;
+                    }
                     if result.is_err() {
                         *status = Some(reason);
                     }
-                    (
-                        format!("Open issue #{number} on GitHub"),
-                        Some(Target::Url(url)),
-                    )
                 } else {
-                    (reason, None)
-                };
+                    self.options[option] = (reason, None);
+                }
             }
         }
         true
@@ -4362,9 +4364,7 @@ impl App {
                     pull_request = Some(PullRequestCheck {
                         option: options.len(),
                         number,
-                        issue_url: issue_number
-                            .as_ref()
-                            .map(|issue| format!("{url}/issues/{issue}")),
+                        has_issue: issue_number.is_some(),
                         read: git::BackgroundRead::start(move |cancel| {
                             crate::github_pull_request::check(
                                 &url,
@@ -4377,6 +4377,12 @@ impl App {
                     });
                 }
                 options.push((format!("Checking if #{number} is an issue or a PR"), None));
+                if let Some(issue) = issue_number {
+                    options.push((
+                        format!("Open issue #{number} on GitHub"),
+                        Some(Target::Url(format!("{repository}/issues/{issue}"))),
+                    ));
+                }
             } else {
                 options.push((label, Some(target)));
             }
