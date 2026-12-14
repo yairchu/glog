@@ -61,7 +61,7 @@ pub(crate) fn read_concurrently<T: Sync, R: Send>(
 
 /// Detach a network command from the terminal, so prompts from ssh or
 /// credential helpers fail instead of drawing over the TUI and reading keys.
-pub(crate) fn without_terminal(command: &mut Command) -> &mut Command {
+fn without_terminal(command: &mut Command) -> &mut Command {
     command.env("GIT_TERMINAL_PROMPT", "0");
     #[cfg(unix)]
     {
@@ -675,10 +675,13 @@ fn read_log_sources_at(
 ) -> Result<(Vec<Commit>, HashSet<String>), String> {
     cancel.check()?;
     let mut command = log_command(user_args, repository)?;
-    if matches!(missing, Missing::Fail) {
-        without_terminal(&mut command).env("GIT_NO_LAZY_FETCH", "1");
+    let output = match missing {
+        Missing::Fetch => output_cancellable(&mut command, cancel),
+        Missing::Fail => {
+            output_without_terminal_cancellable(command.env("GIT_NO_LAZY_FETCH", "1"), cancel)
+        }
     }
-    let output = output_cancellable(&mut command, cancel).map_err(|error| {
+    .map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             "git executable not found".to_owned()
         } else {
@@ -757,7 +760,27 @@ pub struct Cancel(Arc<Mutex<Cancelled>>);
 #[derive(Default)]
 struct Cancelled {
     cancelled: bool,
-    child: Option<Child>,
+    child: Option<(Child, Termination)>,
+}
+
+#[derive(Clone, Copy)]
+enum Termination {
+    Child,
+    #[cfg(unix)]
+    ProcessGroup,
+}
+
+impl Termination {
+    fn kill(self, child: &mut Child) {
+        #[cfg(unix)]
+        if matches!(self, Self::ProcessGroup) {
+            // SAFETY: setsid made the unreaped child's PID its process group ID.
+            if unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) } == 0 {
+                return;
+            }
+        }
+        let _ = child.kill();
+    }
 }
 
 impl Cancel {
@@ -775,21 +798,25 @@ impl Cancel {
     pub fn cancel(&self) {
         let mut state = self.0.lock().unwrap();
         state.cancelled = true;
-        if let Some(child) = &mut state.child {
-            let _ = child.kill();
+        if let Some((child, termination)) = &mut state.child {
+            termination.kill(child);
         }
     }
 
-    fn register(&self, mut child: Child) {
+    fn register(&self, child: Child) {
+        self.register_with_termination(child, Termination::Child);
+    }
+
+    fn register_with_termination(&self, mut child: Child, termination: Termination) {
         let mut state = self.0.lock().unwrap();
         if state.cancelled {
-            let _ = child.kill();
+            termination.kill(&mut child);
         }
-        state.child = Some(child);
+        state.child = Some((child, termination));
     }
 
     fn take(&self) -> Option<Child> {
-        self.0.lock().unwrap().child.take()
+        self.0.lock().unwrap().child.take().map(|(child, _)| child)
     }
 }
 
@@ -2565,13 +2592,40 @@ pub(crate) fn read_output_cancellable(
     cancel: &Cancel,
     read_stdout: impl FnOnce(std::process::ChildStdout, &mut Vec<u8>) -> std::io::Result<usize>,
 ) -> std::io::Result<std::process::Output> {
+    read_output_with_termination(command, cancel, Termination::Child, read_stdout)
+}
+
+/// Run a Git command without prompting. On Unix, cancel its transport helpers
+/// along with Git so they close any inherited output pipes.
+pub(crate) fn output_without_terminal_cancellable(
+    command: &mut Command,
+    cancel: &Cancel,
+) -> std::io::Result<std::process::Output> {
+    #[cfg(unix)]
+    let termination = Termination::ProcessGroup;
+    #[cfg(not(unix))]
+    let termination = Termination::Child;
+    read_output_with_termination(
+        without_terminal(command),
+        cancel,
+        termination,
+        |mut stdout, output| stdout.read_to_end(output),
+    )
+}
+
+fn read_output_with_termination(
+    command: &mut Command,
+    cancel: &Cancel,
+    termination: Termination,
+    read_stdout: impl FnOnce(std::process::ChildStdout, &mut Vec<u8>) -> std::io::Result<usize>,
+) -> std::io::Result<std::process::Output> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
     let pipes = child.stdout.take().zip(child.stderr.take());
-    cancel.register(child);
+    cancel.register_with_termination(child, termination);
     let (stdout, mut stderr) = pipes.ok_or_else(|| std::io::Error::other("missing pipes"))?;
     std::thread::scope(|scope| {
         let errors = scope.spawn(move || {
@@ -2646,6 +2700,39 @@ pub(crate) mod tests {
             .status()
             .unwrap()
             .success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_a_detached_read_stops_helpers_holding_its_pipes() {
+        use std::time::{Duration, Instant};
+
+        let directory = TestDirectory::new();
+        let mut command = Command::new("sh");
+        command
+            .current_dir(directory.path())
+            .args(["-c", "sh -c 'touch ready; exec sleep 15' & wait"]);
+        let cancel = super::Cancel::default();
+        let worker_cancel = cancel.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = super::output_without_terminal_cancellable(&mut command, &worker_cancel);
+            send.send(result).ok();
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !directory.path().join("ready").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let started = directory.path().join("ready").exists();
+        cancel.cancel();
+        assert!(started, "helper did not start");
+        let output = receive
+            .recv_timeout(Duration::from_secs(5))
+            .expect("cancelled worker is still waiting on the helper's pipes")
+            .unwrap();
+        assert!(!output.status.success());
+        worker.join().unwrap();
     }
 
     #[test]

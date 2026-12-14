@@ -265,8 +265,8 @@ pub(crate) fn commits(
         .into_iter()
         .find(|(_, remote_url)| remote_url.eq_ignore_ascii_case(&url))
         .map_or_else(|| url.clone(), |(remote, _)| remote);
-    let output = git::output_cancellable(
-        git::without_terminal(&mut git::read_command_at(repository)).args([
+    let output = git::output_without_terminal_cancellable(
+        git::read_command_at(repository).args([
             "fetch",
             "--no-tags",
             "--no-prune",
