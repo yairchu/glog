@@ -6694,6 +6694,30 @@ mod tests {
     }
 
     #[test]
+    fn search_in_stat_view_keeps_the_match_revealed_in_patch_view() {
+        use crossterm::event::{Event, KeyCode, KeyEvent};
+
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Show;
+        app.show_text =
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-before\n+needle\n"
+                .into();
+        app.ensure_show_rows();
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text == "+needle")
+            .unwrap();
+        crate::input::handle(Event::Key(KeyEvent::from(KeyCode::Char('z'))), &mut app);
+        app.toggle_show_stat();
+        app.search_input = Some("needle".into());
+        app.submit_search();
+        assert_eq!(app.show_rows[app.show_cursor].text, "+needle");
+        app.toggle_show_stat();
+        assert_eq!(app.show_rows[app.show_cursor].text, "+needle");
+    }
+
+    #[test]
     fn folded_patch_counts_words_outside_stat_view() {
         let mut app = App::new(Vec::new());
         app.mode = Mode::Show;
