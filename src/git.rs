@@ -771,6 +771,13 @@ enum Termination {
 }
 
 impl Termination {
+    fn detached() -> Self {
+        #[cfg(unix)]
+        return Self::ProcessGroup;
+        #[cfg(not(unix))]
+        return Self::Child;
+    }
+
     fn kill(self, child: &mut Child) {
         #[cfg(unix)]
         if matches!(self, Self::ProcessGroup) {
@@ -2577,6 +2584,21 @@ pub(crate) fn pipe_through_cancellable(
         .and_then(|(output, success)| success.then_some(output))
 }
 
+/// Read object metadata without letting older Git versions prompt during a lazy fetch.
+fn pipe_through_without_terminal_cancellable(
+    command: &mut Command,
+    input: &[u8],
+    cancel: &Cancel,
+) -> Option<Vec<u8>> {
+    pipe_through_with_termination(
+        without_terminal(command),
+        input,
+        cancel,
+        Termination::detached(),
+    )
+    .and_then(|(output, success)| success.then_some(output))
+}
+
 /// Like [`Command::output`] without input, but cancellable.
 pub(crate) fn output_cancellable(
     command: &mut Command,
@@ -2601,14 +2623,10 @@ pub(crate) fn output_without_terminal_cancellable(
     command: &mut Command,
     cancel: &Cancel,
 ) -> std::io::Result<std::process::Output> {
-    #[cfg(unix)]
-    let termination = Termination::ProcessGroup;
-    #[cfg(not(unix))]
-    let termination = Termination::Child;
     read_output_with_termination(
         without_terminal(command),
         cancel,
-        termination,
+        Termination::detached(),
         |mut stdout, output| stdout.read_to_end(output),
     )
 }
@@ -2656,6 +2674,15 @@ fn pipe_through_with_status(
     input: &[u8],
     cancel: &Cancel,
 ) -> Option<(Vec<u8>, bool)> {
+    pipe_through_with_termination(command, input, cancel, Termination::Child)
+}
+
+fn pipe_through_with_termination(
+    command: &mut Command,
+    input: &[u8],
+    cancel: &Cancel,
+    termination: Termination,
+) -> Option<(Vec<u8>, bool)> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2664,7 +2691,7 @@ fn pipe_through_with_status(
         .ok()?;
     let mut stdin = child.stdin.take()?;
     let mut stdout = child.stdout.take()?;
-    cancel.register(child);
+    cancel.register_with_termination(child, termination);
     std::thread::scope(|scope| {
         let writer = scope.spawn(move || stdin.write_all(input));
         let mut output = Vec::new();

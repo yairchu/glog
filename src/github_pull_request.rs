@@ -871,6 +871,23 @@ esac
         }
         let _prompt = RestorePrompt(env::var_os("GIT_TERMINAL_PROMPT"));
         env::remove_var("GIT_TERMINAL_PROMPT");
+        // Older Git can attempt a lazy fetch during the empty-commit checks.
+        // Inspect the Git processes themselves so the test works on newer Git too.
+        let git_wrapper = root.join("git");
+        fs::write(
+            &git_wrapper,
+            r#"#!/bin/sh
+case " $* " in
+    *' rev-list --no-walk=unsorted --stdin '*) echo "rev-list=$GIT_TERMINAL_PROMPT" >> ../object-reads ;;
+    *' cat-file --batch '*) echo "cat-file=$GIT_TERMINAL_PROMPT" >> ../object-reads ;;
+esac
+PATH=${PATH#*:}
+export PATH
+exec git "$@"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&git_wrapper, fs::Permissions::from_mode(0o755)).unwrap();
         press(&mut app, KeyCode::Enter);
         assert!(app.loading_message_link());
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -881,6 +898,10 @@ esac
         assert_eq!(app.mode, Mode::Log, "{:?}", app.message());
         // Missing commits are fetched only without a terminal to prompt on.
         assert_eq!(fs::read_to_string("../fetches").unwrap(), "prompt=0\n");
+        assert_eq!(
+            fs::read_to_string("../object-reads").unwrap(),
+            "rev-list=0\ncat-file=0\n"
+        );
         assert_eq!(
             app.commits
                 .iter()
