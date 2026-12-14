@@ -2943,10 +2943,24 @@ impl App {
         )
     }
 
+    /// Whether patch view folds `file` into the same summary row as stat mode.
+    fn folded_patch(&self, file: &FileSection) -> bool {
+        !self.show_stat
+            && file.submodule.is_none()
+            && (self.collapsed_patches.contains(&file.key)
+                || (self.raw_untracked_files.contains(&file.key)
+                    && !self.expanded_folds.contains(&file.key)))
+    }
+
+    /// Whether `file` shows a summary row whose statistics need counting.
+    fn summarized(&self, file: &FileSection) -> bool {
+        !self.file_filters.hides(file) && (self.show_stat || self.folded_patch(file))
+    }
+
     fn rebuild_show_rows(&mut self) {
         self.visible_show_paths.clear();
         self.show_rows_stat = self.show_stat;
-        if self.code_stats && self.show_stat && !self.code_counts.counting() {
+        if self.code_stats && !self.code_counts.counting() {
             let repository = self
                 .show_repository()
                 .cloned()
@@ -2956,9 +2970,7 @@ impl App {
             let pending: Vec<_> = self
                 .show_files
                 .iter()
-                .filter(|file| {
-                    self.code_counts.missing(&file.key) && !self.file_filters.hides(file)
-                })
+                .filter(|file| self.code_counts.missing(&file.key) && self.summarized(file))
                 .collect();
             if let (Some(repository), false) = (repository, pending.is_empty()) {
                 let lines: Vec<_> = self.show_text.lines().collect();
@@ -2990,16 +3002,11 @@ impl App {
             }
         }
         let lines: Vec<_> = self.show_text.lines().collect();
-        if self.show_stat
-            && self.stat_unit != crate::diff_stats::Unit::Lines
-            && !self.text_counts.counting()
-        {
+        if self.stat_unit != crate::diff_stats::Unit::Lines && !self.text_counts.counting() {
             let (keys, patches): (Vec<_>, Vec<_>) = self
                 .show_files
                 .iter()
-                .filter(|file| {
-                    !self.file_filters.hides(file) && self.text_counts.missing(&file.key)
-                })
+                .filter(|file| self.text_counts.missing(&file.key) && self.summarized(file))
                 .map(|file| {
                     let patch = (file.submodule.is_none()
                         && file.lazy_untracked_path.is_none()
@@ -3095,12 +3102,7 @@ impl App {
                     continue;
                 }
             }
-            // Patch view folds files into the same summary rows as stat mode.
-            let folded_patch = !self.show_stat
-                && file.submodule.is_none()
-                && (self.collapsed_patches.contains(&file.key)
-                    || (self.raw_untracked_files.contains(&file.key)
-                        && !self.expanded_folds.contains(&file.key)));
+            let folded_patch = self.folded_patch(file);
             if self.show_stat || file.submodule.is_some() || folded_patch {
                 let expanded = !folded_patch && self.expanded_folds.contains(&file.key);
                 let detail = if let Some((old, new)) = &file.submodule {
@@ -6583,6 +6585,27 @@ mod tests {
             app.submit_search();
             assert!(app.show_rows[app.show_cursor].text.contains(body));
         }
+    }
+
+    #[test]
+    fn folded_patch_counts_words_outside_stat_view() {
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Show;
+        app.set_stat_unit(crate::diff_stats::Unit::Words);
+        app.show_text = "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-one two\n+one two three\n".into();
+        app.ensure_show_rows();
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text.contains("three"))
+            .unwrap();
+        app.toggle_show_file();
+        app.settle_code_counts();
+        let folded = &app.show_rows[app.show_cursor];
+        assert!(
+            folded.folded && !folded.text.contains("counting"),
+            "{folded:?}"
+        );
     }
 
     #[test]
