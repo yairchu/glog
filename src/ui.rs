@@ -369,10 +369,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         let items: Vec<_> = menu
             .options
             .iter()
-            .map(|(label, _)| {
-                ListItem::new(Line::from(ansi::display_spans(vec![Span::raw(
+            .enumerate()
+            .map(|(index, (label, _))| {
+                let item = ListItem::new(Line::from(ansi::display_spans(vec![Span::raw(
                     label.clone(),
-                )])))
+                )])));
+                if menu.disabled(index) {
+                    item.style(Style::default().fg(Color::DarkGray))
+                } else {
+                    item
+                }
             })
             .collect();
         let width = items.iter().map(ListItem::width).max().unwrap_or(0) + 4;

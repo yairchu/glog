@@ -15,6 +15,73 @@ struct Revision {
     sha: String,
 }
 
+/// Why a pull request's original commits can't be browsed from a commit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Unbrowsable {
+    NotMergedHere,
+    SingleCommit,
+    TooManyCommits,
+}
+
+impl Unbrowsable {
+    /// A short reason, shown beside the greyed-out menu option.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::NotMergedHere => "not merged as this commit",
+            Self::SingleCommit => "single commit",
+            Self::TooManyCommits => "over 250 commits",
+        }
+    }
+
+    fn error(self, number: u64) -> String {
+        match self {
+            Self::NotMergedHere => format!("This commit is not the merge result of PR #{number}"),
+            Self::SingleCommit => format!("PR #{number} has no individual commits to expand"),
+            // GitHub's pull request commits endpoint serves at most 250 commits.
+            Self::TooManyCommits => {
+                format!("PR #{number} exceeds GitHub's 250-commit listing limit")
+            }
+        }
+    }
+}
+
+impl PullRequest {
+    fn unbrowsable(&self, merge: &str) -> Option<Unbrowsable> {
+        if !self.merged || self.merge_commit_sha.as_deref() != Some(merge) {
+            Some(Unbrowsable::NotMergedHere)
+        } else if self.commits < 2 {
+            Some(Unbrowsable::SingleCommit)
+        } else if self.commits > 250 {
+            Some(Unbrowsable::TooManyCommits)
+        } else {
+            None
+        }
+    }
+}
+
+fn endpoint(url: &str, number: u64) -> Result<String, String> {
+    let slug = url
+        .strip_prefix("https://github.com/")
+        .ok_or("Expected a GitHub repository")?;
+    Ok(format!("repos/{slug}/pulls/{number}"))
+}
+
+fn pull_request(endpoint: &str, number: u64, cancel: &git::Cancel) -> Result<PullRequest, String> {
+    let response = crate::github_search::run(Command::new("gh").args(["api", endpoint]), cancel)?;
+    serde_json::from_slice(&response)
+        .map_err(|error| format!("Could not read PR #{number}: {error}"))
+}
+
+/// Check whether `commits` can succeed, reading only the PR's metadata.
+pub(crate) fn unbrowsable(
+    url: &str,
+    number: u64,
+    merge: &str,
+    cancel: &git::Cancel,
+) -> Result<Option<Unbrowsable>, String> {
+    Ok(pull_request(&endpoint(url, number)?, number, cancel)?.unbrowsable(merge))
+}
+
 pub(crate) fn commits(
     url: &str,
     number: u64,
@@ -22,26 +89,10 @@ pub(crate) fn commits(
     repository: Option<&git::Repository>,
     cancel: &git::Cancel,
 ) -> Result<Vec<git::Commit>, String> {
-    let slug = url
-        .strip_prefix("https://github.com/")
-        .ok_or("Expected a GitHub repository")?;
-    let endpoint = format!("repos/{slug}/pulls/{number}");
-    let response = crate::github_search::run(Command::new("gh").args(["api", &endpoint]), cancel)?;
-    let pull: PullRequest = serde_json::from_slice(&response)
-        .map_err(|error| format!("Could not read PR #{number}: {error}"))?;
-    if !pull.merged || pull.merge_commit_sha.as_deref() != Some(merge) {
-        return Err(format!(
-            "This commit is not the merge result of PR #{number}"
-        ));
-    }
-    if pull.commits < 2 {
-        return Err(format!("PR #{number} has no individual commits to expand"));
-    }
-    // GitHub's pull request commits endpoint serves at most 250 commits.
-    if pull.commits > 250 {
-        return Err(format!(
-            "PR #{number} exceeds GitHub's 250-commit listing limit"
-        ));
+    let endpoint = endpoint(url, number)?;
+    let pull = pull_request(&endpoint, number, cancel)?;
+    if let Some(reason) = pull.unbrowsable(merge) {
+        return Err(reason.error(number));
     }
     let response = crate::github_search::run(
         Command::new("gh").args([
@@ -191,17 +242,17 @@ mod tests {
             .is_ok_and(|status| !status.success()));
         let refs = git(&["show-ref"]);
         let fetch_head = fs::read(".git/FETCH_HEAD").ok();
-        let metadata = |hash: &str| {
+        let metadata = |hash: &str, commits: usize| {
             fs::write(
                 "../metadata",
                 serde_json::json!({
-                    "merged": true, "merge_commit_sha": hash, "commits": 2
+                    "merged": true, "merge_commit_sha": hash, "commits": commits
                 })
                 .to_string(),
             )
             .unwrap();
         };
-        metadata(&first);
+        metadata(&squash, 1);
         fs::write(
             "../commits",
             serde_json::json!([[{"sha": first}], [{"sha": second}]]).to_string(),
@@ -261,32 +312,44 @@ esac
         assert_eq!(app.show_link_menu.as_ref().unwrap().options.len(), 2);
         press(&mut app, KeyCode::Esc);
 
-        let open = |app: &mut crate::app::App| {
+        let open_menu = |app: &mut crate::app::App| {
             press(app, KeyCode::Enter);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while app.checking_show_link() {
+                assert!(Instant::now() < deadline, "checking the PR timed out");
+                std::thread::sleep(Duration::from_millis(5));
+                app.poll_show_link_menu();
+            }
             let menu = app.show_link_menu.as_ref().unwrap();
-            assert_eq!(menu.options.len(), 2);
-            assert_eq!(menu.options[menu.selected].0, "Browse PR #123456 commits");
+            assert_eq!(menu.selected, 0);
             assert_eq!(
                 menu.options[1].1,
                 crate::commit_links::Target::Url(format!("{URL}/pull/123456"))
             );
-            press(app, KeyCode::Enter);
-            assert!(app.loading_message_link());
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !app.poll_message_link() {
-                assert!(Instant::now() < deadline, "loading PR commits timed out");
-                std::thread::sleep(Duration::from_millis(5));
-            }
         };
-        open(&mut app);
-        assert_eq!(app.mode, Mode::Show);
-        assert!(app
-            .message()
-            .unwrap_or_default()
-            .contains("not the merge result"));
+        open_menu(&mut app);
+        let menu = app.show_link_menu.as_ref().unwrap();
+        assert!(menu.disabled(0));
+        assert_eq!(
+            menu.options[0].0,
+            "Browse PR #123456 commits (single commit)"
+        );
+        press(&mut app, KeyCode::Enter);
+        assert!(app.show_link_menu.is_some() && !app.loading_message_link());
+        press(&mut app, KeyCode::Esc);
 
-        metadata(&squash);
-        open(&mut app);
+        metadata(&squash, 2);
+        open_menu(&mut app);
+        let menu = app.show_link_menu.as_ref().unwrap();
+        assert!(!menu.disabled(0));
+        assert_eq!(menu.options[0].0, "Browse PR #123456 commits");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.loading_message_link());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.poll_message_link() {
+            assert!(Instant::now() < deadline, "loading PR commits timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(app.mode, Mode::Log, "{:?}", app.message());
         assert_eq!(
             app.commits

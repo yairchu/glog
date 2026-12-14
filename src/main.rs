@@ -468,6 +468,7 @@ fn run<B: ratatui::backend::Backend>(
         changed |= app.images.poll();
         changed |= app.poll_github_file();
         changed |= app.poll_message_link();
+        changed |= app.poll_show_link_menu();
         changed |= app.poll_hunk_search();
         changed |= app.poll_editor_diagnosis();
         if let Some(view) = &mut app.grep_view {
@@ -514,6 +515,7 @@ fn run<B: ratatui::backend::Backend>(
         } else if app.opening_reflog()
             || app.loading_command()
             || app.loading_message_link()
+            || app.checking_show_link()
             || app.diagnosing_editor_path()
             || app.keyboard_layout_hint.is_some_and(|hint| hint.flashing)
         {
