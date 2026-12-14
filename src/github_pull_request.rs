@@ -147,21 +147,19 @@ pub(crate) fn commits(
     // The PR head ref can survive deletion of its source branch.
     // Use the configured remote for authentication without updating refs.
     let output = git::output_cancellable(
-        git::read_command_at(repository)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args([
-                "fetch",
-                "--no-tags",
-                "--no-prune",
-                "--no-prune-tags",
-                "--no-write-fetch-head",
-                "--no-auto-maintenance",
-                "--no-recurse-submodules",
-                "--refmap=",
-                "--",
-                &remote,
-                &format!("refs/pull/{number}/head"),
-            ]),
+        git::without_terminal(&mut git::read_command_at(repository)).args([
+            "fetch",
+            "--no-tags",
+            "--no-prune",
+            "--no-prune-tags",
+            "--no-write-fetch-head",
+            "--no-auto-maintenance",
+            "--no-recurse-submodules",
+            "--refmap=",
+            "--",
+            &remote,
+            &format!("refs/pull/{number}/head"),
+        ]),
         cancel,
     )
     .map_err(|error| format!("Could not fetch PR #{number}: {error}"))?;

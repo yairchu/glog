@@ -59,6 +59,26 @@ pub(crate) fn read_concurrently<T: Sync, R: Send>(
     })
 }
 
+/// Detach a network command from the terminal, so prompts from ssh or
+/// credential helpers fail instead of drawing over the TUI and reading keys.
+pub(crate) fn without_terminal(command: &mut Command) -> &mut Command {
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is async-signal-safe and touches no parent state.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    command
+}
+
 /// Build a reader for an explicitly selected repository without changing process state.
 pub(crate) fn read_command_at(repository: Option<&Repository>) -> Command {
     match repository {
@@ -2568,6 +2588,17 @@ pub(crate) fn stderr_message(prefix: &str, stderr: &[u8]) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn commands_without_terminal_cannot_prompt_on_it() {
+        let mut probe = Command::new("sh");
+        probe.args(["-c", ": </dev/tty"]);
+        assert!(!super::without_terminal(&mut probe)
+            .status()
+            .unwrap()
+            .success());
+    }
+
     #[test]
     fn delta_highlighting_disables_terminal_queries_when_supported() {
         let Ok(help) = Command::new("delta").arg("--help").output() else {

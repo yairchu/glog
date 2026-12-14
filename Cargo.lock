@@ -350,6 +350,7 @@ dependencies = [
  "crossterm",
  "editor-command",
  "image",
+ "libc",
  "mezura-core",
  "pulldown-cmark",
  "ratatui",
