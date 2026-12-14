@@ -55,6 +55,7 @@ pub(crate) struct ShowLinkMenu {
 struct PullRequestCheck {
     option: usize,
     number: u64,
+    issue_url: Option<String>,
     read: git::BackgroundRead<
         Result<Option<crate::github_pull_request::VerifiedPullRequest>, String>,
     >,
@@ -78,8 +79,12 @@ impl ShowLinkMenu {
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("PR check stopped".into()),
         };
-        let (option, number) = (check.option, check.number);
-        self.pull_request = None;
+        let PullRequestCheck {
+            option,
+            number,
+            issue_url,
+            ..
+        } = self.pull_request.take().unwrap();
         match result {
             Ok(Some(pr)) => {
                 let url = pr.repository;
@@ -92,12 +97,23 @@ impl ShowLinkMenu {
                     self.options[option].1 = Some(crate::commit_links::Target::PullRequest {
                         repository: url,
                         number,
+                        issue_number: None,
                     });
                 }
             }
             Ok(None) => {
                 self.disable(option, "no matching PR found");
-                self.disable(option + 1, "no matching PR found");
+                if let Some(url) = issue_url {
+                    self.options[option + 1] = (
+                        format!("Open issue #{number} on GitHub"),
+                        Some(crate::commit_links::Target::Url(url)),
+                    );
+                    if self.selected == option {
+                        self.selected = option + 1;
+                    }
+                } else {
+                    self.disable(option + 1, "no matching PR found");
+                }
             }
             Err(_) => self.disable(option + 1, "couldn’t verify PR"),
         }
@@ -4323,13 +4339,21 @@ impl App {
             {
                 continue;
             }
-            if let Target::PullRequest { repository, number } = &target {
+            if let Target::PullRequest {
+                repository,
+                number,
+                issue_number,
+            } = &target
+            {
                 if let Some(commit) = self.commits.get(self.selected) {
                     let (url, number, merge) = (repository.clone(), *number, commit.hash.clone());
                     let local = self.repository.clone();
                     pull_request = Some(PullRequestCheck {
                         option: options.len(),
                         number,
+                        issue_url: issue_number
+                            .as_ref()
+                            .map(|issue| format!("{url}/issues/{issue}")),
                         read: git::BackgroundRead::start(move |cancel| {
                             crate::github_pull_request::check(
                                 &url,
@@ -4423,7 +4447,9 @@ impl App {
                     },
                 );
             }
-            Target::PullRequest { repository, number } => {
+            Target::PullRequest {
+                repository, number, ..
+            } => {
                 let url = repository.clone();
                 let number = *number;
                 self.load_message_link(

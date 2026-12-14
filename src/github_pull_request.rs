@@ -532,6 +532,33 @@ esac
         let merge = "a".repeat(40);
         let cancel = git::Cancel::default();
         assert_eq!(super::check(FORK, 7, &merge, None, &cancel), Ok(None));
+
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", FORK]);
+        git(&["commit", "--allow-empty", "-qm", "Fix the parser (#7)"]);
+        let mut app = git::load_show_app(&["HEAD".into()]).unwrap();
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.text.contains("Fix the parser"))
+            .unwrap();
+        input::handle(Event::Key(KeyCode::Enter.into()), &mut app);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.checking_show_link() {
+            assert!(Instant::now() < deadline, "checking the PR timed out");
+            std::thread::sleep(Duration::from_millis(5));
+            app.poll_show_link_menu();
+        }
+        let menu = app.show_link_menu.as_ref().unwrap();
+        assert!(menu.disabled(0));
+        assert_eq!(menu.selected, 1);
+        assert_eq!(
+            menu.options[1],
+            (
+                "Open issue #7 on GitHub".to_owned(),
+                Some(crate::commit_links::Target::Url(format!("{FORK}/issues/7")))
+            )
+        );
     }
 
     #[test]
