@@ -4521,6 +4521,8 @@ impl App {
             if target.history == History::Log {
                 self.prepare_followed(&mut target);
                 target.refresh_log_folds();
+                // Filters carried over may hide the newest commit.
+                target.top();
             }
             target
         });
