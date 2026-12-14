@@ -29,7 +29,6 @@ struct Upstream {
 /// Why a pull request's original commits can't be browsed from a commit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Unbrowsable {
-    NotMergedHere,
     SingleCommit,
     TooManyCommits,
 }
@@ -38,7 +37,6 @@ impl Unbrowsable {
     /// A short reason, shown beside the greyed-out menu option.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::NotMergedHere => "not merged as this commit",
             Self::SingleCommit => "single commit",
             Self::TooManyCommits => "over 250 commits",
         }
@@ -46,7 +44,6 @@ impl Unbrowsable {
 
     fn error(self, number: u64) -> String {
         match self {
-            Self::NotMergedHere => format!("This commit is not the merge result of PR #{number}"),
             Self::SingleCommit => format!("PR #{number} has no individual commits to expand"),
             // GitHub's pull request commits endpoint serves at most 250 commits.
             Self::TooManyCommits => {
@@ -61,10 +58,8 @@ impl PullRequest {
         self.merged && self.merge_commit_sha.as_deref() == Some(merge)
     }
 
-    fn unbrowsable(&self, merge: &str) -> Option<Unbrowsable> {
-        if !self.merged_as(merge) {
-            Some(Unbrowsable::NotMergedHere)
-        } else if self.commits < 2 {
+    fn unbrowsable(&self) -> Option<Unbrowsable> {
+        if self.commits < 2 {
             Some(Unbrowsable::SingleCommit)
         } else if self.commits > 250 {
             Some(Unbrowsable::TooManyCommits)
@@ -81,97 +76,114 @@ fn endpoint(url: &str, number: u64) -> Result<String, String> {
     Ok(format!("repos/{slug}/pulls/{number}"))
 }
 
-fn pull_request(endpoint: &str, number: u64, cancel: &git::Cancel) -> Result<PullRequest, String> {
-    let response = crate::github_search::run(Command::new("gh").args(["api", endpoint]), cancel)?;
-    serde_json::from_slice(&response)
-        .map_err(|error| format!("Could not read PR #{number}: {error}"))
+fn metadata<T: serde::de::DeserializeOwned>(
+    endpoint: &str,
+    cancel: &git::Cancel,
+) -> Result<Option<T>, String> {
+    let output = crate::github_search::gh_output(
+        Command::new("gh").args(["api", "--include", endpoint]),
+        cancel,
+    )?;
+    let response = String::from_utf8_lossy(&output.stdout);
+    let status = response.lines().next().and_then(|line| {
+        let mut fields = line.split_ascii_whitespace();
+        fields.next()?.starts_with("HTTP/").then_some(())?;
+        fields.next()
+    });
+    if status == Some("404") {
+        return Ok(None);
+    }
+    if !output.status.success() {
+        return Err(git::stderr_message("GitHub request failed", &output.stderr));
+    }
+    // gh prints the status line with LF and the headers with CRLF.
+    let body = response
+        .split_once("\n\r\n")
+        .or_else(|| response.split_once("\n\n"))
+        .map(|(_, body)| body)
+        .ok_or_else(|| format!("Missing GitHub response headers for {endpoint}"))?;
+    serde_json::from_str(body)
+        .map(Some)
+        .map_err(|error| format!("Could not read GitHub metadata for {endpoint}: {error}"))
 }
 
-/// Find the repository whose PR `number` was merged as `merge`.
-///
-/// A squash subject's number refers to the repository that merged it, which
-/// differs from `url` when origin is a fork. Try `url`, then the repositories
-/// it was forked from, then the other GitHub remotes. If none merged the PR
-/// as `merge`, keep `url` and its PR, or the first repository that has the PR
-/// when `url` doesn't.
+/// Find the repository whose PR was merged as this commit. A verified match
+/// takes precedence over errors from other candidates. Without a match,
+/// any failed lookup leaves the result unverified.
 fn resolve(
     url: &str,
     number: u64,
     merge: &str,
     repository: Option<&git::Repository>,
     cancel: &git::Cancel,
-) -> Result<(String, PullRequest), String> {
-    let lookup = |candidate: &str| {
-        endpoint(candidate, number).and_then(|endpoint| pull_request(&endpoint, number, cancel))
+) -> Result<Option<(String, PullRequest)>, String> {
+    let lookup = |candidate: &str| metadata::<PullRequest>(&endpoint(candidate, number)?, cancel);
+    let mut failure = None;
+    let mut matching_pull = |candidate: &str| match lookup(candidate) {
+        Ok(pull) => pull.filter(|pull| pull.merged_as(merge)),
+        Err(error) => {
+            failure.get_or_insert(error);
+            None
+        }
     };
-    // A fork usually has no PR with the number, so a failed lookup here
-    // mustn't stop the search; report it only if no other repository matches.
-    let origin = lookup(url);
-    if origin.as_ref().is_ok_and(|pull| pull.merged_as(merge)) {
-        return origin.map(|pull| (url.to_owned(), pull));
+    if let Some(pull) = matching_pull(url) {
+        return Ok(Some((url.to_owned(), pull)));
     }
-    let upstreams = || -> Vec<String> {
-        let Some(slug) = url.strip_prefix("https://github.com/") else {
-            return Vec::new();
-        };
-        crate::github_search::run(
-            Command::new("gh").args(["api", &format!("repos/{slug}")]),
-            cancel,
-        )
+
+    let slug = url
+        .strip_prefix("https://github.com/")
+        .ok_or("Expected a GitHub repository")?;
+    let upstream = metadata::<Repository>(&format!("repos/{slug}"), cancel);
+    let candidates = upstream
+        .as_ref()
         .ok()
-        .and_then(|response| serde_json::from_slice::<Repository>(&response).ok())
-        .map(|fork| {
-            [fork.parent, fork.source]
+        .and_then(Option::as_ref)
+        .into_iter()
+        .flat_map(|fork| [&fork.parent, &fork.source].into_iter().flatten())
+        .map(|upstream| upstream.html_url.clone())
+        .chain(
+            git::github_remotes_at(repository)
                 .into_iter()
-                .flatten()
-                .map(|upstream| upstream.html_url)
-                .collect()
-        })
-        .unwrap_or_default()
-    };
-    let remotes = || {
-        git::github_remotes_at(repository)
-            .into_iter()
-            .map(|(_, url)| url)
-    };
-    let mut tried = vec![url.to_owned()];
-    let mut fallback = origin.map(|pull| (url.to_owned(), pull));
-    for candidate in upstreams().into_iter().chain(remotes()) {
+                .map(|(_, url)| url),
+        );
+    let mut tried = std::collections::HashSet::from([url.to_ascii_lowercase()]);
+    for candidate in candidates {
         cancel.check()?;
-        if tried
-            .iter()
-            .any(|seen| seen.eq_ignore_ascii_case(&candidate))
-        {
-            continue;
-        }
-        // Another repository may have no such PR; that's just not a match.
-        if let Ok(found) = lookup(&candidate) {
-            if found.merged_as(merge) {
-                return Ok((candidate, found));
-            }
-            // Without the PR in origin, report the first repository that has it.
-            if fallback.is_err() {
-                fallback = Ok((candidate.clone(), found));
+        if tried.insert(candidate.to_ascii_lowercase()) {
+            if let Some(pull) = matching_pull(&candidate) {
+                return Ok(Some((candidate, pull)));
             }
         }
-        tried.push(candidate);
     }
     cancel.check()?;
-    fallback
+    match failure.or_else(|| upstream.err()) {
+        Some(error) => Err(error),
+        None => Ok(None),
+    }
 }
 
-/// Check whether `commits` can succeed, reading only PR metadata.
-/// Return the repository that merged the PR, as `resolve` finds it.
-pub(crate) fn unbrowsable(
+#[derive(Debug, PartialEq)]
+pub(crate) struct VerifiedPullRequest {
+    pub repository: String,
+    pub unbrowsable: Option<Unbrowsable>,
+}
+
+/// Verify the PR and report whether its original commits can be browsed.
+pub(crate) fn check(
     url: &str,
     number: u64,
     merge: &str,
     repository: Option<&git::Repository>,
     cancel: &git::Cancel,
-) -> Result<(String, Option<Unbrowsable>), String> {
-    let (url, pull) = resolve(url, number, merge, repository, cancel)?;
-    let reason = pull.unbrowsable(merge);
-    Ok((url, reason))
+) -> Result<Option<VerifiedPullRequest>, String> {
+    Ok(
+        resolve(url, number, merge, repository, cancel)?.map(|(repository, pull)| {
+            VerifiedPullRequest {
+                repository,
+                unbrowsable: pull.unbrowsable(),
+            }
+        }),
+    )
 }
 
 /// Load the PR's original commits, with the repository that merged it.
@@ -182,9 +194,10 @@ pub(crate) fn commits(
     repository: Option<&git::Repository>,
     cancel: &git::Cancel,
 ) -> Result<(String, Vec<git::Commit>), String> {
-    let (url, pull) = resolve(url, number, merge, repository, cancel)?;
+    let (url, pull) = resolve(url, number, merge, repository, cancel)?
+        .ok_or_else(|| format!("No matching PR #{number} found for this commit"))?;
     let endpoint = endpoint(&url, number)?;
-    if let Some(reason) = pull.unbrowsable(merge) {
+    if let Some(reason) = pull.unbrowsable() {
         return Err(reason.error(number));
     }
     let response = crate::github_search::run(
@@ -318,7 +331,7 @@ mod tests {
             format!(
                 r#"#!/bin/sh
 case "$*" in
-  'api repos/example/glog-fixture/pulls/7') echo '{{"merged": true, "merge_commit_sha": "{merge}", "commits": 2}}' ;;
+  'api --include repos/example/glog-fixture/pulls/7') printf 'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n'; echo '{{"merged": true, "merge_commit_sha": "{merge}", "commits": 2}}' ;;
   *--slurp*) echo 'unknown flag: --slurp' >&2; exit 1 ;;
   *) exit 1 ;;
 esac
@@ -397,9 +410,9 @@ esac
             format!(
                 r#"#!/bin/sh
 case "$*" in
-  'api repos/me/fork/pulls/7') cat ../fork-pull 2>/dev/null || {{ echo 'HTTP 404: Not Found' >&2; exit 1; }} ;;
-  'api repos/me/fork') cat ../fork ;;
-  'api repos/org/proj/pulls/7') echo '{{"merged": true, "merge_commit_sha": "{squash}", "commits": 2}}' ;;
+  'api --include repos/me/fork/pulls/7') if test -f ../fork-pull; then printf 'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n'; cat ../fork-pull; else printf 'HTTP/2 404 Not Found\n\n'; exit 1; fi ;;
+  'api --include repos/me/fork') printf 'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n'; cat ../fork ;;
+  'api --include repos/org/proj/pulls/7') printf 'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n'; echo '{{"merged": true, "merge_commit_sha": "{squash}", "commits": 2}}' ;;
   'api --paginate --slurp repos/org/proj/pulls/7/commits?per_page=100') echo '[[{{"sha": "{first}"}}, {{"sha": "{second}"}}]]' ;;
   *) exit 1 ;;
 esac
@@ -424,7 +437,7 @@ esac
             .unwrap(),
         );
         let cancel = git::Cancel::default();
-        let check = || super::unbrowsable(FORK, 7, &squash, None, &cancel).unwrap();
+        let check = || super::check(FORK, 7, &squash, None, &cancel).unwrap();
 
         fs::write(
             "../fork",
@@ -432,7 +445,13 @@ esac
         )
         .unwrap();
         // The fork usually has no PR with the number.
-        assert_eq!(check(), (PROJECT.to_owned(), None));
+        assert_eq!(
+            check(),
+            Some(super::VerifiedPullRequest {
+                repository: PROJECT.to_owned(),
+                unbrowsable: None
+            })
+        );
         fs::write(
             "../fork-pull",
             format!(
@@ -441,7 +460,13 @@ esac
             ),
         )
         .unwrap();
-        assert_eq!(check(), (PROJECT.to_owned(), None));
+        assert_eq!(
+            check(),
+            Some(super::VerifiedPullRequest {
+                repository: PROJECT.to_owned(),
+                unbrowsable: None
+            })
+        );
         let (url, commits) = super::commits(FORK, 7, &squash, None, &cancel).unwrap();
         assert_eq!(url, PROJECT);
         assert_eq!(
@@ -453,16 +478,19 @@ esac
         );
 
         fs::write("../fork", "{}").unwrap();
+        assert_eq!(check(), None);
+        git(&["remote", "add", "upstream", PROJECT]);
         assert_eq!(
             check(),
-            (FORK.to_owned(), Some(super::Unbrowsable::NotMergedHere))
+            Some(super::VerifiedPullRequest {
+                repository: PROJECT.to_owned(),
+                unbrowsable: None
+            })
         );
-        git(&["remote", "add", "upstream", PROJECT]);
-        assert_eq!(check(), (PROJECT.to_owned(), None));
     }
 
     #[test]
-    fn forks_without_the_pr_report_the_upstream_pr_merged_elsewhere() {
+    fn forks_without_the_pr_reject_an_upstream_pr_merged_elsewhere() {
         let directory = TestDirectory::new();
         let root = directory.path();
         let _cwd = CurrentDirGuard::enter(root);
@@ -474,9 +502,9 @@ esac
             format!(
                 r#"#!/bin/sh
 case "$*" in
-  'api repos/me/fork/pulls/7') echo 'HTTP 404: Not Found' >&2; exit 1 ;;
-  'api repos/me/fork') echo '{{"parent": {{"html_url": "{PROJECT}"}}}}' ;;
-  'api repos/org/proj/pulls/7') echo '{{"merged": true, "merge_commit_sha": "{}", "commits": 2}}' ;;
+  'api --include repos/me/fork/pulls/7') printf 'HTTP/2 404 Not Found\n\n'; exit 1 ;;
+  'api --include repos/me/fork') printf 'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n'; echo '{{"parent": {{"html_url": "{PROJECT}"}}}}' ;;
+  'api --include repos/org/proj/pulls/7') printf 'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n'; echo '{{"merged": true, "merge_commit_sha": "{}", "commits": 2}}' ;;
   *) exit 1 ;;
 esac
 "#,
@@ -503,10 +531,7 @@ esac
 
         let merge = "a".repeat(40);
         let cancel = git::Cancel::default();
-        assert_eq!(
-            super::unbrowsable(FORK, 7, &merge, None, &cancel),
-            Ok((PROJECT.to_owned(), Some(super::Unbrowsable::NotMergedHere)))
-        );
+        assert_eq!(super::check(FORK, 7, &merge, None, &cancel), Ok(None));
     }
 
     #[test]
@@ -546,7 +571,7 @@ esac
             format!(
                 r#"#!/bin/sh
 case "$*" in
-  'api repos/example/glog-fixture/pulls/7') echo '{{"merged": true, "merge_commit_sha": "{squash}", "commits": 2}}' ;;
+  'api --include repos/example/glog-fixture/pulls/7') printf 'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n'; echo '{{"merged": true, "merge_commit_sha": "{squash}", "commits": 2}}' ;;
   *--slurp*) echo '[[{{"sha": "{first}"}}, {{"sha": "{second}"}}]]' ;;
   *) exit 1 ;;
 esac
@@ -669,7 +694,10 @@ esac
         let gh = root.join("gh");
         fs::write(&gh, r#"#!/bin/sh
 case "$*" in
-  'api repos/example/glog-fixture/pulls/123456') cat ../metadata ;;
+  'api --include repos/example/glog-fixture/pulls/123456')
+    if test -f ../metadata; then printf 'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n'; cat ../metadata
+    else printf 'HTTP/2 403 Forbidden\n\n'; echo 'rate limited' >&2; exit 1; fi ;;
+  'api --include repos/example/glog-fixture') printf 'HTTP/2.0 200 OK\n\r\n{}\n' ;;
   'api --paginate --slurp repos/example/glog-fixture/pulls/123456/commits?per_page=100') cat ../commits ;;
   *) exit 1 ;;
 esac
@@ -719,7 +747,9 @@ esac
             modifiers: KeyModifiers::NONE,
         });
         input::handle(click, &mut app);
-        assert_eq!(app.show_link_menu.as_ref().unwrap().options.len(), 2);
+        let menu = app.show_link_menu.as_ref().unwrap();
+        assert_eq!(menu.options.len(), 2);
+        assert!(menu.disabled(1));
         press(&mut app, KeyCode::Esc);
 
         let open_menu = |app: &mut crate::app::App| {
@@ -730,16 +760,35 @@ esac
                 std::thread::sleep(Duration::from_millis(5));
                 app.poll_show_link_menu();
             }
-            let menu = app.show_link_menu.as_ref().unwrap();
-            assert_eq!(menu.selected, 0);
-            assert_eq!(
-                menu.options[1].1,
-                crate::commit_links::Target::Url(format!("{URL}/pull/123456"))
-            );
+            assert_eq!(app.show_link_menu.as_ref().unwrap().selected, 0);
         };
+        metadata(&"0".repeat(squash.len()), 1);
         open_menu(&mut app);
         let menu = app.show_link_menu.as_ref().unwrap();
-        assert!(menu.disabled(0));
+        assert!(menu.disabled(0) && menu.disabled(1));
+        assert!(menu.options[1].0.contains("no matching PR found"));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.show_link_menu.is_some());
+        press(&mut app, KeyCode::Esc);
+
+        fs::remove_file("../metadata").unwrap();
+        open_menu(&mut app);
+        let menu = app.show_link_menu.as_ref().unwrap();
+        assert!(!menu.disabled(0) && menu.disabled(1));
+        assert!(menu.options[1].0.contains("couldn’t verify PR"));
+        press(&mut app, KeyCode::Esc);
+
+        metadata(&squash, 1);
+        open_menu(&mut app);
+        let menu = app.show_link_menu.as_ref().unwrap();
+        assert!(menu.disabled(0) && !menu.disabled(1));
+        assert_eq!(
+            menu.options[1].1,
+            Some(crate::commit_links::Target::Url(format!(
+                "{URL}/pull/123456"
+            )))
+        );
         assert_eq!(
             menu.options[0].0,
             "Browse PR #123456 commits (single commit)"

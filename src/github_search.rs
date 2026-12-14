@@ -156,7 +156,10 @@ fn search_command(args: &[String]) -> Result<Command, String> {
     Ok(command)
 }
 
-fn gh_output(command: &mut Command, cancel: &git::Cancel) -> Result<std::process::Output, String> {
+pub(crate) fn gh_output(
+    command: &mut Command,
+    cancel: &git::Cancel,
+) -> Result<std::process::Output, String> {
     cancel.check()?;
     let output = git::output_cancellable(
         command

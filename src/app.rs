@@ -46,66 +46,68 @@ impl ShowRow {
 }
 
 pub(crate) struct ShowLinkMenu {
-    pub options: Vec<(String, crate::commit_links::Target)>,
+    pub options: Vec<(String, Option<crate::commit_links::Target>)>,
     pub selected: usize,
     pull_request: Option<PullRequestCheck>,
 }
 
-/// Whether the menu's option to browse a PR's commits can succeed, checked
-/// while the menu is open.
-/// Checks the PR whose browse option is `option`; opening it follows next.
-enum PullRequestCheck {
-    Pending {
-        option: usize,
-        read:
-            git::BackgroundRead<Option<(String, Option<crate::github_pull_request::Unbrowsable>)>>,
-    },
-    Unbrowsable(usize),
+/// Check the PR whose browse option is `option`; opening it follows next.
+struct PullRequestCheck {
+    option: usize,
+    number: u64,
+    read: git::BackgroundRead<
+        Result<Option<crate::github_pull_request::VerifiedPullRequest>, String>,
+    >,
 }
 
 impl ShowLinkMenu {
-    /// Opening a PR waits for the check to find which repository merged it.
     pub(crate) fn disabled(&self, option: usize) -> bool {
-        match self.pull_request {
-            Some(PullRequestCheck::Unbrowsable(index)) => index == option,
-            Some(PullRequestCheck::Pending { option: index, .. }) => index + 1 == option,
-            None => false,
-        }
+        self.options[option].1.is_none()
     }
 
     fn checking(&self) -> bool {
-        matches!(self.pull_request, Some(PullRequestCheck::Pending { .. }))
+        self.pull_request.is_some()
     }
 
-    /// Point the PR's options at the repository that merged it, and grey out
-    /// browsing its commits once GitHub reports it would fail. Other
-    /// failures, such as a missing gh, leave browsing to report its error.
     fn poll(&mut self) -> bool {
-        let Some(PullRequestCheck::Pending { option, read }) = &self.pull_request else {
+        let Some(check) = &self.pull_request else {
             return false;
         };
-        let option = *option;
-        let result = match read.try_recv() {
+        let result = match check.read.try_recv() {
             Ok(result) => result,
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("PR check stopped".into()),
         };
+        let (option, number) = (check.option, check.number);
         self.pull_request = None;
-        let Some((url, reason)) = result else {
-            return true;
-        };
-        if let [(_, crate::commit_links::Target::PullRequest { repository, number }), (_, open), ..] =
-            &mut self.options[option..]
-        {
-            *open = crate::commit_links::Target::Url(format!("{url}/pull/{number}"));
-            *repository = url;
-        }
-        if let Some(reason) = reason {
-            let label = &mut self.options[option].0;
-            *label = format!("{label} ({})", reason.label());
-            self.pull_request = Some(PullRequestCheck::Unbrowsable(option));
+        match result {
+            Ok(Some(pr)) => {
+                let url = pr.repository;
+                self.options[option + 1].1 = Some(crate::commit_links::Target::Url(format!(
+                    "{url}/pull/{number}"
+                )));
+                if let Some(reason) = pr.unbrowsable {
+                    self.disable(option, reason.label());
+                } else {
+                    self.options[option].1 = Some(crate::commit_links::Target::PullRequest {
+                        repository: url,
+                        number,
+                    });
+                }
+            }
+            Ok(None) => {
+                self.disable(option, "no matching PR found");
+                self.disable(option + 1, "no matching PR found");
+            }
+            Err(_) => self.disable(option + 1, "couldn’t verify PR"),
         }
         true
+    }
+
+    fn disable(&mut self, option: usize, reason: &str) {
+        let (label, target) = &mut self.options[option];
+        *label = format!("{label} ({reason})");
+        *target = None;
     }
 }
 
@@ -4312,40 +4314,40 @@ impl App {
         use crate::commit_links::Target;
         // A new link choice supersedes a link still loading.
         self.cancel_message_link();
-        let mut options = Vec::new();
+        let mut options: Vec<(String, Option<Target>)> = Vec::new();
         let mut pull_request = None;
         for (label, target) in links {
-            if options.iter().any(|(_, existing)| existing == &target) {
+            if options
+                .iter()
+                .any(|(_, existing)| existing.as_ref() == Some(&target))
+            {
                 continue;
             }
             if let Target::PullRequest { repository, number } = &target {
                 if let Some(commit) = self.commits.get(self.selected) {
                     let (url, number, merge) = (repository.clone(), *number, commit.hash.clone());
                     let local = self.repository.clone();
-                    pull_request = Some(PullRequestCheck::Pending {
+                    pull_request = Some(PullRequestCheck {
                         option: options.len(),
+                        number,
                         read: git::BackgroundRead::start(move |cancel| {
-                            crate::github_pull_request::unbrowsable(
+                            crate::github_pull_request::check(
                                 &url,
                                 number,
                                 &merge,
                                 local.as_ref(),
                                 cancel,
                             )
-                            .ok()
                         }),
                     });
                 }
-                options.push((format!("Browse PR #{number} commits"), target.clone()));
-                options.push((
-                    format!("Open PR #{number} on GitHub"),
-                    Target::Url(format!("{repository}/pull/{number}")),
-                ));
+                options.push((format!("Browse PR #{number} commits"), Some(target.clone())));
+                options.push((format!("Open PR #{number} on GitHub"), None));
             } else {
-                options.push((label, target));
+                options.push((label, Some(target)));
             }
         }
-        if let [(_, target)] = options.as_slice() {
+        if let [(_, Some(target))] = options.as_slice() {
             self.follow_link(target);
         } else {
             self.show_link_menu = Some(ShowLinkMenu {
@@ -4357,15 +4359,13 @@ impl App {
     }
 
     pub(crate) fn select_show_link(&mut self) {
-        if self
+        if let Some(menu) = self
             .show_link_menu
-            .as_ref()
-            .is_some_and(|menu| menu.disabled(menu.selected))
+            .take_if(|menu| !menu.disabled(menu.selected))
         {
-            return;
-        }
-        if let Some(menu) = self.show_link_menu.take() {
-            self.follow_link(&menu.options[menu.selected].1);
+            if let Some(target) = &menu.options[menu.selected].1 {
+                self.follow_link(target);
+            }
         }
     }
 
