@@ -601,7 +601,7 @@ esac
         in_upstream(&["commit", "-qm", "first change"]);
         let first = in_upstream(&["rev-parse", "HEAD"]);
         fs::write(upstream.join("file.rs"), "fn first() {}\nfn second() {}\n").unwrap();
-        in_upstream(&["commit", "-qam", "second change"]);
+        in_upstream(&["commit", "-qam", "fixup! first change"]);
         let second = in_upstream(&["rev-parse", "HEAD"]);
         in_upstream(&["update-ref", "refs/pull/123456/head", &second]);
         in_upstream(&["switch", "-q", "main"]);
@@ -672,6 +672,7 @@ esac
         );
 
         let mut app = git::load_show_app(std::slice::from_ref(&squash)).unwrap();
+        app.log_format.toggle(crate::log_format::Field::Author);
         app.show_cursor = app
             .show_rows
             .iter()
@@ -746,6 +747,9 @@ esac
                 .collect::<Vec<_>>(),
             [&second, &first]
         );
+        // The PR Log keeps the Log's settings and lays out fixups.
+        assert!(!app.log_format.shows(crate::log_format::Field::Author));
+        assert!(app.fixup_label(0).is_some());
         press(&mut app, KeyCode::Enter);
         assert!(crate::ansi::plain(&app.show_text).contains("+fn second() {}"));
         press(&mut app, KeyCode::Esc);
