@@ -9,6 +9,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - Tab at the `:` prompt completes tracked files, one directory at a time, and
   branches and tags, such as in `:blame src/ma` or `:log main..top`.
+- Open a GitHub blame, file, or commit link in a local clone with `glog URL`, or
+  by pasting it at the `:` prompt.
 
 ## 1.4.0 - 2026-12-15
 

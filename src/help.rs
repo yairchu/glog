@@ -70,6 +70,7 @@ const OVERVIEW_HEAD: &str = "glog — an interactive git log and git show browse
 
 Usage: glog [git log arguments] [--] [pathspec...]
        glog <command> [arguments]
+       glog <GitHub blame, file, or commit URL>
 
 Commands:
 ";

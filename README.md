@@ -339,6 +339,9 @@ plain file view until one returns. The code is syntax-highlighted when
 [`delta`](#delta-and-color) is available. Dates default to `YYYY-MM-DD` in your local timezone. Git's
 `log.date` configuration is respected, and `--date=STYLE` overrides it.
 
+To open a blame, file, or commit linked from GitHub in your local clone, pass
+its URL: `glog https://github.com/OWNER/REPO/blame/main/src/main.rs#L120`.
+
 Enter opens the selected line's commit at the blamed file. Tab or Escape
 returns to the blame, and Shift-Left/Right move between runs of lines from
 different commits, in both views. Lines not committed yet open the working-tree status.

@@ -13,6 +13,7 @@ mod editor;
 mod file_filters;
 mod fixups;
 mod git;
+mod github_link;
 mod github_pull_request;
 mod github_search;
 mod grep;
@@ -144,7 +145,7 @@ fn prompt_command(
     let args = shell_words::split(value).map_err(|e| e.to_string())?;
     // Unlike on the command line, Log isn't implied, so a mistyped command
     // or `:q` from other pagers isn't taken as a revision.
-    if named_command(&args).is_none() {
+    if named_command(&args).is_none() && github_link::from_args(&args).is_none() {
         let typed = args.first().map_or(value, String::as_str);
         return Err(format!(
             "Unknown command {typed}; type help to list commands"
@@ -163,6 +164,13 @@ fn launch(
     inherited_blame_date: Option<&str>,
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
+    if let Some(link) = github_link::from_args(args) {
+        let (command, mut app) = link?.open(inherited_blame_date)?;
+        cancel.check()?;
+        app.blame_date = inherited_blame_date.map(str::to_owned);
+        initialize_views(&mut app, command, &[]);
+        return Ok(Launch::Interactive(Box::new(app)));
+    }
     let (command, command_args) = parse_command(args);
     let (exit_on_esc, command_args) = exit_on_esc_option(command, command_args);
     let (settings, command_args) = if command.takes_patterns() {
