@@ -1,0 +1,201 @@
+#!/usr/bin/expect -f
+# Play the glog demo in the checkout prepared by prepare-demo.sh.
+#
+# usage: tools/play-demo.exp [--step]
+#
+# A banner above glog shows the question being answered and the keys pressed.
+# Any key skips the current pause. With --step, each key press waits for you.
+# Ctrl-C stops playback. When playback ends, the banner goes away and glog
+# stays open under your control.
+# Set GLOG to play a build other than the glog in PATH.
+
+set step 0
+if {$argv eq "--step"} {
+    set step 1
+} elseif {[llength $argv]} {
+    puts stderr "usage: $argv0 \[--step\]"
+    exit 2
+}
+
+set tools [file dirname [file normalize [info script]]]
+set glog [expr {[info exists env(GLOG)] ? $env(GLOG) : "glog"}]
+if {[string match */* $glog]} { set glog [file normalize $glog] }
+if {[auto_execok $glog] eq ""} {
+    puts stderr "Cannot run $glog. Install glog or set GLOG to a build."
+    exit 1
+}
+if {[catch {exec $tools/prepare-demo.sh 2>@stderr}]} { exit 1 }
+cd $tools/../target/demo/opensauced
+
+# Keep demo prompts out of the presenter's history.
+set env(GLOG_HISTFILE) /dev/null
+
+# glog draws in UTF-8 whatever the locale says.
+encoding system utf-8
+fconfigure stdout -encoding utf-8 -translation lf
+
+# Rows above glog: the question, the keys, and a rule.
+set banner 3
+set question ""
+set keys {}
+set label ""
+set held ""
+
+proc glog_size {} {
+    global banner
+    return "rows [expr {max(1, [stty rows] - $banner)}] columns [stty columns]"
+}
+
+# Size the terminal before glog draws its first frame.
+log_user 0
+spawn -noecho sh -c "stty [glog_size]; exec \"\$0\"" $glog
+trap {
+    eval stty [glog_size] < $spawn_out(slave,name)
+    draw_banner
+} WINCH
+stty raw -echo
+
+proc draw_banner {} {
+    global banner question keys label
+    if {!$banner} return
+    set width [stty columns]
+    set older ""
+    foreach key [lrange $keys 0 end-1] { append older "$key  " }
+    set newest [lindex $keys end]
+    set gap [expr {$width - 2 - [string length "$older$newest$label"]}]
+    set right ""
+    if {$gap >= 2} { set right "[string repeat " " $gap]$label" }
+
+    # Save the cursor and style, and restore them for glog afterwards. The
+    # escapes are octal because Tcl would read the digit in \x1b7 as hex.
+    set out "\0337\x1b\[m"
+    append out "\x1b\[1;1H\x1b\[K " [string range $question 0 [expr {$width - 2}]]
+    append out "\x1b\[2;1H\x1b\[K \x1b\[2m$older\x1b\[22;1m$newest\x1b\[22m$right"
+    append out "\x1b\[3;1H\x1b\[2m[string repeat ─ $width]\x1b\[m\0338"
+    puts -nonewline $out
+    flush stdout
+}
+
+# Draw glog's output below the banner. glog places everything with absolute
+# cursor positions, so moving those moves the whole screen.
+proc draw {output} {
+    global banner held
+    set output $held$output
+    set held ""
+    # Keep an unfinished escape sequence until the rest of it arrives, so the
+    # banner is never drawn in the middle of one.
+    if {[regexp -indices {\x1b(\[[0-9;:?<=>]*|[\]P_][^\x07\x1b]*\x1b?)?$} $output at]} {
+        set held [string range $output [lindex $at 0] end]
+        set output [string range $output 0 [expr {[lindex $at 0] - 1}]]
+    }
+    set parts [split $output \x1b]
+    set out [lindex $parts 0]
+    set entered 0
+    foreach part [lrange $parts 1 end] {
+        if {[regexp {^\[(\d*)(;\d*)?H(.*)$} $part - row column rest]} {
+            if {$row eq ""} { set row 1 }
+            set part "\[[expr {$row + $banner}]${column}H$rest"
+        } elseif {[regexp {^\[2J(.*)$} $part - rest]} {
+            # Clear only glog's part of the screen.
+            set part "\[[expr {$banner + 1}];1H\x1b\[J$rest"
+        } elseif {[string match {\[[?]1049h*} $part]} {
+            set entered 1
+        }
+        append out \x1b $part
+    }
+    puts -nonewline $out
+    flush stdout
+    if {$entered} draw_banner
+}
+
+proc hand_over {} {
+    global spawn_id spawn_out banner held
+    # Give glog the whole screen. It redraws when its size changes.
+    set banner 0
+    puts -nonewline "$held\x1b\[m\x1b\[2J"
+    flush stdout
+    eval stty [glog_size] < $spawn_out(slave,name)
+    interact
+    exit [lindex [wait] 3]
+}
+
+# Show glog's output for a while. Returns early on a key if asked to.
+proc watch {seconds {skippable 0}} {
+    global spawn_id user_spawn_id
+    set timeout $seconds
+    expect {
+        -i $user_spawn_id "\003" hand_over
+        -i $user_spawn_id -re "." {
+            if {!$skippable} { exp_continue -continue_timer }
+        }
+        -i $spawn_id -re ".+" {
+            draw $expect_out(buffer)
+            exp_continue -continue_timer
+        }
+        -i $spawn_id eof { exit [lindex [wait] 3] }
+        timeout
+    }
+}
+
+# Wait for the presenter with --step, or for a while without it.
+proc pause {seconds} {
+    global step
+    watch [expr {$step ? -1 : $seconds}] 1
+}
+
+# Start answering a new question.
+proc ask {text} {
+    global question keys label
+    set question $text
+    set keys {}
+    set label ""
+    draw_banner
+    pause 3
+}
+
+# Announce keys and what they do, send them, and leave time to see the result.
+proc act {shown text delay what seconds} {
+    global step spawn_id keys label
+    lappend keys $shown
+    set label $what
+    draw_banner
+    pause 1
+    foreach char [split $text ""] {
+        send -- $char
+        after $delay
+        # Draw each key's effect before sending the next one.
+        expect -timeout 0 -re ".+" { draw $expect_out(buffer) }
+    }
+    # Let the view load before a key can move on.
+    watch 1
+    if {!$step} { pause $seconds }
+}
+
+proc press {text what seconds} {
+    act [join [split [string map {\r ⏎} $text] ""] " "] $text 500 $what $seconds
+}
+
+proc enter {text what seconds} {
+    act "$text ⏎" "$text\r" 70 $what $seconds
+}
+
+watch 1
+
+ask "What changed here, besides release chores?"
+press jj "go to a release chore" 1
+press t "hide all chores" 3
+
+ask "Why did a navigation badge break when its count was zero?"
+enter "/numOf" "search the log" 2
+press \r "open the fix" 5
+
+ask "Where does its number formatting come from?"
+enter ":grep humanizeNumber -- lib" "find the formatter" 3
+press \r "blame its definition" 4
+
+ask "Who added commas, and did they test it?"
+press \r "open the commit behind this line" 5
+press G "jump to its tests" 5
+
+if {$step} { pause 0 }
+hand_over

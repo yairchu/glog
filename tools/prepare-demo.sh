@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
 # Prepare an offline OpenSauced checkout for the glog demo.
-# In Log, j j t hides release chores. Search /numOf and press Enter twice
-# to see how the navigation badge handles a count of zero.
-# :grep humanizeNumber -- lib finds the formatter used just below the fix.
-# Enter opens the results, then Enter twice follows the definition through
-# Blame to the earlier change that added comma formatting. G shows its tests.
+# play-demo.exp plays the walkthrough in it.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
