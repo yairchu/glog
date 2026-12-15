@@ -2,7 +2,11 @@
 
 use std::borrow::Cow;
 
-use crate::{named_command, parse_command, prompt_operands::Candidates, Command};
+use crate::{
+    named_command, parse_command,
+    prompt_operands::{Candidates, Kind},
+    Command,
+};
 
 pub fn information(args: &[String]) -> Option<String> {
     let (command, command_args) = parse_command(args);
@@ -135,15 +139,10 @@ impl Opt {
 struct Operands {
     /// Whether a search pattern comes first.
     pattern: bool,
-    /// What can follow without a `--`, if anything.
+    /// What can follow without a `--`, in the order to offer it.
     kinds: &'static [Kind],
     /// Whether paths can follow a `--`.
     pathspecs: bool,
-}
-
-#[derive(Clone, Copy)]
-enum Kind {
-    Path,
 }
 
 const NO_OPERANDS: Operands = Operands {
@@ -223,13 +222,13 @@ pub fn completions(value: &str, candidates: &Candidates) -> Vec<Completion> {
             }
         }
     } else if !kinds.is_empty() {
-        for found in candidates.matches(&unquote(word)) {
+        for found in candidates.matches(&unquote(word), kinds) {
             // A directory is left open for what it contains.
             let space = if found.word.ends_with('/') { "" } else { " " };
             completions.push(Completion {
                 value: format!("{before}{}{space}", quote(&found.word)),
                 label: found.label.into(),
-                summary: "",
+                summary: found.summary,
             });
         }
     }
@@ -366,7 +365,7 @@ fn page(command: Command, topic: Option<&str>) -> Page {
             usage: "glog [log] [options] [git log arguments] [--] [pathspec...]",
             options: &[LOG_OPTIONS, DATE, WATCH],
             patch_options: true,
-            operands: Operands { pattern: false, kinds: &[Kind::Path], pathspecs: true },
+            operands: Operands { pattern: false, kinds: &[Kind::Revision, Kind::Path], pathspecs: true },
             sections: &[("History", LOG), ("Graph", GRAPH)],
         },
         (Branch, _) => Page {
@@ -387,14 +386,14 @@ fn page(command: Command, topic: Option<&str>) -> Page {
             usage: "glog reflog [--watch] [ref] [--all] [-n COUNT] [--date=STYLE]",
             options: &[WATCH, DATE, &[Opt { usage: "--all", text: "Show updates across all refs" }, Opt { usage: "-n COUNT", text: "Limit the number of entries" }]],
             patch_options: false,
-            operands: NO_OPERANDS,
+            operands: Operands { pattern: false, kinds: &[Kind::Revision], pathspecs: false },
             sections: &[("Ref updates", REFLOG)],
         },
         (Blame, _) => Page {
             usage: "glog blame [-L LINE] [--date=STYLE] [revision] [--] file",
             options: &[&[Opt { usage: "-L LINE", text: "Open Blame at a line" }], DATE],
             patch_options: false,
-            operands: Operands { pattern: false, kinds: &[Kind::Path], pathspecs: true },
+            operands: Operands { pattern: false, kinds: &[Kind::Path, Kind::Revision], pathspecs: true },
             sections: &[("Line attribution", BLAME)],
         },
         (Stash, Some("show")) => Page {
@@ -422,28 +421,28 @@ fn page(command: Command, topic: Option<&str>) -> Page {
             usage: "glog show [--stat] [commit] [-- pathspec...]\n       glog show REV:path",
             options: &[&[Opt { usage: "--stat", text: "Start with expandable file summaries" }]],
             patch_options: true,
-            operands: Operands { pattern: false, kinds: &[], pathspecs: true },
+            operands: Operands { pattern: false, kinds: &[Kind::Revision], pathspecs: true },
             sections: &[("Commits", SHOW), ("Links", LINKS), ("Files", FILE), ("Summaries", SUMMARY), ("Moved code", MOVED_CODE), ("Code statistics", STATS)],
         },
         (Diff, _) => Page {
             usage: "glog diff [--cached] [--stat] [revision [revision]] [[--] pathspec...]",
             options: &[&[Opt { usage: "--cached", text: "Show staged changes" }, Opt { usage: "--stat", text: "Start with expandable file summaries" }]],
             patch_options: true,
-            operands: Operands { pattern: false, kinds: &[Kind::Path], pathspecs: true },
+            operands: Operands { pattern: false, kinds: &[Kind::Revision, Kind::Path], pathspecs: true },
             sections: &[("Differences", DIFF), ("Summaries", SUMMARY), ("Moved code", MOVED_CODE), ("Code statistics", STATS)],
         },
         (RangeDiff, _) => Page {
             usage: "glog range-diff [git range-diff arguments]",
             options: &[],
             patch_options: false,
-            operands: NO_OPERANDS,
+            operands: Operands { pattern: false, kinds: &[Kind::Revision], pathspecs: false },
             sections: &[("Comparing series", RANGE_DIFF), ("Branch comparison", BRANCH_RANGE_DIFF)],
         },
         (Grep, _) => Page {
             usage: "glog grep [matching options] [-e] pattern [revision...] [-- pathspec...]",
             options: &[&[Opt { usage: "--cached", text: "Search the index" }, Opt { usage: "--untracked", text: "Include untracked files" }, Opt { usage: "-i, -w, -F, -E, -e, -f", text: "Matching options passed to git grep" }]],
             patch_options: false,
-            operands: Operands { pattern: true, kinds: &[Kind::Path], pathspecs: true },
+            operands: Operands { pattern: true, kinds: &[Kind::Revision, Kind::Path], pathspecs: true },
             sections: &[("Text search", GREP)],
         },
         (GithubSearch, _) => Page {
@@ -707,7 +706,8 @@ mod tests {
     }
 
     fn values_among(value: &str, paths: &[&str]) -> Vec<String> {
-        completions(value, &Candidates::from_paths(paths))
+        let candidates = Candidates::from_paths(paths).with_branches(&["main", "topic/src"]);
+        completions(value, &candidates)
             .into_iter()
             .map(|completion| completion.value)
             .collect()
@@ -760,6 +760,15 @@ mod tests {
         assert_eq!(among("grep -e x T"), ["grep -e x TODO.md "]);
         assert_eq!(among("grep x T"), ["grep x TODO.md "]);
         assert!(among("show s").is_empty());
+        assert_eq!(among("show m"), ["show main "]);
+        // Either end of a range completes, but not after --.
+        assert_eq!(among("log main..t"), ["log main..topic/src "]);
+        assert_eq!(among("log main...t"), ["log main...topic/src "]);
+        assert_eq!(among("log ^m"), ["log ^main "]);
+        assert!(among("log -- topic").is_empty());
+        // Blame needs a file, so files come first.
+        assert_eq!(among("blame ").last().unwrap(), "blame topic/src ");
+        assert_eq!(among("log ")[0], "log main ");
         assert_eq!(among("show -- s"), ["show -- src/"]);
         assert!(among("blame -L s").is_empty());
         assert!(among("branch s").is_empty());

@@ -7,8 +7,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Added
 
-- Tab at the `:` prompt completes tracked files, one directory at a time, for
-  commands that take paths, such as `:blame src/ma`.
+- Tab at the `:` prompt completes tracked files, one directory at a time, and
+  branches and tags, such as in `:blame src/ma` or `:log main..top`.
 
 ## 1.4.0 - 2026-12-15
 

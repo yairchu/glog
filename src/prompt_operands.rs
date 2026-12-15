@@ -1,4 +1,4 @@
-//! Tracked paths offered as completions at the colon prompt.
+//! Tracked paths and revisions offered as completions at the colon prompt.
 
 use crate::git::{self, BackgroundRead, Cancel};
 
@@ -8,6 +8,14 @@ use crate::git::{self, BackgroundRead, Cancel};
 pub struct Candidates {
     /// Relative to the current directory, as command arguments are, and sorted.
     paths: Vec<String>,
+    /// HEAD, branches, remote branches, and tags, each with what it is.
+    revisions: Vec<(String, &'static str)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Path,
+    Revision,
 }
 
 /// One candidate continuing the word being typed.
@@ -17,6 +25,7 @@ pub struct Match {
     pub word: String,
     /// What to show for it: for a path, just the component being completed.
     pub label: String,
+    pub summary: &'static str,
 }
 
 impl Candidates {
@@ -28,6 +37,7 @@ impl Candidates {
     fn load(cancel: &Cancel) -> Self {
         Self {
             paths: tracked_paths(cancel),
+            revisions: revisions(cancel),
         }
     }
 
@@ -35,14 +45,34 @@ impl Candidates {
     pub fn from_paths(paths: &[&str]) -> Self {
         let mut paths: Vec<_> = paths.iter().map(|path| (*path).to_owned()).collect();
         paths.sort_unstable();
-        Self { paths }
+        Self {
+            paths,
+            ..Self::default()
+        }
     }
 
-    /// Candidates continuing `word`, ignoring case only when none match exactly.
-    pub fn matches(&self, word: &str) -> Vec<Match> {
+    #[cfg(test)]
+    pub fn with_branches(mut self, names: &[&str]) -> Self {
+        self.revisions = names
+            .iter()
+            .map(|name| ((*name).to_owned(), "branch"))
+            .collect();
+        self
+    }
+
+    /// Candidates of `kinds`, in their order, continuing `word`, ignoring case only when none match exactly.
+    pub fn matches(&self, word: &str, kinds: &[Kind]) -> Vec<Match> {
         [false, true]
             .into_iter()
-            .map(|ignore_case| self.matching_paths(word, ignore_case))
+            .map(|ignore_case| {
+                kinds
+                    .iter()
+                    .flat_map(|kind| match kind {
+                        Kind::Path => self.matching_paths(word, ignore_case),
+                        Kind::Revision => self.matching_revisions(word, ignore_case),
+                    })
+                    .collect::<Vec<_>>()
+            })
             .find(|matches| !matches.is_empty())
             .unwrap_or_default()
     }
@@ -72,10 +102,29 @@ impl Candidates {
                 matches.push(Match {
                     word: path.to_owned(),
                     label: path[name..].to_owned(),
+                    summary: "",
                 });
             }
         }
         matches
+    }
+
+    /// Revisions continuing `word`, or its last endpoint if it is a range.
+    fn matching_revisions(&self, word: &str, ignore_case: bool) -> Vec<Match> {
+        let start = match word.rfind("..") {
+            Some(dots) => dots + 2,
+            None => usize::from(word.starts_with('^')),
+        };
+        let (before, name) = word.split_at(start);
+        self.revisions
+            .iter()
+            .filter(|(revision, _)| continues(revision, name, ignore_case))
+            .map(|(revision, summary)| Match {
+                word: format!("{before}{revision}"),
+                label: revision.clone(),
+                summary,
+            })
+            .collect()
     }
 }
 
@@ -99,6 +148,37 @@ fn tracked_paths(cancel: &Cancel) -> Vec<String> {
     // Conflicted files are listed once for each side.
     paths.dedup();
     paths
+}
+
+fn revisions(cancel: &Cancel) -> Vec<(String, &'static str)> {
+    let mut command = git::read_command();
+    command.args([
+        "for-each-ref",
+        "--format=%(refname) %(refname:short)",
+        "refs/heads/",
+        "refs/remotes/",
+        "refs/tags/",
+    ]);
+    let refs = read_names(command, b'\n', cancel);
+    let mut revisions = Vec::with_capacity(refs.len() + 1);
+    if !refs.is_empty() {
+        revisions.push(("HEAD".to_owned(), "current commit"));
+    }
+    revisions.extend(refs.iter().filter_map(|line| {
+        let (full, short) = line.split_once(' ')?;
+        let summary = if full.starts_with("refs/heads/") {
+            "branch"
+        } else if full.starts_with("refs/tags/") {
+            "tag"
+        } else if full.ends_with("/HEAD") {
+            // An alias of a remote branch that is listed itself.
+            return None;
+        } else {
+            "remote branch"
+        };
+        Some((short.to_owned(), summary))
+    }));
+    revisions
 }
 
 /// The names a Git command lists, besides those that can't be typed at the
@@ -125,7 +205,7 @@ mod tests {
 
     fn labels(candidates: &Candidates, word: &str) -> Vec<String> {
         candidates
-            .matches(word)
+            .matches(word, &[Kind::Path])
             .into_iter()
             .map(|found| found.label)
             .collect()
@@ -137,9 +217,15 @@ mod tests {
             Candidates::from_paths(&["Source/a/x.c", "Source/a/y.c", "Source/b.c", "Sound.txt"]);
         assert_eq!(labels(&candidates, "Sou"), ["Sound.txt", "Source/"]);
         assert_eq!(labels(&candidates, "Source/"), ["a/", "b.c"]);
-        assert_eq!(candidates.matches("Source/a/y")[0].word, "Source/a/y.c");
+        assert_eq!(
+            candidates.matches("Source/a/y", &[Kind::Path])[0].word,
+            "Source/a/y.c"
+        );
         // Case is ignored only when nothing matches it.
-        assert_eq!(candidates.matches("source/B")[0].word, "Source/b.c");
+        assert_eq!(
+            candidates.matches("source/B", &[Kind::Path])[0].word,
+            "Source/b.c"
+        );
         assert!(labels(&candidates, "missing").is_empty());
     }
 
