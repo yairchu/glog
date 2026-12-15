@@ -476,7 +476,7 @@ fn draw_completions(
     let screen = frame.area();
     let labels = completions
         .iter()
-        .map(|completion| Span::raw(completion.label).width())
+        .map(|completion| Span::raw(completion.label.as_ref()).width())
         .max()
         .unwrap_or(0);
     let summaries = completions
@@ -531,8 +531,12 @@ fn draw_completions(
     let items: Vec<_> = completions
         .iter()
         .map(|completion| {
+            let label = Span::raw(completion.label.as_ref());
+            // Padding counts columns, which differ from characters in wide scripts.
+            let gap = " ".repeat(labels - label.width() + 2);
             ListItem::new(Line::from(vec![
-                Span::raw(format!("{:<labels$}  ", completion.label)),
+                label,
+                Span::raw(gap),
                 Span::styled(completion.summary, Style::default().fg(Color::Gray)),
             ]))
         })

@@ -29,6 +29,7 @@ mod pager;
 mod patch_options;
 mod path_groups;
 mod prompt_history;
+mod prompt_operands;
 mod range_diff;
 mod stash;
 mod status;
@@ -459,6 +460,7 @@ fn run<B: ratatui::backend::Backend>(
             changed = true;
         }
         changed |= app.poll_command();
+        changed |= app.poll_prompt_candidates();
         if app.redraw {
             app.images.clear(&mut io::stdout())?;
             terminal.clear()?;

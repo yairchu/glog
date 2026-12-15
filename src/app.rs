@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet, VecDeque},
     time::{Duration, Instant},
 };
@@ -559,8 +560,11 @@ pub struct App {
     pub search: Option<String>,
     pub search_input: Option<Input>,
     pub command_input: Option<Input>,
-    /// While Tab cycles completions: the value they complete, and the one shown.
-    completing: Option<(String, usize)>,
+    /// While Tab cycles completions: all of them, and the one shown.
+    completing: Option<(Vec<crate::help::Completion>, usize)>,
+    prompt_candidates: crate::prompt_operands::Candidates,
+    loading_prompt_candidates:
+        Option<crate::git::BackgroundRead<crate::prompt_operands::Candidates>>,
     pub search_reverse: bool,
     pub search_match: Option<(Mode, usize)>,
     // Several hidden gitlink lines share one visible summary row.
@@ -706,6 +710,8 @@ impl App {
             search_input: None,
             command_input: None,
             completing: None,
+            prompt_candidates: Default::default(),
+            loading_prompt_candidates: None,
             search_reverse: false,
             search_match: None,
             show_search_location: None,
@@ -5039,11 +5045,16 @@ impl App {
     }
 
     /// Completions for the colon prompt, and which one Tab inserted.
-    pub fn prompt_completions(&self) -> Option<(Vec<crate::help::Completion>, Option<usize>)> {
+    pub fn prompt_completions(
+        &self,
+    ) -> Option<(Cow<'_, [crate::help::Completion]>, Option<usize>)> {
         let input = self.command_input.as_ref()?;
         Some(match &self.completing {
-            Some((original, index)) => (crate::help::completions(original), Some(*index)),
-            None => (crate::help::completions(input.value()), None),
+            Some((completions, index)) => (completions.into(), Some(*index)),
+            None => (
+                crate::help::completions(input.value(), &self.prompt_candidates).into(),
+                None,
+            ),
         })
     }
 
@@ -5061,11 +5072,13 @@ impl App {
         let Some(input) = &mut self.command_input else {
             return;
         };
-        let (original, previous) = match self.completing.take() {
-            Some((original, index)) => (original, Some(index)),
-            None => (input.value().to_owned(), None),
+        let (completions, previous) = match self.completing.take() {
+            Some((completions, index)) => (completions, Some(index)),
+            None => (
+                crate::help::completions(input.value(), &self.prompt_candidates),
+                None,
+            ),
         };
-        let completions = crate::help::completions(&original);
         let count = completions.len();
         if count == 0 {
             return;
@@ -5078,7 +5091,7 @@ impl App {
         };
         *input = completions[index].value.as_str().into();
         if count > 1 {
-            self.completing = Some((original, index));
+            self.completing = Some((completions, index));
         }
     }
 
@@ -5086,8 +5099,37 @@ impl App {
         self.completing = None;
     }
 
+    /// Accept a directory that Tab inserted, whose value already ends with
+    /// the slash being typed, so that what it contains completes next.
+    pub fn accept_directory(&mut self) -> bool {
+        let accepted = self
+            .completing
+            .as_ref()
+            .is_some_and(|(completions, index)| completions[*index].value.ends_with('/'));
+        if accepted {
+            self.completing = None;
+        }
+        accepted
+    }
+
+    /// Take the candidates read since the prompt opened, if they are ready.
+    pub fn poll_prompt_candidates(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let Some(loading) = &self.loading_prompt_candidates else {
+            return false;
+        };
+        match loading.try_recv() {
+            Ok(candidates) => self.prompt_candidates = candidates,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => {}
+        }
+        self.loading_prompt_candidates = None;
+        self.command_input.is_some()
+    }
+
     pub fn begin_command(&mut self) {
         self.completing = None;
+        self.loading_prompt_candidates = Some(crate::prompt_operands::Candidates::start_loading());
         self.command_input = Some(Input::default());
         self.history_index = self.histories.commands.entries.len();
         self.history_draft.reset();

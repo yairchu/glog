@@ -1,6 +1,8 @@
 //! Command-line help, separate from Git argument parsing and interactive key help.
 
-use crate::{parse_command, Command};
+use std::borrow::Cow;
+
+use crate::{named_command, parse_command, prompt_operands::Candidates, Command};
 
 pub fn information(args: &[String]) -> Option<String> {
     let (command, command_args) = parse_command(args);
@@ -87,6 +89,7 @@ struct Page {
     /// Whether the session-wide patch options apply, which only take effect
     /// when glog starts.
     patch_options: bool,
+    operands: Operands,
     sections: &'static [(&'static str, &'static str)],
 }
 
@@ -128,18 +131,63 @@ impl Opt {
     }
 }
 
+/// What a command takes besides options.
+struct Operands {
+    /// Whether a search pattern comes first.
+    pattern: bool,
+    /// What can follow without a `--`, if anything.
+    kinds: &'static [Kind],
+    /// Whether paths can follow a `--`.
+    pathspecs: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Path,
+}
+
+const NO_OPERANDS: Operands = Operands {
+    pattern: false,
+    kinds: &[],
+    pathspecs: false,
+};
+
+impl Operands {
+    /// What the word after `args` can be.
+    fn after(&self, args: &[String]) -> &'static [Kind] {
+        if args.iter().any(|arg| arg == "--") {
+            return if self.pathspecs { &[Kind::Path] } else { &[] };
+        }
+        // The word is the value of an option.
+        if args
+            .last()
+            .is_some_and(|arg| matches!(arg.as_str(), "-n" | "-L" | "-S" | "-G" | "-e" | "-f"))
+        {
+            return &[];
+        }
+        let has_pattern = args
+            .iter()
+            .any(|arg| !arg.starts_with('-') || arg.starts_with("-e"));
+        if self.pattern && !has_pattern {
+            return &[];
+        }
+        self.kinds
+    }
+}
+
 /// A completion for the colon prompt: the prompt's new value, and what to
 /// show for it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion {
     pub value: String,
-    pub label: &'static str,
+    pub label: Cow<'static, str>,
     pub summary: &'static str,
 }
 
-/// Commands whose names continue what was typed, then, after a command or
-/// at a `-`, its options. Options that only apply at startup are omitted.
-pub fn completions(value: &str) -> Vec<Completion> {
+/// Commands whose names continue what was typed, then, after a command,
+/// its operands, or its options at a `-` or if it takes no operand there.
+/// Options that only apply at startup are omitted.
+pub fn completions(value: &str, candidates: &Candidates) -> Vec<Completion> {
     if let Some(topic) = value.strip_prefix("help ") {
         return command_completions(topic)
             .map(|completion| Completion {
@@ -149,22 +197,40 @@ pub fn completions(value: &str) -> Vec<Completion> {
             .collect();
     }
     let mut completions: Vec<_> = command_completions(value).collect();
-    let start = last_word_start(value);
-    let (before, token) = value.split_at(start);
-    if token.starts_with('-') || (token.is_empty() && !before.trim().is_empty()) {
-        let words = shell_words::split(before).unwrap_or_default();
-        let (command, args) = parse_command(&words);
-        let page = page(command, args.first().map(String::as_str));
+    let (before, word) = value.split_at(last_word_start(value));
+    let words = shell_words::split(before).unwrap_or_default();
+    let (command, args) = parse_command(&words);
+    let page = page(command, args.first().map(String::as_str));
+    // Unlike options, operands don't imply Log, which the prompt requires naming.
+    let kinds = if named_command(&words).is_some() {
+        page.operands.after(args)
+    } else {
+        &[]
+    };
+    let literal = args.iter().any(|arg| arg == "--");
+    if !literal
+        && (word.starts_with('-') || (word.is_empty() && !words.is_empty() && kinds.is_empty()))
+    {
         for option in page.options.iter().copied().flatten() {
             let summary = option.text.lines().next().unwrap_or("");
-            for flag in option.flags().filter(|flag| flag.starts_with(token)) {
+            for flag in option.flags().filter(|flag| flag.starts_with(word)) {
                 let space = if flag.ends_with(['=', ':']) { "" } else { " " };
                 completions.push(Completion {
                     value: format!("{before}{flag}{space}"),
-                    label: flag,
+                    label: flag.into(),
                     summary,
                 });
             }
+        }
+    } else if !kinds.is_empty() {
+        for found in candidates.matches(&unquote(word)) {
+            // A directory is left open for what it contains.
+            let space = if found.word.ends_with('/') { "" } else { " " };
+            completions.push(Completion {
+                value: format!("{before}{}{space}", quote(&found.word)),
+                label: found.label.into(),
+                summary: "",
+            });
         }
     }
     completions
@@ -195,9 +261,49 @@ pub fn usage(value: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Where the word being typed begins: just past the last whitespace.
+/// Where the word being typed begins, separating words as `shell_words`
+/// does: whitespace that is quoted or escaped is part of a word.
 fn last_word_start(value: &str) -> usize {
-    value.trim_end_matches(|c: char| !c.is_whitespace()).len()
+    let mut start = 0;
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, c) in value.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, c) {
+            (Some('\''), '\\') => {}
+            (_, '\\') => escaped = true,
+            (Some(open), _) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, ' ' | '\t' | '\n') => start = index + 1,
+            _ => {}
+        }
+    }
+    start
+}
+
+/// What a word stands for, even while its quotation is still open.
+fn unquote(word: &str) -> String {
+    ["", "\"", "'"]
+        .iter()
+        .find_map(|close| shell_words::split(&format!("{word}{close}")).ok())
+        .and_then(|words| words.into_iter().next())
+        .unwrap_or_else(|| word.to_owned())
+}
+
+/// Escape a word with backslashes, leaving it easy to continue typing.
+fn quote(word: &str) -> String {
+    let mut quoted = String::with_capacity(word.len());
+    for c in word.chars() {
+        if matches!(c, ' ' | '\\' | '\'' | '"' | '#') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted
 }
 
 fn command_completions(value: &str) -> impl Iterator<Item = Completion> + '_ {
@@ -207,7 +313,7 @@ fn command_completions(value: &str) -> impl Iterator<Item = Completion> + '_ {
         .filter(move |(name, _)| name.starts_with(typed))
         .map(|&(name, summary)| Completion {
             value: format!("{name} "),
-            label: name,
+            label: name.into(),
             summary,
         })
 }
@@ -260,90 +366,105 @@ fn page(command: Command, topic: Option<&str>) -> Page {
             usage: "glog [log] [options] [git log arguments] [--] [pathspec...]",
             options: &[LOG_OPTIONS, DATE, WATCH],
             patch_options: true,
+            operands: Operands { pattern: false, kinds: &[Kind::Path], pathspecs: true },
             sections: &[("History", LOG), ("Graph", GRAPH)],
         },
         (Branch, _) => Page {
             usage: "glog branch [--watch] [--date=STYLE]",
             options: &[WATCH, DATE],
             patch_options: false,
+            operands: NO_OPERANDS,
             sections: &[("Branches", BRANCH), ("Comparing series", BRANCH_RANGE_DIFF)],
         },
         (Bisect, _) => Page {
             usage: "glog bisect log [--watch] [--date=STYLE]",
             options: &[WATCH, DATE],
             patch_options: false,
+            operands: NO_OPERANDS,
             sections: &[("Bisect graph", BISECT)],
         },
         (Reflog, _) => Page {
             usage: "glog reflog [--watch] [ref] [--all] [-n COUNT] [--date=STYLE]",
             options: &[WATCH, DATE, &[Opt { usage: "--all", text: "Show updates across all refs" }, Opt { usage: "-n COUNT", text: "Limit the number of entries" }]],
             patch_options: false,
+            operands: NO_OPERANDS,
             sections: &[("Ref updates", REFLOG)],
         },
         (Blame, _) => Page {
             usage: "glog blame [-L LINE] [--date=STYLE] [revision] [--] file",
             options: &[&[Opt { usage: "-L LINE", text: "Open Blame at a line" }], DATE],
             patch_options: false,
+            operands: Operands { pattern: false, kinds: &[Kind::Path], pathspecs: true },
             sections: &[("Line attribution", BLAME)],
         },
         (Stash, Some("show")) => Page {
             usage: "glog stash show [--stat] [stash]",
             options: &[&[Opt { usage: "--stat", text: "Start with expandable file summaries" }]],
             patch_options: true,
+            operands: NO_OPERANDS,
             sections: &[("Saved changes", STASH_SHOW), ("Moved code", MOVED_CODE), ("Code statistics", STATS)],
         },
         (Stash, Some("list")) => Page {
             usage: "glog stash list [--watch] [-n COUNT] [--date=STYLE]",
             options: &[WATCH, DATE, &[Opt { usage: "-n COUNT", text: "Limit the number of stashes" }]],
             patch_options: false,
+            operands: NO_OPERANDS,
             sections: &[("Saved work", STASH_LIST)],
         },
         (Stash, _) => Page {
             usage: "glog stash [list [--watch] [-n COUNT] [--date=STYLE]]\n       glog stash show [--stat] [stash]",
             options: &[WATCH, DATE, &[Opt { usage: "-n COUNT", text: "Limit the number of stashes (stash list)" }]],
             patch_options: false,
+            operands: NO_OPERANDS,
             sections: &[("Saved work", STASH_LIST), ("Saved changes", STASH_SHOW)],
         },
         (Show, _) => Page {
             usage: "glog show [--stat] [commit] [-- pathspec...]\n       glog show REV:path",
             options: &[&[Opt { usage: "--stat", text: "Start with expandable file summaries" }]],
             patch_options: true,
+            operands: Operands { pattern: false, kinds: &[], pathspecs: true },
             sections: &[("Commits", SHOW), ("Links", LINKS), ("Files", FILE), ("Summaries", SUMMARY), ("Moved code", MOVED_CODE), ("Code statistics", STATS)],
         },
         (Diff, _) => Page {
             usage: "glog diff [--cached] [--stat] [revision [revision]] [[--] pathspec...]",
             options: &[&[Opt { usage: "--cached", text: "Show staged changes" }, Opt { usage: "--stat", text: "Start with expandable file summaries" }]],
             patch_options: true,
+            operands: Operands { pattern: false, kinds: &[Kind::Path], pathspecs: true },
             sections: &[("Differences", DIFF), ("Summaries", SUMMARY), ("Moved code", MOVED_CODE), ("Code statistics", STATS)],
         },
         (RangeDiff, _) => Page {
             usage: "glog range-diff [git range-diff arguments]",
             options: &[],
             patch_options: false,
+            operands: NO_OPERANDS,
             sections: &[("Comparing series", RANGE_DIFF), ("Branch comparison", BRANCH_RANGE_DIFF)],
         },
         (Grep, _) => Page {
             usage: "glog grep [matching options] [-e] pattern [revision...] [-- pathspec...]",
             options: &[&[Opt { usage: "--cached", text: "Search the index" }, Opt { usage: "--untracked", text: "Include untracked files" }, Opt { usage: "-i, -w, -F, -E, -e, -f", text: "Matching options passed to git grep" }]],
             patch_options: false,
+            operands: Operands { pattern: true, kinds: &[Kind::Path], pathspecs: true },
             sections: &[("Text search", GREP)],
         },
         (GithubSearch, _) => Page {
             usage: "glog gh search code [query] [gh search code options]",
             options: &[&[Opt { usage: "--repo REPO, --owner OWNER, --language LANGUAGE, --limit COUNT", text: "Search options passed to gh search code" }]],
             patch_options: false,
+            operands: NO_OPERANDS,
             sections: &[("GitHub code search", GITHUB)],
         },
         (GithubReadFile, _) => Page {
             usage: "glog gh repo read-file PATH[:LINE] [--repo [HOST/]OWNER/REPO] [--ref REF]",
             options: &[&[Opt { usage: "-R, --repo", text: "Select a GitHub repository (defaults to the current repository)" }], &[Opt { usage: "--ref REF", text: "Read a branch, tag, or commit (defaults to the default branch)" }]],
             patch_options: false,
+            operands: NO_OPERANDS,
             sections: &[("GitHub files", "Uses GitHub CLI's gh repo read-file command (gh 2.95.0 or later). If the exact path is absent, PATH:LINE starts at a line. Use -- to request only the literal path. Press : to jump to a source line and e to open it in your browser.")],
         },
         (Status, _) => Page {
             usage: "glog status",
             options: &[],
             patch_options: true,
+            operands: NO_OPERANDS,
             sections: &[("Working tree", "Status opens the Working tree detail view in a watch session.
 Press A to blame the selected file or patch line. Return with Esc or Backspace."), ("Bisect graph", "When bisecting, click the bisect indicator or press B to open its graph.
 Return with Esc or Backspace. See glog bisect log --help for graph details."), ("Moved code", MOVED_CODE), ("Code statistics", STATS)],
@@ -582,7 +703,11 @@ mod tests {
     }
 
     fn values(value: &str) -> Vec<String> {
-        completions(value)
+        values_among(value, &[])
+    }
+
+    fn values_among(value: &str, paths: &[&str]) -> Vec<String> {
+        completions(value, &Candidates::from_paths(paths))
             .into_iter()
             .map(|completion| completion.value)
             .collect()
@@ -590,7 +715,7 @@ mod tests {
 
     #[test]
     fn prompt_completes_commands_topics_and_their_options() {
-        assert_eq!(completions("").len(), COMMANDS.len());
+        assert_eq!(values("").len(), COMMANDS.len());
         assert_eq!(values("gr"), ["grep "]);
         assert_eq!(values("gh s"), ["gh search code "]);
         assert_eq!(
@@ -613,10 +738,41 @@ mod tests {
     }
 
     #[test]
+    fn prompt_completes_paths_where_commands_take_them() {
+        let paths = ["My Dir/it's.c", "TODO.md", "src/main.rs"];
+        let among = |value| values_among(value, &paths);
+        assert_eq!(among("blame s"), ["blame src/"]);
+        assert_eq!(among("blame src/"), ["blame src/main.rs "]);
+        assert_eq!(among("blame HEAD -- T"), ["blame HEAD -- TODO.md "]);
+        // Spaces and quotes survive splitting, however the word was typed.
+        assert_eq!(among("blame My"), [r"blame My\ Dir/"]);
+        for typed in [r"blame My\ Dir/", "blame 'My Dir/", "blame \"My Dir/i"] {
+            let completed = among(typed);
+            assert_eq!(completed, [r"blame My\ Dir/it\'s.c "]);
+            assert_eq!(
+                shell_words::split(&completed[0]).unwrap(),
+                ["blame", paths[0]]
+            );
+        }
+        // Patterns, commits, and option values aren't paths.
+        assert!(among("grep T").is_empty());
+        assert!(among("grep -e T").is_empty());
+        assert_eq!(among("grep -e x T"), ["grep -e x TODO.md "]);
+        assert_eq!(among("grep x T"), ["grep x TODO.md "]);
+        assert!(among("show s").is_empty());
+        assert_eq!(among("show -- s"), ["show -- src/"]);
+        assert!(among("blame -L s").is_empty());
+        assert!(among("branch s").is_empty());
+        // A leading - still asks for options, until -- ends them.
+        assert_eq!(among("blame --d"), ["blame --date="]);
+        assert!(among("blame -- --d").is_empty());
+    }
+
+    #[test]
     fn prompt_accepts_multibyte_whitespace() {
         // Option+Space on macOS types a no-break space.
         for value in ["log\u{a0}", "log\u{a0}--s", "log\u{3000}"] {
-            completions(value);
+            values(value);
             usage(value);
         }
     }

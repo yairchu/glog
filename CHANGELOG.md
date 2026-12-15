@@ -5,6 +5,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ## Unreleased
 
+### Added
+
+- Tab at the `:` prompt completes tracked files, one directory at a time, for
+  commands that take paths, such as `:blame src/ma`.
+
 ## 1.4.0 - 2026-12-15
 
 ### Added

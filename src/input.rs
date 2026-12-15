@@ -107,6 +107,9 @@ fn apply(event: Event, app: &mut App) {
             return;
         }
         let entering_command = app.command_input.is_some();
+        if key.code == KeyCode::Char('/') && app.accept_directory() {
+            return;
+        }
         if entering_command && !matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
             app.stop_completing();
         }
