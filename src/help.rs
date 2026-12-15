@@ -174,8 +174,8 @@ impl Operands {
     }
 }
 
-/// A completion for the colon prompt: the prompt's new value, and what to
-/// show for it.
+/// A completion for the colon prompt: the new value up to the cursor, and
+/// what to show for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion {
     pub value: String,
@@ -185,8 +185,9 @@ pub struct Completion {
 
 /// Commands whose names continue what was typed, then, after a command,
 /// its operands, or its options at a `-` or if it takes no operand there.
-/// Options that only apply at startup are omitted.
-pub fn completions(value: &str, candidates: &Candidates) -> Vec<Completion> {
+/// Options that only apply at startup are omitted. `value` ends at the
+/// cursor, with `rest` after it.
+pub fn completions(value: &str, rest: &str, candidates: &Candidates) -> Vec<Completion> {
     if let Some(topic) = value.strip_prefix("help ") {
         return command_completions(topic)
             .map(|completion| Completion {
@@ -201,12 +202,16 @@ pub fn completions(value: &str, candidates: &Candidates) -> Vec<Completion> {
     let (command, args) = parse_command(&words);
     let page = page(command, args.first().map(String::as_str));
     // Unlike options, operands don't imply Log, which the prompt requires naming.
-    let kinds = if named_command(&words).is_some() {
-        page.operands.after(args)
+    let mut kinds = if named_command(&words).is_some() {
+        page.operands.after(args).to_vec()
     } else {
-        &[]
+        Vec::new()
     };
     let literal = args.iter().any(|arg| arg == "--");
+    if !literal && rest.split_whitespace().any(|word| word == "--") {
+        // Paths go after the separator.
+        kinds.retain(|kind| *kind != Kind::Path);
+    }
     if !literal
         && (word.starts_with('-') || (word.is_empty() && !words.is_empty() && kinds.is_empty()))
     {
@@ -222,7 +227,7 @@ pub fn completions(value: &str, candidates: &Candidates) -> Vec<Completion> {
             }
         }
     } else if !kinds.is_empty() {
-        for found in candidates.matches(&unquote(word), kinds) {
+        for found in candidates.matches(&unquote(word), &kinds) {
             // A directory is left open for what it contains.
             let space = if found.word.ends_with('/') { "" } else { " " };
             completions.push(Completion {
@@ -705,9 +710,11 @@ mod tests {
         values_among(value, &[])
     }
 
+    /// Completions at the `|`, or else at the end.
     fn values_among(value: &str, paths: &[&str]) -> Vec<String> {
         let candidates = Candidates::from_paths(paths).with_branches(&["main", "topic/src"]);
-        completions(value, &candidates)
+        let (value, rest) = value.split_once('|').unwrap_or((value, ""));
+        completions(value, rest, &candidates)
             .into_iter()
             .map(|completion| completion.value)
             .collect()
@@ -754,6 +761,11 @@ mod tests {
                 ["blame", paths[0]]
             );
         }
+        // Before a separator, only revisions fit.
+        assert_eq!(
+            among("blame | -- src/main.rs"),
+            ["blame main ", "blame topic/src "]
+        );
         // Patterns, commits, and option values aren't paths.
         assert!(among("grep T").is_empty());
         assert!(among("grep -e T").is_empty());

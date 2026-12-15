@@ -5052,7 +5052,7 @@ impl App {
         Some(match &self.completing {
             Some((completions, index)) => (completions.into(), Some(*index)),
             None => (
-                crate::help::completions(input.value(), &self.prompt_candidates).into(),
+                prompt_completions(input, &self.prompt_candidates).into(),
                 None,
             ),
         })
@@ -5074,10 +5074,7 @@ impl App {
         };
         let (completions, previous) = match self.completing.take() {
             Some((completions, index)) => (completions, Some(index)),
-            None => (
-                crate::help::completions(input.value(), &self.prompt_candidates),
-                None,
-            ),
+            None => (prompt_completions(input, &self.prompt_candidates), None),
         };
         let count = completions.len();
         if count == 0 {
@@ -5089,7 +5086,15 @@ impl App {
             (None, true) => 0,
             (None, false) => count - 1,
         };
-        *input = completions[index].value.as_str().into();
+        // Keep what follows the cursor, sharing its space with the completion.
+        let (_, rest) = crate::input::split_at_cursor(input);
+        let completed = completions[index].value.as_str();
+        let completed = if rest.starts_with(' ') {
+            completed.strip_suffix(' ').unwrap_or(completed)
+        } else {
+            completed
+        };
+        *input = Input::new(format!("{completed}{rest}")).with_cursor(completed.chars().count());
         if count > 1 {
             self.completing = Some((completions, index));
         }
@@ -5488,6 +5493,14 @@ impl App {
         }
         self.status = Some(format!("Pattern not found: {query}"));
     }
+}
+
+fn prompt_completions(
+    input: &Input,
+    candidates: &crate::prompt_operands::Candidates,
+) -> Vec<crate::help::Completion> {
+    let (value, rest) = crate::input::split_at_cursor(input);
+    crate::help::completions(value, rest, candidates)
 }
 
 #[cfg(test)]

@@ -11,6 +11,11 @@ fn search_cursor_byte(input: &Input) -> usize {
         .map_or(input.value().len(), |(index, _)| index)
 }
 
+/// The text before and after the cursor.
+pub(crate) fn split_at_cursor(input: &Input) -> (&str, &str) {
+    input.value().split_at(search_cursor_byte(input))
+}
+
 fn set_search_cursor(input: &mut Input, byte: usize) {
     let value = input.value();
     let boundary = value
@@ -768,6 +773,16 @@ mod tests {
         assert_eq!(app.prompt_completions().unwrap().1, None);
         handle(key(KeyCode::Tab), &mut app);
         assert_eq!(value(&app), "stash show --stat ");
+        // Within the line, completion applies at the cursor.
+        for _ in 0.."--stat ".len() {
+            handle(key(KeyCode::Left), &mut app);
+        }
+        typed(&mut app, "--s ");
+        handle(key(KeyCode::Left), &mut app);
+        handle(key(KeyCode::Tab), &mut app);
+        assert_eq!(value(&app), "stash show --stat --stat ");
+        typed(&mut app, "!");
+        assert_eq!(value(&app), "stash show --stat! --stat ");
     }
 
     #[test]
