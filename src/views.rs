@@ -321,6 +321,39 @@ mod tests {
         assert_eq!(app.message(), None, ":{text}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn prompt_opens_completed_file_with_trailing_space() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        let path = "trailing.txt ";
+        fs::write(path, "file with a trailing space\n").unwrap();
+        git(&["add", "--", path]);
+
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
+        press(&mut app, KeyCode::Char(':'));
+        for c in "trailing".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        while app.loading_prompt_candidates() {
+            app.poll_prompt_candidates();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(
+            app.command_input.as_ref().unwrap().value(),
+            "trailing.txt\\ "
+        );
+        press(&mut app, KeyCode::Enter);
+        while app.loading_command() {
+            app.poll_command();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(app.message(), None);
+        assert!(app.file_view());
+    }
+
     #[test]
     fn typed_commands_stay_open_until_unseen_for_longest() {
         let directory = TestDirectory::new();
