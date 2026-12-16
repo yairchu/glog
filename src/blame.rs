@@ -899,7 +899,7 @@ pub fn load_grep_file(
         });
     }
     app.context = format!(
-        "grep file {} -- {}",
+        "file {} -- {}",
         version_label(&version),
         crate::diff::display_path(path)
     );

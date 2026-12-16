@@ -326,7 +326,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             || (app.history == History::Blame && app.has_blame_back())
         {
             "  Esc/Backspace back"
-        } else if app.previous_command.is_some() && app.mode != Mode::Status {
+        } else if app.views.in_command() && app.mode != Mode::Status {
             "  Esc back"
         } else {
             ""
@@ -560,15 +560,48 @@ fn draw_completions(
 }
 
 fn draw_view_menu(frame: &mut Frame, app: &App, selected: usize) {
+    // Borders, the highlight symbol, and the active view's mark.
+    const CHROME: usize = 6;
     let options = app.views.options();
-    let items = options.iter().map(|view| {
-        ListItem::new(format!(
+    let trails: Vec<_> = options.iter().map(|view| app.view_trail(*view)).collect();
+    let width = trails
+        .iter()
+        .map(|trail| Span::raw(trail.join(TRAIL_SEPARATOR)).width() + CHROME)
+        .fold(32, usize::max)
+        .min(usize::from(frame.area().width));
+    let items = options.iter().zip(&trails).map(|(view, trail)| {
+        ListItem::new(Line::from(format!(
             "{} {}",
-            app.views.label(*view),
-            if *view == app.views.active { "•" } else { "" }
-        ))
+            fit_trail(trail, width.saturating_sub(CHROME)),
+            if *view == app.views.active() {
+                "•"
+            } else {
+                ""
+            }
+        )))
     });
-    draw_choice_menu(frame, " Views ", items.collect(), 32, selected);
+    draw_choice_menu(frame, " Views ", items.collect(), width, selected);
+}
+
+const TRAIL_SEPARATOR: &str = " › ";
+
+/// Shorten a trail from the middle, keeping where it starts and ends.
+fn fit_trail(trail: &[&str], width: usize) -> String {
+    let full = trail.join(TRAIL_SEPARATOR);
+    let ([start, middle @ .., _], Some(end)) = (trail, trail.get(1..).and_then(<[_]>::last)) else {
+        return crate::log_format::truncate(&full, width);
+    };
+    if Span::raw(&full).width() <= width {
+        return full;
+    }
+    let end = if middle.is_empty() {
+        format!("{TRAIL_SEPARATOR}{end}")
+    } else {
+        format!("{TRAIL_SEPARATOR}…{TRAIL_SEPARATOR}{end}")
+    };
+    let start_width = width.saturating_sub(Span::raw(&end).width());
+    let shortened = format!("{}{end}", crate::log_format::truncate(start, start_width));
+    crate::log_format::truncate(&shortened, width)
 }
 
 fn draw_choice_menu(

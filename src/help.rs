@@ -704,6 +704,7 @@ Ctrl-L to redraw the screen, and q or Ctrl-C to quit.
 Type a glog command after : (e.g. :grep 'two words' or :log --author=Alex).
 Enter opens it. Esc cancels input or goes back one level. q quits glog.
 Press V to switch between Status and Log, Branches, Stashes, and Reflog, keeping your place.
+The last three commands typed at : are listed there too, until Esc closes them.
 Views opened through V watch by default; W freezes or resumes each view.
 Use Up/Down at : to recall commands or at / and ? to recall searches.
 Each history keeps the last 100 entries across sessions and repositories.";

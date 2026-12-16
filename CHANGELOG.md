@@ -17,6 +17,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Changed
 
+- Commands typed at the `:` prompt, such as `:grep TODO`, get their own entries in
+  the `V` view menu rather than taking over the entry of the view they were typed
+  in. Switch to Branches or Status and Log and back without losing your place.
+  The menu keeps the last three, and shows what you opened from each view, such
+  as `grep TODO › blame working tree -- src/main.rs`.
 - Enter on a `glog grep` match opens the file without blame columns, so it
   opens sooner and leaves more room for code. Press `B` to open it in Blame.
 

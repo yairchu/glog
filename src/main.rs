@@ -266,7 +266,7 @@ fn launch(
 }
 
 fn initialize_views(app: &mut App, command: Command, git_args: &[String]) {
-    app.views.active = match command {
+    let view = match command {
         Command::Status => views::View::StatusLog,
         // A scoped Log cannot include the repository-wide working tree. Keep
         // it separately so Status and Log can open an unrestricted view.
@@ -292,6 +292,7 @@ fn initialize_views(app: &mut App, command: Command, git_args: &[String]) {
             views::View::Original
         }
     };
+    app.views.activate(view);
 }
 
 fn initialize_log_filters(app: &mut App, options: log_format::LogOptions) {

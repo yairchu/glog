@@ -513,8 +513,6 @@ pub struct App {
     pub show_message_styles: HashMap<usize, crate::message_format::Ranges>,
     pub visible_show_links: Vec<(ratatui::layout::Rect, crate::commit_links::Target)>,
     reference_back: Option<Box<App>>,
-    /// The view a command typed at the prompt was entered from, for Escape.
-    pub(crate) previous_command: Option<Box<App>>,
     /// The date style of Blames opened from this view, or None for Git's
     /// configured one. Views opened from this one inherit it unless their
     /// command requests another.
@@ -670,7 +668,6 @@ impl App {
             show_message_styles: HashMap::new(),
             visible_show_links: Vec::new(),
             reference_back: None,
-            previous_command: None,
             blame_date: None,
             followed_show_reference: false,
             log_back: Vec::new(),
@@ -4860,6 +4857,25 @@ impl App {
         }
     }
 
+    /// A view's label, then what was opened from it, up to what it shows.
+    pub(crate) fn view_trail(&self, view: crate::views::View) -> Vec<&str> {
+        let mut trail = Vec::new();
+        let mut shown = if view == self.views.active() {
+            Some(self)
+        } else {
+            self.views.saved.get(&view).map(Box::as_ref)
+        };
+        while let Some((app, origin)) =
+            shown.and_then(|app| Some((app, app.reference_back.as_deref()?)))
+        {
+            trail.push(app.context.as_str());
+            shown = Some(origin);
+        }
+        trail.push(self.views.label(view));
+        trail.reverse();
+        trail
+    }
+
     pub fn open_view_menu(&mut self) {
         self.cancel_editor_diagnosis();
         self.cancel_message_link();
@@ -4868,7 +4884,7 @@ impl App {
             .views
             .options()
             .iter()
-            .position(|view| *view == self.views.active);
+            .position(|view| *view == self.views.active());
     }
 
     pub fn open_help(&mut self) {
@@ -4887,7 +4903,7 @@ impl App {
         };
         let branches_from_blame =
             view == crate::views::View::Branches && self.history == History::Blame;
-        if view == self.views.active {
+        if view == self.views.active() {
             // A followed Blame can itself occupy the Branches slot.
             if branches_from_blame {
                 let loaded = view.load().map(|mut target| {
@@ -4961,7 +4977,7 @@ impl App {
             }
         }
         self.hand_over(&mut target);
-        let previous = std::mem::replace(&mut target.views.active, view);
+        let previous = target.views.activate(view);
         let mut origin = std::mem::replace(self, target);
         origin.suspend();
         self.views.saved.insert(previous, Box::new(origin));
@@ -5052,9 +5068,7 @@ impl App {
             self.blame_back();
         } else if self.has_reference_back() {
             self.reference_back();
-        } else if let Some(mut previous) = self.previous_command.take() {
-            self.hand_over(&mut previous);
-            *self = *previous;
+        } else if self.close_command() {
             self.redraw = true;
         } else if self.exit_on_esc {
             self.quit = true;
@@ -5244,18 +5258,28 @@ impl App {
         true
     }
 
-    /// Replace this view with a command's, which takes over its view slot,
-    /// keeping it to return to with Escape.
+    /// Show a command typed in this view in a view of its own.
     fn enter_command(&mut self, mut target: Box<App>) {
         self.suspend();
         self.hand_over(&mut target);
+        let label = target.context.clone();
         if let Some(status) = &mut target.status_view {
             status.enable_images(target.images.enabled);
         }
         target.rebuild_show_rows();
         std::mem::swap(self, &mut target);
-        self.previous_command = Some(target);
+        self.views.open_command(label, target);
         self.redraw = true;
+    }
+
+    /// Return from a command to the view it was typed in.
+    fn close_command(&mut self) -> bool {
+        let Some(mut previous) = self.views.close_command() else {
+            return false;
+        };
+        self.hand_over(&mut previous);
+        *self = *previous;
+        true
     }
 
     fn jump_to_line(&mut self, value: &str) {

@@ -11,31 +11,133 @@ pub(crate) enum View {
     Stashes,
     Reflog,
     Original,
+    /// A command typed at the colon prompt, until Escape closes it.
+    Command(CommandId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CommandId(u64);
+
+/// How many typed commands to keep. Each may hold a large log in memory.
+const MAX_COMMANDS: usize = 3;
+
+struct OpenCommand {
+    id: CommandId,
+    label: String,
+    /// The view it was typed in, to return to when closed.
+    origin: View,
+    viewed: u64,
 }
 
 #[derive(Default)]
 pub(crate) struct Session {
-    pub active: View,
+    active: View,
     pub saved: HashMap<View, Box<App>>,
     pub original_label: Option<&'static str>,
+    /// In the order typed.
+    commands: Vec<OpenCommand>,
+    /// Counts views shown, to number commands and order when they were seen.
+    clock: u64,
 }
 
 impl Session {
+    pub fn active(&self) -> View {
+        self.active
+    }
+
+    /// Mark a view as the one shown, returning the one it replaces.
+    pub fn activate(&mut self, view: View) -> View {
+        self.clock += 1;
+        if let View::Command(id) = view {
+            if let Some(command) = self.commands.iter_mut().find(|command| command.id == id) {
+                command.viewed = self.clock;
+            }
+        }
+        std::mem::replace(&mut self.active, view)
+    }
+
+    pub fn in_command(&self) -> bool {
+        matches!(self.active, View::Command(_))
+    }
+
+    /// Activate a new view for a command typed in the active one, `typed_in`.
+    /// Retyping a command replaces its view. Otherwise the command unseen for
+    /// longest makes way when there are too many.
+    pub fn open_command(&mut self, label: String, typed_in: Box<App>) {
+        let id = CommandId(self.clock);
+        let origin = self.activate(View::Command(id));
+        self.saved.insert(origin, typed_in);
+        let replaced = self
+            .commands
+            .iter()
+            .position(|command| command.label == label)
+            .or_else(|| {
+                (self.commands.len() >= MAX_COMMANDS).then(|| {
+                    (0..self.commands.len()).min_by_key(|&index| self.commands[index].viewed)
+                })?
+            });
+        self.commands.push(OpenCommand {
+            id,
+            label,
+            origin,
+            viewed: self.clock,
+        });
+        if let Some(index) = replaced {
+            self.remove_command(index);
+        }
+    }
+
+    /// Drop the active command, activating the view it was typed in.
+    pub fn close_command(&mut self) -> Option<Box<App>> {
+        let index = self
+            .commands
+            .iter()
+            .position(|command| View::Command(command.id) == self.active)?;
+        let app = self.saved.remove(&self.commands[index].origin)?;
+        let origin = self.remove_command(index);
+        self.activate(origin);
+        Some(app)
+    }
+
+    /// Commands typed in the removed one return to where it would have.
+    fn remove_command(&mut self, index: usize) -> View {
+        let removed = self.commands.remove(index);
+        let view = View::Command(removed.id);
+        self.saved.remove(&view);
+        for command in &mut self.commands {
+            if command.origin == view {
+                command.origin = removed.origin;
+            }
+        }
+        removed.origin
+    }
+
     pub fn options(&self) -> Vec<View> {
         let mut options = vec![View::StatusLog, View::Branches, View::Stashes, View::Reflog];
         if self.original_label.is_some() {
             options.push(View::Original);
         }
+        options.extend(
+            self.commands
+                .iter()
+                .rev()
+                .map(|command| View::Command(command.id)),
+        );
         options
     }
 
-    pub fn label(&self, view: View) -> &'static str {
+    pub fn label(&self, view: View) -> &str {
         match view {
             View::StatusLog => "Status and Log",
             View::Branches => "Branches",
             View::Stashes => "Stashes",
             View::Reflog => "Reflog",
             View::Original => self.original_label.unwrap_or("Original view"),
+            View::Command(id) => self
+                .commands
+                .iter()
+                .find(|command| command.id == id)
+                .map_or("Command", |command| &command.label),
         }
     }
 }
@@ -55,14 +157,16 @@ impl View {
             Self::Branches => crate::branches::load_picker()?,
             Self::Stashes => crate::stash::load_app(&["--watch".into()])?,
             Self::Reflog => crate::git::start_reflog_app(&["--watch".into()]),
-            Self::Original => return Err("Original view is no longer available".into()),
+            Self::Original | Self::Command(_) => {
+                return Err("This view is no longer available".into())
+            }
         };
         app.context = match self {
             Self::StatusLog => "status",
             Self::Branches => "branch",
             Self::Stashes => "stash",
             Self::Reflog => "reflog",
-            Self::Original => unreachable!(),
+            Self::Original | Self::Command(_) => unreachable!(),
         }
         .into();
         Ok(app)
@@ -151,9 +255,11 @@ mod tests {
         command(&mut app, "grep missing");
         assert_eq!(app.message(), Some("no matches"));
         assert_eq!(app.selected, 1);
-        switch(&mut app, View::StatusLog);
+        assert_eq!(app.views.label(app.views.active), "blame two words.txt");
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.mode, Mode::Grep);
+        let typed = app.views.active;
+        assert_eq!(app.views.label(typed), "grep two words");
         press(&mut app, KeyCode::End);
         press(&mut app, KeyCode::Char('B'));
         assert_eq!(app.history, History::Blame);
@@ -162,11 +268,20 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.mode, Mode::Log);
         assert_eq!(app.history, History::Blame);
+        // The view it was typed in stays available beside the command.
+        switch(&mut app, View::Branches);
+        switch(&mut app, View::StatusLog);
+        assert_eq!(app.history, History::Log);
+        app.selected = 1;
+        switch(&mut app, typed);
+        assert_eq!(app.history, History::Blame);
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.mode, Mode::Grep);
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.mode, Mode::Log);
         assert_eq!(app.selected, 1);
+        assert_eq!(app.views.active, View::StatusLog);
+        assert!(!app.views.options().contains(&typed));
         assert!(!app.quit);
         press(&mut app, KeyCode::Char(':'));
         press(&mut app, KeyCode::Char('d'));
@@ -206,6 +321,67 @@ mod tests {
         assert_eq!(app.message(), None, ":{text}");
     }
 
+    #[test]
+    fn typed_commands_stay_open_until_unseen_for_longest() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
+        let typed = |app: &App| {
+            app.views
+                .commands
+                .iter()
+                .rev()
+                .map(|command| command.label.clone())
+                .collect::<Vec<_>>()
+        };
+        run_command(&mut app, "grep base");
+        let grep = app.views.active;
+        switch(&mut app, View::StatusLog);
+        run_command(&mut app, "blame file.txt");
+        switch(&mut app, View::Branches);
+        run_command(&mut app, "show HEAD");
+        assert_eq!(typed(&app), ["show HEAD", "blame file.txt", "grep base"]);
+        switch(&mut app, grep);
+        assert_eq!(app.mode, Mode::Grep);
+        switch(&mut app, View::StatusLog);
+        run_command(&mut app, "log --all");
+        assert_eq!(typed(&app), ["log --all", "show HEAD", "grep base"]);
+        // Closing one returns where it was typed, leaving the others.
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.views.active, View::StatusLog);
+        assert_eq!(typed(&app), ["show HEAD", "grep base"]);
+        // Retyping a command doesn't list it twice.
+        run_command(&mut app, "grep base");
+        assert_ne!(app.views.active, grep);
+        assert_eq!(typed(&app), ["grep base", "show HEAD"]);
+        assert_eq!(app.views.saved.len(), 3);
+        let show = app.views.options().pop().unwrap();
+        switch(&mut app, show);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.views.active, View::Branches);
+        assert_eq!(app.history, History::Branches);
+
+        // A command typed in another's view returns there, or past it once
+        // it's gone.
+        for command in ["grep base", "blame file.txt", "show HEAD", "log --all"] {
+            run_command(&mut app, command);
+        }
+        assert_eq!(typed(&app), ["log --all", "show HEAD", "blame file.txt"]);
+        run_command(&mut app, "show HEAD");
+        assert_eq!(typed(&app), ["show HEAD", "log --all", "blame file.txt"]);
+        // Show returns to its own Log first.
+        press(&mut app, KeyCode::Esc);
+        for expected in ["log --all", "blame file.txt"] {
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(app.views.label(app.views.active), expected);
+        }
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.views.active, View::Branches);
+        assert!(typed(&app).is_empty());
+    }
+
     fn blame_date(app: &App) -> &str {
         &app.commits[app.selected].blame().unwrap().file.date
     }
@@ -241,7 +417,7 @@ mod tests {
         // keeps session settings changed meanwhile.
         app.show_wrap = true;
         for _ in 0..10 {
-            if app.previous_command.is_none() && !app.has_reference_back() {
+            if !app.views.in_command() {
                 break;
             }
             press(&mut app, KeyCode::Esc);

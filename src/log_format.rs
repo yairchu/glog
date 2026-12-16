@@ -639,7 +639,7 @@ fn author_width(commit: &Commit) -> usize {
 
 /// Shorten text to a display width, ending it with an ellipsis.
 /// Graphemes stay whole, so combining marks keep their base letters.
-fn truncate(text: &str, width: usize) -> String {
+pub(crate) fn truncate(text: &str, width: usize) -> String {
     let span = Span::raw(text);
     if span.width() <= width {
         return text.to_owned();
