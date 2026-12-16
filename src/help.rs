@@ -389,9 +389,12 @@ fn unquote(word: &str) -> String {
 
 /// Escape a word with backslashes, leaving it easy to continue typing.
 fn quote(word: &str) -> String {
+    if word.contains('\n') {
+        return shell_words::quote(word).into_owned();
+    }
     let mut quoted = String::with_capacity(word.len());
     for c in word.chars() {
-        if matches!(c, ' ' | '\\' | '\'' | '"' | '#') {
+        if matches!(c, ' ' | '\t' | '\\' | '\'' | '"' | '#') {
             quoted.push('\\');
         }
         quoted.push(c);
@@ -905,6 +908,19 @@ mod tests {
         assert_eq!(among("sr"), ["src/"]);
         assert_eq!(among("src/"), ["src/main.rs"]);
         assert_eq!(among("s").last().unwrap(), "src/");
+    }
+
+    #[test]
+    fn completed_paths_keep_tabs_and_newlines() {
+        let paths = ["tab\tfile.txt", "newline\nit's.txt"];
+        for (prefix, path) in ["tab", "newline"].into_iter().zip(paths) {
+            let completed = values_among(&format!("blame -- {prefix}"), &paths);
+            assert_eq!(completed.len(), 1);
+            assert_eq!(
+                shell_words::split(&completed[0]).unwrap(),
+                ["blame", "--", path]
+            );
+        }
     }
 
     #[test]
