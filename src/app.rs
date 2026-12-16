@@ -5151,10 +5151,14 @@ impl App {
             (None, true) => 0,
             (None, false) => count - 1,
         };
-        // Keep what follows the cursor, sharing its space with the completion.
-        let (_, rest) = crate::input::split_at_cursor(input);
+        let (before, rest) = crate::input::split_at_cursor(input);
+        let rest = if previous.is_none() {
+            crate::help::after_completion_word(input.value(), before.len())
+        } else {
+            rest
+        };
         let completed = completions[index].value.as_str();
-        let completed = if rest.starts_with(' ') {
+        let completed = if rest.starts_with([' ', '\t', '\n']) {
             completed.strip_suffix(' ').unwrap_or(completed)
         } else {
             completed
@@ -5216,7 +5220,7 @@ impl App {
         let Some(input) = self.command_input.take() else {
             return;
         };
-        let value = input.value().trim();
+        let value = crate::help::trim_command(input.value());
         if value.is_empty() {
             return;
         }

@@ -266,8 +266,8 @@ glog range-diff main topic@{1} topic      # since topic's last update, such as a
 glog range-diff main origin/topic topic   # since topic was pushed
 ```
 
-At the `:` prompt, Tab after `range-diff` suggests such comparisons for the
-current branch, looking up what it was before its latest rebases and amends.
+At the `:` prompt, Tab after `range-diff` suggests comparing the current
+branch to what it was before its latest rebases, amends, and resets.
 
 Scroll Git's colored comparison with the mouse wheel or paging keys, and
 search with `/` or `?`. Git's other range-diff forms and options work too.

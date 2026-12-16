@@ -788,6 +788,33 @@ mod tests {
     }
 
     #[test]
+    fn tab_replaces_the_word_at_the_cursor_and_keeps_later_arguments() {
+        let mut app = App::new(Vec::new());
+        app.command_input = Some(Input::new("status --watch".into()).with_cursor(2));
+        let value = |app: &App| app.command_input.as_ref().unwrap().value().to_owned();
+        handle(key(KeyCode::Tab), &mut app);
+        assert_eq!(value(&app), "status --watch");
+        handle(key(KeyCode::Tab), &mut app);
+        assert_eq!(value(&app), "stash --watch");
+    }
+
+    #[test]
+    fn tab_leaves_existing_arguments_it_would_drop_or_repeat() {
+        let mut app = App::new(Vec::new());
+        for (text, cursor) in [
+            // Before a word, rather than in it.
+            ("stash --stat", "stash ".len()),
+            ("status", 0),
+            // The only completion is gh search code.
+            ("gh search code foo", "gh s".len()),
+        ] {
+            app.command_input = Some(Input::new(text.into()).with_cursor(cursor));
+            handle(key(KeyCode::Tab), &mut app);
+            assert_eq!(app.command_input.as_ref().unwrap().value(), text);
+        }
+    }
+
+    #[test]
     fn layout_hint_is_visible_in_navigation_and_expires_without_losing_status() {
         use ratatui::{backend::TestBackend, Terminal};
         use std::time::Duration;

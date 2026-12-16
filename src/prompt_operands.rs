@@ -60,9 +60,12 @@ pub struct Match {
 }
 
 impl Candidates {
-    /// Read the names again, offering those already read until then.
+    /// Read the names again, offering those already read until then, and
+    /// forget what else was looked up.
     pub fn reload(&mut self) {
         self.loading_names = Some(BackgroundRead::start(Names::load));
+        self.commits = Commits::default();
+        self.loading_commits = None;
         self.comparisons = None;
         self.loading_comparisons = None;
     }
@@ -184,7 +187,7 @@ impl Candidates {
             if matches.last().is_none_or(|last| last.word != path) {
                 matches.push(Match {
                     word: path.to_owned(),
-                    label: path[name..].to_owned(),
+                    label: crate::diff::display_path(&path.as_bytes()[name..]),
                     summary: "".into(),
                 });
             }
@@ -381,7 +384,13 @@ fn read_names(mut command: std::process::Command, separator: u8, cancel: &Cancel
         .stdout
         .split(|byte| *byte == separator)
         .filter_map(|name| std::str::from_utf8(name).ok())
-        .filter(|name| !name.is_empty() && !name.contains(char::is_control))
+        .filter(|name| {
+            // NUL-delimited paths may contain tabs and newlines in a filename.
+            !name.is_empty()
+                && !name.contains(|c: char| {
+                    c.is_control() && !(separator == 0 && matches!(c, '\t' | '\n'))
+                })
+        })
         .map(str::to_owned)
         .collect()
 }
@@ -458,5 +467,30 @@ mod tests {
             found(format!("main..{}", &hash[..7]))
         );
         assert_eq!(complete(&tree[..12]), []);
+    }
+
+    #[test]
+    fn reopening_the_prompt_finds_commits_fetched_since() {
+        use crate::git::tests::{git_command, succeed, trimmed, CurrentDirGuard, TestDirectory};
+        let git = |args: &[&str]| trimmed(succeed(&mut git_command(args)));
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["init", "-q", "other"]);
+        git(&["-C", "other", "commit", "-q", "--allow-empty", "-m", "new"]);
+        let hash = git(&["-C", "other", "rev-parse", "HEAD"]);
+        let mut candidates = Candidates::default();
+        let mut reopen = || {
+            candidates.reload();
+            candidates.poll(hash_prefix(&hash[..8]).as_deref());
+            while candidates.loading() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                candidates.poll(None);
+            }
+            candidates.matches(&hash[..8], &[Kind::Revision]).len()
+        };
+        assert_eq!(reopen(), 0);
+        git(&["fetch", "-q", "./other", "HEAD"]);
+        assert_eq!(reopen(), 1);
     }
 }

@@ -322,6 +322,161 @@ mod tests {
     }
 
     #[test]
+    fn commands_ignore_surrounding_whitespace() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
+        run_command(&mut app, "grep base");
+        // Option-Space types a no-break space on macOS.
+        for command in ["log", "log ", " log \u{a0}"] {
+            run_command(&mut app, command);
+        }
+        press(&mut app, KeyCode::Char(':'));
+        for expected in ["log", "grep base"] {
+            press(&mut app, KeyCode::Up);
+            assert_eq!(app.command_input.as_ref().unwrap().value(), expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prompt_opens_completed_file_with_trailing_space() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        let path = "trailing.txt ";
+        fs::write(path, "file with a trailing space\n").unwrap();
+        git(&["add", "--", path]);
+
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
+        press(&mut app, KeyCode::Char(':'));
+        for c in "trailing".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        while app.loading_prompt_candidates() {
+            app.poll_prompt_candidates();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(
+            app.command_input.as_ref().unwrap().value(),
+            "trailing.txt\\ "
+        );
+        press(&mut app, KeyCode::Enter);
+        while app.loading_command() {
+            app.poll_command();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(app.message(), None);
+        assert!(app.file_view());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn prompt_opens_completed_paths_with_tabs_and_newlines() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
+
+        for (prefix, path) in [("tab", "tab\tfile.txt"), ("newline", "newline\nfile.txt")] {
+            fs::write(path, "file contents\n").unwrap();
+            git(&["add", "--", path]);
+            press(&mut app, KeyCode::Char(':'));
+            for c in prefix.chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
+            while app.loading_prompt_candidates() {
+                app.poll_prompt_candidates();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            press(&mut app, KeyCode::Tab);
+            let completed = app.command_input.as_ref().unwrap().value();
+            assert_eq!(shell_words::split(completed).unwrap(), [path]);
+            press(&mut app, KeyCode::Enter);
+            while app.loading_command() {
+                app.poll_command();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(app.message(), None);
+            assert!(app.file_view());
+            press(&mut app, KeyCode::Esc);
+        }
+    }
+
+    #[test]
+    fn pasted_links_may_contain_quotes() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        fs::write("what's new.txt", "news\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "news"]);
+        let hash = git(&["rev-parse", "HEAD"]);
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
+        run_command(
+            &mut app,
+            &format!("https://github.com/o/r/blob/{hash}/what's%20new.txt "),
+        );
+        assert!(app.file_view());
+    }
+
+    #[test]
+    fn typed_file_in_another_case_has_its_tracked_history() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        if !std::path::Path::new("FILE.TXT").exists() {
+            // The filesystem is case-sensitive.
+            return;
+        }
+        let mut app =
+            crate::prompt_command("FILE.TXT", None, &crate::git::Cancel::default()).unwrap();
+        assert_eq!(app.context, "file.txt");
+        press(&mut app, KeyCode::Char('B'));
+        assert_eq!(
+            app.commits[app.selected].kind,
+            crate::git::CommitKind::Revision
+        );
+    }
+
+    #[test]
+    fn typed_file_keeps_its_history_through_a_staged_rename() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        git(&["mv", "file.txt", "renamed.txt"]);
+        let mut app =
+            crate::prompt_command("renamed.txt", None, &crate::git::Cancel::default()).unwrap();
+        press(&mut app, KeyCode::Char('B'));
+        assert_eq!(
+            app.commits[app.selected].kind,
+            crate::git::CommitKind::Revision
+        );
+    }
+
+    #[test]
+    fn blaming_a_filtered_file_keeps_its_lines() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        git(&["config", "filter.body.clean", "sed 1,2d"]);
+        git(&["config", "filter.body.required", "true"]);
+        fs::write(".gitattributes", "*.txt filter=body\n").unwrap();
+        fs::write("filtered.txt", "head 1\nhead 2\nbody 1\nbody 2\n").unwrap();
+        git(&["add", ".gitattributes", "filtered.txt"]);
+        git(&["commit", "-qm", "filtered"]);
+        let mut app =
+            crate::prompt_command("filtered.txt:3", None, &crate::git::Cancel::default()).unwrap();
+        press(&mut app, KeyCode::Char('B'));
+        let kinds: Vec<_> = app.commits.iter().map(|commit| commit.kind).collect();
+        use crate::git::CommitKind::{Revision, WorkingTree};
+        assert_eq!(kinds, [WorkingTree, WorkingTree, Revision, Revision]);
+        assert_eq!(app.selected, 2);
+    }
+
+    #[test]
     fn typed_commands_stay_open_until_unseen_for_longest() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());

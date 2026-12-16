@@ -143,7 +143,14 @@ fn prompt_command(
     blame_date: Option<&str>,
     cancel: &git::Cancel,
 ) -> Result<Box<App>, String> {
-    let args = shell_words::split(value).map_err(|e| e.to_string())?;
+    // Pasted links aren't quoted for a shell, and may contain quotes.
+    let link = [value.trim().to_owned()];
+    let args = if !link[0].contains(char::is_whitespace) && github_link::from_args(&link).is_some()
+    {
+        link.to_vec()
+    } else {
+        shell_words::split(value).map_err(|e| e.to_string())?
+    };
     // Unlike on the command line, Log isn't implied, so a mistyped command
     // or `:q` from other pagers isn't taken as a revision.
     if named_command(&args).is_none() && github_link::from_args(&args).is_none() {
@@ -174,7 +181,7 @@ fn launch(
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
     if let Some(link) = github_link::from_args(args) {
-        let (command, mut app) = link?.open(inherited_blame_date)?;
+        let (command, mut app) = link?.open(inherited_blame_date, cancel)?;
         cancel.check()?;
         app.blame_date = inherited_blame_date.map(str::to_owned);
         initialize_views(&mut app, command, &[]);

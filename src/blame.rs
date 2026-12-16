@@ -883,14 +883,24 @@ impl BlameLine {
     }
 }
 
-/// The version of a file on disk, depending on whether HEAD has it.
+/// The version of a file on disk, depending on whether HEAD or the index has
+/// it. Git follows renames in the index to their history.
 pub(crate) fn worktree_version(path: &[u8], repository: &git::Repository) -> Version {
+    let staged = || {
+        let mut pathspec = std::ffi::OsString::from(":(top,literal)");
+        pathspec.push(git::raw_path(path));
+        git::read_command_at(Some(repository))
+            .args(["ls-files", "-z", "--"])
+            .arg(pathspec)
+            .output()
+            .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+    };
     let committed = git::read_command_at(Some(repository))
         .args(["cat-file", "-e"])
         .arg(blob_spec("HEAD", path))
         .output()
         .is_ok_and(|out| out.status.success());
-    if committed {
+    if committed || staged() {
         Version::Worktree
     } else {
         Version::Untracked
@@ -913,13 +923,43 @@ pub fn load_typed_file(typed: &str) -> Option<Result<crate::app::App, String>> {
             return Err(format!("{path} is not a file"));
         }
         let repository = git::Repository::main()?;
-        let path = root_path(path, &repository)?;
+        let path = tracked_spelling(root_path(path, &repository)?, &repository);
         let version = worktree_version(&path, &repository);
         if snapshot_contents(&version, &path, &repository, false)?.contains(&0) {
             return Err("the file is binary; this view supports text files".into());
         }
         load_version(version, &path, repository, line)
     })())
+}
+
+/// The path as Git tracks it, where the filesystem ignores the case typed.
+fn tracked_spelling(path: Vec<u8>, repository: &git::Repository) -> Vec<u8> {
+    let ignores_case = git::read_command_at(Some(repository))
+        .args(["config", "--type=bool", "--get", "core.ignorecase"])
+        .output()
+        .is_ok_and(|output| output.stdout.trim_ascii() == b"true");
+    if !ignores_case {
+        return path;
+    }
+    let mut pathspec = std::ffi::OsString::from(":(top,literal,icase)");
+    pathspec.push(git::raw_path(&path));
+    let Ok(output) = git::read_command_at(Some(repository))
+        .args(["ls-files", "-z", "--full-name", "--"])
+        .arg(pathspec)
+        .output()
+    else {
+        return path;
+    };
+    let tracked = || {
+        output
+            .stdout
+            .split(|&byte| byte == 0)
+            .filter(|name| !name.is_empty())
+    };
+    if tracked().any(|name| name == path) {
+        return path;
+    }
+    tracked().next().map_or(path, <[u8]>::to_vec)
 }
 
 /// The path from the repository root of one typed in the current directory.
@@ -1329,6 +1369,8 @@ enum BlameLookup {
     Standard,
     CheckLineSuffix,
     HistoricalAttributes,
+    /// Blame the contents without applying the path's clean filter to them.
+    Unfiltered,
 }
 
 enum BlameError {
@@ -1367,6 +1409,17 @@ impl From<String> for BlameError {
     }
 }
 
+/// The name of the filter that attributes assign to `path`.
+fn filter_driver(path: &[u8], repository: Option<&git::Repository>) -> Option<String> {
+    let output = git::read_command_at(repository)
+        .args(["check-attr", "-z", "filter", "--"])
+        .arg(git::raw_path(path))
+        .output()
+        .ok()?;
+    let value = output.stdout.split(|&byte| byte == 0).nth(2)?;
+    String::from_utf8(value.to_vec()).ok()
+}
+
 fn try_blame(
     revision: Option<&str>,
     path: &[u8],
@@ -1395,6 +1448,13 @@ fn try_blame(
     let mut command = git::read_command_at(repository);
     if let (BlameLookup::HistoricalAttributes, Some(revision)) = (&lookup, revision) {
         command.arg(format!("--attr-source={revision}"));
+    }
+    if matches!(lookup, BlameLookup::Unfiltered) {
+        if let Some(filter) = filter_driver(path, repository) {
+            for setting in ["clean=", "process=", "required=false"] {
+                command.args(["-c", &format!("filter.{filter}.{setting}")]);
+            }
+        }
     }
     command.args(["-c", "core.quotepath=true", "blame", "--porcelain"]);
     if !textconv {
@@ -1448,6 +1508,26 @@ fn try_blame(
         return Err(BlameError::Other(message));
     }
     let lines = parse_porcelain(&output.stdout)?;
+    // Git applies clean filters to the contents. One that adds or drops lines
+    // would leave the blame out of step with the contents shown.
+    if contents.is_some_and(|contents| {
+        contents
+            .bytes
+            .split_inclusive(|&byte| byte == b'\n')
+            .count()
+            != lines.len()
+    }) && !matches!(lookup, BlameLookup::Unfiltered)
+    {
+        return try_blame(
+            revision,
+            path,
+            repository,
+            date,
+            textconv,
+            contents,
+            BlameLookup::Unfiltered,
+        );
+    }
     let repository = match repository {
         Some(repository) => repository.clone(),
         None => git::Repository::main()?,

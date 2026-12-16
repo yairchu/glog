@@ -7,6 +7,10 @@ use std::{
 
 const LIMIT: usize = 100;
 
+/// Stands for a newline within a saved entry, as each takes one line. Unlike
+/// an escape sequence, it can't occur in entries saved by earlier versions.
+const SAVED_NEWLINE: &str = "\0";
+
 #[derive(Default)]
 pub struct Histories {
     pub searches: History,
@@ -84,7 +88,10 @@ impl History {
         file.lock()?;
         let mut entries = read(&mut file)?;
         push(&mut entries, entry);
-        let text = entries.join("\n") + "\n";
+        let text = entries
+            .iter()
+            .map(|entry| entry.replace('\n', SAVED_NEWLINE) + "\n")
+            .collect::<String>();
         file.seek(SeekFrom::Start(0))?;
         file.set_len(0)?;
         file.write_all(text.as_bytes())
@@ -110,7 +117,7 @@ fn read(file: &mut File) -> io::Result<Vec<String>> {
         .lines()
         .filter(|entry| !entry.is_empty())
     {
-        push(&mut entries, entry);
+        push(&mut entries, &entry.replace(SAVED_NEWLINE, "\n"));
     }
     Ok(entries)
 }
@@ -150,6 +157,17 @@ mod tests {
             History::from_path(Some(path)).entries,
             ["older", "日本語", "newer"]
         );
+    }
+
+    #[test]
+    fn entries_with_newlines_survive_new_sessions() {
+        let directory = TestDirectory::new();
+        let path = directory.path().join("command_history");
+        let entries = ["blame 'new\nline.txt'", r"grep 'a\nb'"];
+        for entry in entries {
+            History::from_path(Some(path.clone())).record(entry);
+        }
+        assert_eq!(History::from_path(Some(path)).entries, entries);
     }
 
     #[test]

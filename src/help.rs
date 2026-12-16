@@ -270,7 +270,26 @@ pub fn hash_prefix(value: &str, rest: &str) -> Option<String> {
 /// command, its operands, or its options at a `-` or if it takes no operand there.
 /// Options that only apply at startup are omitted. `value` ends at the
 /// cursor, with `rest` after it.
+///
+/// Before an existing word there are none, as it isn't clear whether to
+/// replace it. Nor are any of several words offered before other words, which
+/// they may repeat.
 pub fn completions(value: &str, rest: &str, candidates: &Candidates) -> Vec<Completion> {
+    let full = format!("{value}{rest}");
+    let later = after_completion_word(&full, value.len());
+    if last_word_start(value) == value.len() && later.len() < rest.len() {
+        return Vec::new();
+    }
+    let mut completions = completions_at_end(value, rest, candidates);
+    if !later.trim().is_empty() {
+        let typed = word_separators(value.trim_start()).count();
+        completions
+            .retain(|completion| word_separators(trim_command(&completion.value)).count() <= typed);
+    }
+    completions
+}
+
+fn completions_at_end(value: &str, rest: &str, candidates: &Candidates) -> Vec<Completion> {
     if let Some(topic) = value.strip_prefix("help ") {
         return command_completions(topic)
             .map(|completion| Completion {
@@ -357,13 +376,25 @@ pub fn usage(value: &str) -> Vec<&'static str> {
 /// Where the word being typed begins, separating words as `shell_words`
 /// does: whitespace that is quoted or escaped is part of a word.
 fn last_word_start(value: &str) -> usize {
-    let mut start = 0;
+    word_separators(value).last().map_or(0, |index| index + 1)
+}
+
+/// Keep the arguments after the word being completed. Scan from the start so
+/// quotes and escapes that begin before the cursor still affect that word.
+pub fn after_completion_word(value: &str, cursor: usize) -> &str {
+    let end = word_separators(value)
+        .find(|&index| index >= cursor)
+        .unwrap_or(value.len());
+    &value[end..]
+}
+
+fn word_separators(value: &str) -> impl Iterator<Item = usize> + '_ {
     let mut quote = None;
     let mut escaped = false;
-    for (index, c) in value.char_indices() {
+    value.char_indices().filter_map(move |(index, c)| {
         if escaped {
             escaped = false;
-            continue;
+            return None;
         }
         match (quote, c) {
             (Some('\''), '\\') => {}
@@ -371,11 +402,11 @@ fn last_word_start(value: &str) -> usize {
             (Some(open), _) if c == open => quote = None,
             (Some(_), _) => {}
             (None, '\'' | '"') => quote = Some(c),
-            (None, ' ' | '\t' | '\n') => start = index + 1,
+            (None, ' ' | '\t' | '\n') => return Some(index),
             _ => {}
         }
-    }
-    start
+        None
+    })
 }
 
 /// What a word stands for, even while its quotation is still open.
@@ -387,11 +418,27 @@ fn unquote(word: &str) -> String {
         .unwrap_or_else(|| word.to_owned())
 }
 
+/// Trim whitespace around a command, besides an escaped character at its end.
+pub fn trim_command(value: &str) -> &str {
+    let value = value.trim_start();
+    let trimmed = value.trim_end();
+    let backslashes = trimmed.len() - trimmed.trim_end_matches('\\').len();
+    let escaped = if backslashes % 2 == 1 {
+        value[trimmed.len()..].chars().next()
+    } else {
+        None
+    };
+    &value[..trimmed.len() + escaped.map_or(0, char::len_utf8)]
+}
+
 /// Escape a word with backslashes, leaving it easy to continue typing.
 fn quote(word: &str) -> String {
+    if word.contains('\n') {
+        return shell_words::quote(word).into_owned();
+    }
     let mut quoted = String::with_capacity(word.len());
     for c in word.chars() {
-        if matches!(c, ' ' | '\\' | '\'' | '"' | '#') {
+        if c.is_whitespace() || matches!(c, '\\' | '\'' | '"' | '#') {
             quoted.push('\\');
         }
         quoted.push(c);
@@ -717,8 +764,8 @@ and > one only in the new version.
 
 BASE is what both versions branched from, so its own commits are left out.
 With OLD_TIP...NEW_TIP, commits that a rebase moved onto show as new ones.
-At the : prompt, Tab suggests comparisons for the current branch from its reflog
-and pushed version. Scroll with the mouse wheel or paging keys; / and ? search.
+At the : prompt, Tab suggests comparisons for the current branch from its reflog.
+Scroll with the mouse wheel or paging keys; / and ? search.
 Git's other options work too.";
 
 const BRANCH_RANGE_DIFF: &str =
@@ -905,6 +952,19 @@ mod tests {
         assert_eq!(among("sr"), ["src/"]);
         assert_eq!(among("src/"), ["src/main.rs"]);
         assert_eq!(among("s").last().unwrap(), "src/");
+    }
+
+    #[test]
+    fn completed_paths_keep_tabs_and_newlines() {
+        let paths = ["tab\tfile.txt", "newline\nit's.txt"];
+        for (prefix, path) in ["tab", "newline"].into_iter().zip(paths) {
+            let completed = values_among(&format!("blame -- {prefix}"), &paths);
+            assert_eq!(completed.len(), 1);
+            assert_eq!(
+                shell_words::split(&completed[0]).unwrap(),
+                ["blame", "--", path]
+            );
+        }
     }
 
     #[test]
