@@ -11,7 +11,7 @@ pub struct Link {
     /// As `OWNER/REPO`.
     repository: String,
     page: Page,
-    /// The commit, or the revision and path, which both may contain slashes.
+    /// The decoded commit hash, or the URL-encoded revision and path.
     target: String,
     line: Option<usize>,
 }
@@ -84,12 +84,13 @@ impl Link {
             "commit" => Page::Commit,
             _ => return None,
         };
-        let target = percent_decode(target)?;
-        let valid = match page {
-            Page::Blame | Page::File => target.contains('/'),
-            Page::Commit => is_hash(&target),
+        let decoded = percent_decode(target)?;
+        let target = match page {
+            Page::Blame | Page::File if target.contains('/') => target.to_owned(),
+            Page::Commit if is_hash(&decoded) => decoded,
+            _ => return None,
         };
-        valid.then(|| Self {
+        Some(Self {
             repository: format!("{owner}/{name}"),
             page,
             target,
@@ -157,35 +158,44 @@ impl Link {
         repository: &git::Repository,
         cancel: &git::Cancel,
     ) -> Result<(String, String), String> {
+        let decode = |part| percent_decode(part).ok_or("Invalid URL encoding in the link");
         let (first, path) = self.target.split_once('/').ok_or("The link has no file")?;
+        let first = decode(first)?;
+        let first = first.as_str();
         if is_hash(first) {
             if let Some(commit) = git::resolve_commits([first], Some(repository)).remove(first) {
-                return Ok((commit, path.to_owned()));
+                return Ok((commit, decode(path)?));
             }
         }
         let remote = self.remote(repository)?;
         if is_hash(first) && matches!(first.len(), 40 | 64) {
             return Err(unavailable(&format!("Commit {}", &first[..7]), &remote));
         }
-        // The refs also tell us where a branch or tag name with slashes ends.
-        let (target, branches, tags) = if let Some(target) = self.target.strip_prefix("refs/heads/")
-        {
-            (target, true, false)
-        } else if let Some(target) = self.target.strip_prefix("refs/tags/") {
-            (target, false, true)
-        } else {
-            (self.target.as_str(), true, true)
-        };
-        let candidates: Vec<_> = target
+        // Literal slashes can delimit the ref. Encoded slashes belong to
+        // the ref or path on their side of that boundary.
+        let namespaces = ["refs/heads/", "refs/tags/"];
+        let decoded = decode(&self.target)?;
+        let explicit = namespaces
+            .into_iter()
+            .find(|prefix| decoded.starts_with(prefix));
+        let candidates: Vec<_> = self
+            .target
             .match_indices('/')
-            .flat_map(|(end, _)| {
-                let (name, path) = (&target[..end], &target[end + 1..]);
-                [
-                    branches.then(|| (format!("refs/heads/{name}"), path)),
-                    tags.then(|| (format!("refs/tags/{name}"), path)),
-                ]
-                .into_iter()
-                .flatten()
+            .filter_map(|(end, _)| {
+                let name = percent_decode(&self.target[..end])?;
+                Some((name, &self.target[end + 1..]))
+            })
+            .flat_map(|(name, path)| {
+                namespaces
+                    .into_iter()
+                    .filter_map(move |prefix| match explicit {
+                        Some(namespace) if namespace == prefix => name
+                            .strip_prefix(prefix)
+                            .filter(|suffix| !suffix.is_empty())
+                            .map(|_| (name.clone(), path)),
+                        Some(_) => None,
+                        None => Some((format!("{prefix}{name}"), path)),
+                    })
             })
             .collect();
         let mut command = git::read_command_at(Some(repository));
@@ -225,7 +235,7 @@ impl Link {
         let commit = git::resolve_commits([hash], Some(repository))
             .remove(hash)
             .ok_or_else(|| unavailable(&format!("Commit {}", &hash[..7]), &remote))?;
-        Ok((commit, path.to_owned()))
+        Ok((commit, decode(path)?))
     }
 }
 
@@ -247,7 +257,7 @@ mod tests {
         let parsed =
             Link::parse("https://github.com/o/r/blame/main/a%20b/c.rs?plain=1#L10C2-L20").unwrap();
         assert_eq!(parsed.repository, "o/r");
-        assert_eq!(parsed.target, "main/a b/c.rs");
+        assert_eq!(parsed.target, "main/a%20b/c.rs");
         assert_eq!((parsed.page, parsed.line), (Page::Blame, Some(10)));
         for other in [
             "https://github.com/o/r/blame/main",
