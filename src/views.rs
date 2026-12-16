@@ -388,6 +388,23 @@ mod tests {
     }
 
     #[test]
+    fn pasted_links_may_contain_quotes() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        fs::write("what's new.txt", "news\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "news"]);
+        let hash = git(&["rev-parse", "HEAD"]);
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
+        run_command(
+            &mut app,
+            &format!("https://github.com/o/r/blob/{hash}/what's%20new.txt "),
+        );
+        assert!(app.file_view());
+    }
+
+    #[test]
     fn typed_file_in_another_case_has_its_tracked_history() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
