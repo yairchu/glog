@@ -5,6 +5,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ## Unreleased
 
+## 1.5.0 - 2026-12-17
+
 ### Added
 
 - Browse tracked files with `glog ls-files [-- pathspec...]`. Open a file,
@@ -907,7 +909,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - Initial release of the interactive `git log` and `git show` browser.
 
-[Unreleased]: https://github.com/yairchu/glog/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/yairchu/glog/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/yairchu/glog/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/yairchu/glog/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/yairchu/glog/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/yairchu/glog/compare/v1.1.0...v1.2.0
