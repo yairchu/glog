@@ -732,8 +732,8 @@ and > one only in the new version.
 
 BASE is what both versions branched from, so its own commits are left out.
 With OLD_TIP...NEW_TIP, commits that a rebase moved onto show as new ones.
-At the : prompt, Tab suggests comparisons for the current branch from its reflog
-and pushed version. Scroll with the mouse wheel or paging keys; / and ? search.
+At the : prompt, Tab suggests comparisons for the current branch from its reflog.
+Scroll with the mouse wheel or paging keys; / and ? search.
 Git's other options work too.";
 
 const BRANCH_RANGE_DIFF: &str =
