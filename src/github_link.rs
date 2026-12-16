@@ -178,7 +178,7 @@ impl Link {
         let explicit = namespaces
             .into_iter()
             .find(|prefix| decoded.starts_with(prefix));
-        let candidates: Vec<_> = self
+        let mut candidates: Vec<_> = self
             .target
             .match_indices('/')
             .filter_map(|(end, _)| {
@@ -198,6 +198,10 @@ impl Link {
                     })
             })
             .collect();
+        if first == "HEAD" {
+            // GitHub's name for the default branch.
+            candidates.push((first.to_owned(), path));
+        }
         let mut command = git::read_command_at(Some(repository));
         command.args(["ls-remote", "--", &remote]);
         for (name, _) in &candidates {
@@ -343,6 +347,11 @@ mod tests {
         assert!(open("owner/repo/blob/refs/tags/main/a").is_err());
         assert!(open("owner/repo/blob/refs/heads/v2/a").is_err());
         assert_eq!(open("owner/repo/blame/refs/heads/main/a"), at(&pushed, "a"));
+        let origin_git = |args: &[&str]| {
+            git(&[&["--git-dir", origin.to_str().unwrap()], args].concat());
+        };
+        origin_git(&["symbolic-ref", "HEAD", "refs/heads/feat/x"]);
+        assert_eq!(open("owner/repo/blob/HEAD/a/b"), at(&topic, "a/b"));
         // A commit needs no matching remote; a branch does.
         assert_eq!(
             open(&format!("other/fork/blame/{topic}/a")),
