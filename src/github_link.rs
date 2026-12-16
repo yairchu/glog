@@ -160,17 +160,24 @@ impl Link {
         let remote = self.remote(repository)?;
         // Only the refs tell where a branch name with slashes ends. Local
         // branches may differ from GitHub's, so use the remote's.
-        let candidates: Vec<_> = self
-            .target
+        let (target, branches, tags) = if let Some(target) = self.target.strip_prefix("refs/heads/")
+        {
+            (target, true, false)
+        } else if let Some(target) = self.target.strip_prefix("refs/tags/") {
+            (target, false, true)
+        } else {
+            (self.target.as_str(), true, true)
+        };
+        let candidates: Vec<_> = target
             .match_indices('/')
             .flat_map(|(end, _)| {
-                let (name, path) = (&self.target[..end], &self.target[end + 1..]);
-                let branch = name.strip_prefix("refs/heads/").unwrap_or(name);
-                let tag = name.strip_prefix("refs/tags/").unwrap_or(name);
+                let (name, path) = (&target[..end], &target[end + 1..]);
                 [
-                    (format!("refs/remotes/{remote}/{branch}"), path),
-                    (format!("refs/tags/{tag}"), path),
+                    branches.then(|| (format!("refs/remotes/{remote}/{name}"), path)),
+                    tags.then(|| (format!("refs/tags/{name}"), path)),
                 ]
+                .into_iter()
+                .flatten()
             })
             .collect();
         let mut commits = git::resolve_names(
@@ -242,7 +249,10 @@ mod tests {
         git(&["update-ref", "refs/remotes/origin/main", &pushed]);
         git(&["update-ref", "refs/remotes/origin/feat/x", &topic]);
         git(&["update-ref", "refs/remotes/fork/main", &forked]);
+        git(&["update-ref", "refs/remotes/origin/v1", &pushed]);
+        git(&["update-ref", "refs/remotes/origin/refs/tags/v1", &topic]);
         git(&["tag", "v1", &tagged]);
+        git(&["tag", "v2", &tagged]);
         let repository = git::Repository::main().unwrap();
         let open = |rest: &str| {
             Link::parse(&format!("https://github.com/{rest}"))
@@ -253,7 +263,12 @@ mod tests {
         assert_eq!(open("owner/repo/blame/main/a/b"), at(&pushed, "a/b"));
         assert_eq!(open("owner/repo/blob/feat/x/a/b"), at(&topic, "a/b"));
         assert_eq!(open("me/repo/blame/main/a"), at(&forked, "a"));
-        assert_eq!(open("owner/repo/blame/v1/a"), at(&tagged, "a"));
+        assert_eq!(open("owner/repo/blame/v1/a"), at(&pushed, "a"));
+        assert_eq!(open("owner/repo/blame/v2/a"), at(&tagged, "a"));
+        assert_eq!(open("owner/repo/blob/refs/tags/v1/a"), at(&tagged, "a"));
+        assert_eq!(open("owner/repo/blob/refs/heads/v1/a"), at(&pushed, "a"));
+        assert!(open("owner/repo/blob/refs/tags/main/a").is_err());
+        assert!(open("owner/repo/blob/refs/heads/v2/a").is_err());
         assert_eq!(open("owner/repo/blame/refs/heads/main/a"), at(&pushed, "a"));
         // A commit needs no matching remote; a branch does.
         assert_eq!(
