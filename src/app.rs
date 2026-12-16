@@ -1102,6 +1102,20 @@ impl App {
         })
     }
 
+    /// Open the selected row's commit, or in the file view, a symlink's target.
+    pub fn open_log_row(&mut self) {
+        let link = self
+            .commits
+            .get(self.selected)
+            .filter(|_| self.file_view())
+            .and_then(Commit::blame)
+            .filter(|line| line.is_symlink());
+        match link.map(|line| crate::blame::load_symlink_target(&line.file)) {
+            Some(loaded) => self.enter_source_view(loaded),
+            None => self.switch_mode(),
+        }
+    }
+
     pub fn switch_mode(&mut self) {
         // Branches have no detail view; Enter and clicks open a branch's Log.
         if self.history == History::Branches {

@@ -424,7 +424,7 @@ fn apply(event: Event, app: &mut App) {
             KeyCode::Tab => app.switch_mode(),
             KeyCode::Enter if app.history == History::Branches => app.open_branch(),
             KeyCode::Char('r') if app.history == History::Branches => app.request_branch_diff(),
-            KeyCode::Enter if app.mode == Mode::Log => app.switch_mode(),
+            KeyCode::Enter if app.mode == Mode::Log => app.open_log_row(),
             KeyCode::Char('p') if app.mode == Mode::Log && app.history == History::Blame => {
                 app.blame_parent()
             }
@@ -642,7 +642,7 @@ fn apply(event: Event, app: &mut App) {
                         app.open_branch();
                     } else if app.history == History::Blame && app.blame_wrap.enabled {
                         if crate::ui::focus_wrapped_blame(app, row, selected) {
-                            app.switch_mode();
+                            app.open_log_row();
                         }
                     } else {
                         let had_gap_focus = app.focused_bisect_gap().is_some();
@@ -650,7 +650,7 @@ fn apply(event: Event, app: &mut App) {
                             graph.focus = None;
                         }
                         if app.selected == selected && !had_gap_focus {
-                            app.switch_mode();
+                            app.open_log_row();
                         } else {
                             app.selected = selected;
                         }

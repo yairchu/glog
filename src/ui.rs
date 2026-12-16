@@ -1528,7 +1528,7 @@ fn blame_line(app: &App, index: usize, first_visible: bool) -> (Line<'static>, u
         &app.log_format,
     );
     let gutter_len = spans.iter().map(|span| span.content.len()).sum();
-    spans.extend(blame.code.iter().cloned());
+    spans.extend(blame.text(&app.log_format));
     let mut line = Line::from(spans);
     if let Some(query) = &app.search {
         let current = app.search_match == Some((Mode::Log, index));

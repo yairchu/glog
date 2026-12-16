@@ -179,7 +179,8 @@ binary files that convert to text. Press `B` to turn the view into a
 branch moves while it is open.
 
 To read a file as it is on disk, type its path at the `:` prompt, such as
-`:src/main.rs` or `:src/main.rs:120`.
+`:src/main.rs` or `:src/main.rs:120`. A symlink shows where it points; press
+Enter to open its target.
 
 Paths are relative to the repository root; use `REV:./file` or `REV:../file`
 for paths relative to the current directory. `REV:path` reads the entire file,

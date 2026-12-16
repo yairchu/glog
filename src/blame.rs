@@ -842,6 +842,8 @@ pub struct BlameFile {
     pub textconv: bool,
     path: Vec<u8>,
     editor_source: crate::editor::Source,
+    /// What the file points to, if it is a symlink.
+    symlink: Option<Vec<u8>>,
     /// Hunk headers captured with the uncommitted snapshot, before later edits
     /// or staging can change the meaning of its line numbers.
     uncommitted_diff: Option<Result<String, String>>,
@@ -868,6 +870,30 @@ pub struct BlameLine {
 }
 
 impl BlameLine {
+    pub fn is_symlink(&self) -> bool {
+        self.file.symlink.is_some()
+    }
+
+    /// The source text, marking a symlink, which Enter follows where there
+    /// is no blame to open commits from.
+    pub(crate) fn text(&self, format: &LogFormat) -> Vec<Span<'static>> {
+        let mut spans = self.code.clone();
+        if self.is_symlink() {
+            let blamed = Field::ATTRIBUTION
+                .into_iter()
+                .any(|field| format.shows(field));
+            if !blamed {
+                for span in &mut spans {
+                    span.style = span
+                        .style
+                        .add_modifier(ratatui::style::Modifier::UNDERLINED);
+                }
+            }
+            spans.insert(0, Span::styled("→ ", Style::default().fg(Color::DarkGray)));
+        }
+        spans
+    }
+
     pub fn editor_target(&self) -> Result<crate::editor::Target, String> {
         crate::editor::Target::from_file(
             &self.file.repository,
@@ -923,13 +949,107 @@ pub fn load_typed_file(typed: &str) -> Option<Result<crate::app::App, String>> {
             return Err(format!("{path} is not a file"));
         }
         let repository = git::Repository::main()?;
-        let path = tracked_spelling(root_path(path, &repository)?, &repository);
-        let version = worktree_version(&path, &repository);
-        if snapshot_contents(&version, &path, &repository, false)?.contains(&0) {
-            return Err("the file is binary; this view supports text files".into());
-        }
-        load_version(version, &path, repository, line)
+        load_worktree_file(root_path(path, &repository)?, repository, line)
     })())
+}
+
+fn load_worktree_file(
+    path: Vec<u8>,
+    repository: git::Repository,
+    line: usize,
+) -> Result<crate::app::App, String> {
+    let path = tracked_spelling(path, &repository);
+    let version = worktree_version(&path, &repository);
+    load_text_version(version, &path, repository, line)
+}
+
+fn load_text_version(
+    version: Version,
+    path: &[u8],
+    repository: git::Repository,
+    line: usize,
+) -> Result<crate::app::App, String> {
+    if snapshot_contents(&version, path, &repository, false)?.contains(&0) {
+        return Err("the file is binary; this view supports text files".into());
+    }
+    load_version(version, path, repository, line)
+}
+
+fn is_symlink(path: &[u8], source: &crate::editor::Source, repository: &git::Repository) -> bool {
+    let mut command = git::read_command_at(Some(repository));
+    match source {
+        crate::editor::Source::Worktree => {
+            return repository.work_tree().is_ok_and(|root| {
+                root.join(git::raw_path(path))
+                    .symlink_metadata()
+                    .is_ok_and(|metadata| metadata.is_symlink())
+            })
+        }
+        crate::editor::Source::Revision(revision) => command
+            .args(["ls-tree", "-z", "--full-tree", revision, "--"])
+            .arg(git::raw_path(path)),
+        crate::editor::Source::Index(_) => {
+            let mut pathspec = std::ffi::OsString::from(":(top,literal)");
+            pathspec.push(git::raw_path(path));
+            command.args(["ls-files", "-s", "-z", "--"]).arg(pathspec)
+        }
+    };
+    command
+        .output()
+        .is_ok_and(|output| output.stdout.starts_with(b"120000 "))
+}
+
+/// Open the file that the symlink `link` points to, in the same version.
+pub fn load_symlink_target(link: &BlameFile) -> Result<crate::app::App, String> {
+    let target = link.symlink.as_deref().ok_or("The file isn't a symlink")?;
+    let repository = link.repository.clone();
+    let shown = crate::diff::display_path(target);
+    if let crate::editor::Source::Worktree = link.editor_source {
+        let path = repository
+            .work_tree()?
+            .join(git::raw_path(&link.path))
+            .parent()
+            .ok_or("The file has no directory")?
+            .join(git::raw_path(target));
+        // Another symlink opens as one, even if its own target is missing.
+        let metadata = path
+            .symlink_metadata()
+            .map_err(|error| format!("Could not open {shown}: {error}"))?;
+        if !metadata.is_symlink() && !metadata.is_file() {
+            return Err(format!("{shown} is not a file"));
+        }
+        return load_worktree_file(absolute_root_path(&path, &repository)?, repository, 1);
+    }
+    let outside = || format!("{shown} is outside the repository");
+    if target.starts_with(b"/") {
+        return Err(outside());
+    }
+    let mut parts: Vec<&[u8]> = link.path.split(|&byte| byte == b'/').collect();
+    parts.pop();
+    for part in target.split(|&byte| byte == b'/') {
+        match part {
+            b"" | b"." => {}
+            b".." => {
+                parts.pop().ok_or_else(outside)?;
+            }
+            _ => parts.push(part),
+        }
+    }
+    let path = parts.join(&b'/');
+    if path.is_empty() {
+        return Err(format!("{shown} is not a file"));
+    }
+    match &link.editor_source {
+        crate::editor::Source::Revision(revision) => read_file_at(
+            revision.clone(),
+            path,
+            repository,
+            None,
+            false,
+            link.textconv,
+        ),
+        _ => load_text_version(Version::Index, &path, repository, 1),
+    }
 }
 
 /// The path as Git tracks it, where the filesystem ignores the case typed.
@@ -968,6 +1088,13 @@ fn root_path(path: &str, repository: &git::Repository) -> Result<Vec<u8>, String
     if !absolute.is_absolute() {
         return prefixed_path(path.as_bytes());
     }
+    absolute_root_path(absolute, repository)
+}
+
+fn absolute_root_path(
+    absolute: &std::path::Path,
+    repository: &git::Repository,
+) -> Result<Vec<u8>, String> {
     let outside = || "file path is outside the repository".to_owned();
     let (Some(directory), Some(name)) = (absolute.parent(), absolute.file_name()) else {
         return Err(outside());
@@ -1555,7 +1682,13 @@ fn render_lines(
 ) -> Vec<Commit> {
     let mut highlighted = highlight(&crate::diff::display_path(path), &lines).map(Vec::into_iter);
     let width = |text: &str| Span::raw(text).width();
+    let symlink = match &lines[..] {
+        // Git stores a symlink as its target, without a newline.
+        [line] if is_symlink(path, &editor_source, &repository) => Some(line.code.clone()),
+        _ => None,
+    };
     let file = Arc::new(BlameFile {
+        symlink,
         editor_source,
         uncommitted_diff: lines.iter().find_map(|line| {
             let (parent, path) = line.previous.as_ref().filter(|_| line.is_uncommitted())?;
@@ -1851,7 +1984,7 @@ pub fn row(
     format: &LogFormat,
 ) -> crate::log_format::Row {
     let (mut spans, stand_ins) = gutter(commit, line, details, format);
-    spans.extend(line.code.iter().cloned());
+    spans.extend(line.text(format));
     crate::log_format::Row {
         spans,
         stand_ins,

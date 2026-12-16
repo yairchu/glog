@@ -20,6 +20,7 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   `:src/main.rs:120`, to read it without leaving glog. Press `B` there for blame.
 - Press `B` in Blame to hide all its columns, leaving a plain file view, or in a
   file view to show them.
+- Symlinks in a file view are marked with an arrow, and Enter opens their targets.
 
 ### Changed
 

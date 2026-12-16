@@ -476,6 +476,59 @@ mod tests {
         assert_eq!(app.selected, 2);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_in_the_file_view_lead_to_their_targets() {
+        use std::os::unix::fs::symlink;
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        fs::create_dir("dir").unwrap();
+        symlink("../file.txt", "dir/link").unwrap();
+        symlink("dir/link", "chain").unwrap();
+        symlink("gone", "dangling").unwrap();
+        symlink("dir", "directory").unwrap();
+        symlink("../outside", "escaping").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "links"]);
+        fs::write("file.txt", "changed\n").unwrap();
+
+        let open = |command: &str| {
+            *crate::prompt_command(command, None, &crate::git::Cancel::default()).unwrap()
+        };
+        let text = |app: &App| -> String {
+            let line = app.commits[app.selected].blame().unwrap();
+            let spans = line.text(&app.log_format);
+            spans.iter().map(|span| span.content.as_ref()).collect()
+        };
+        for (command, target) in [("chain", "changed"), ("show HEAD:chain", "base")] {
+            let mut app = open(command);
+            assert_eq!(text(&app), "→ dir/link");
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(text(&app), "→ ../file.txt");
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(text(&app), target);
+            press(&mut app, KeyCode::Backspace);
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(text(&app), "→ dir/link");
+            // Blame opens commits instead, until its columns are hidden again.
+            press(&mut app, KeyCode::Char('B'));
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(app.mode, Mode::Show);
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Char('B'));
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(text(&app), "→ ../file.txt");
+        }
+        for path in ["dangling", "directory", "escaping"] {
+            let mut app = open(&format!("show HEAD:{path}"));
+            let link = text(&app);
+            press(&mut app, KeyCode::Enter);
+            assert!(app.message().is_some(), "{path}");
+            assert_eq!(text(&app), link);
+        }
+    }
+
     #[test]
     fn typed_commands_stay_open_until_unseen_for_longest() {
         let directory = TestDirectory::new();
