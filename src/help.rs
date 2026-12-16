@@ -270,7 +270,26 @@ pub fn hash_prefix(value: &str, rest: &str) -> Option<String> {
 /// command, its operands, or its options at a `-` or if it takes no operand there.
 /// Options that only apply at startup are omitted. `value` ends at the
 /// cursor, with `rest` after it.
+///
+/// Before an existing word there are none, as it isn't clear whether to
+/// replace it. Nor are any of several words offered before other words, which
+/// they may repeat.
 pub fn completions(value: &str, rest: &str, candidates: &Candidates) -> Vec<Completion> {
+    let full = format!("{value}{rest}");
+    let later = after_completion_word(&full, value.len());
+    if last_word_start(value) == value.len() && later.len() < rest.len() {
+        return Vec::new();
+    }
+    let mut completions = completions_at_end(value, rest, candidates);
+    if !later.trim().is_empty() {
+        let typed = word_separators(value.trim_start()).count();
+        completions
+            .retain(|completion| word_separators(trim_command(&completion.value)).count() <= typed);
+    }
+    completions
+}
+
+fn completions_at_end(value: &str, rest: &str, candidates: &Candidates) -> Vec<Completion> {
     if let Some(topic) = value.strip_prefix("help ") {
         return command_completions(topic)
             .map(|completion| Completion {
