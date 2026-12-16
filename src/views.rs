@@ -388,6 +388,25 @@ mod tests {
     }
 
     #[test]
+    fn typed_file_in_another_case_has_its_tracked_history() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        if !std::path::Path::new("FILE.TXT").exists() {
+            // The filesystem is case-sensitive.
+            return;
+        }
+        let mut app =
+            crate::prompt_command("FILE.TXT", None, &crate::git::Cancel::default()).unwrap();
+        assert_eq!(app.context, "file.txt");
+        press(&mut app, KeyCode::Char('B'));
+        assert_eq!(
+            app.commits[app.selected].kind,
+            crate::git::CommitKind::Revision
+        );
+    }
+
+    #[test]
     fn typed_commands_stay_open_until_unseen_for_longest() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());

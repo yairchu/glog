@@ -913,13 +913,43 @@ pub fn load_typed_file(typed: &str) -> Option<Result<crate::app::App, String>> {
             return Err(format!("{path} is not a file"));
         }
         let repository = git::Repository::main()?;
-        let path = root_path(path, &repository)?;
+        let path = tracked_spelling(root_path(path, &repository)?, &repository);
         let version = worktree_version(&path, &repository);
         if snapshot_contents(&version, &path, &repository, false)?.contains(&0) {
             return Err("the file is binary; this view supports text files".into());
         }
         load_version(version, &path, repository, line)
     })())
+}
+
+/// The path as Git tracks it, where the filesystem ignores the case typed.
+fn tracked_spelling(path: Vec<u8>, repository: &git::Repository) -> Vec<u8> {
+    let ignores_case = git::read_command_at(Some(repository))
+        .args(["config", "--type=bool", "--get", "core.ignorecase"])
+        .output()
+        .is_ok_and(|output| output.stdout.trim_ascii() == b"true");
+    if !ignores_case {
+        return path;
+    }
+    let mut pathspec = std::ffi::OsString::from(":(top,literal,icase)");
+    pathspec.push(git::raw_path(&path));
+    let Ok(output) = git::read_command_at(Some(repository))
+        .args(["ls-files", "-z", "--full-name", "--"])
+        .arg(pathspec)
+        .output()
+    else {
+        return path;
+    };
+    let tracked = || {
+        output
+            .stdout
+            .split(|&byte| byte == 0)
+            .filter(|name| !name.is_empty())
+    };
+    if tracked().any(|name| name == path) {
+        return path;
+    }
+    tracked().next().map_or(path, <[u8]>::to_vec)
 }
 
 /// The path from the repository root of one typed in the current directory.
