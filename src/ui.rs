@@ -497,7 +497,8 @@ fn draw_completions(
     };
     let width = (content + 2).min(usize::from(prompt.width)) as u16;
     let above = usize::from(prompt.y - screen.y);
-    let rows = completions.len().min(10);
+    // Enough for every command, leaving the view visible on tall screens.
+    let rows = completions.len().min(crate::help::COMMANDS.len());
     let height = (usage.len() + rows + 2).min(above) as u16;
     if height < 3 || width < 8 {
         return;
