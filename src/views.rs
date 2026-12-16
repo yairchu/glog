@@ -321,6 +321,24 @@ mod tests {
         assert_eq!(app.message(), None, ":{text}");
     }
 
+    #[test]
+    fn commands_ignore_surrounding_whitespace() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
+        run_command(&mut app, "grep base");
+        // Option-Space types a no-break space on macOS.
+        for command in ["log", "log ", " log \u{a0}"] {
+            run_command(&mut app, command);
+        }
+        press(&mut app, KeyCode::Char(':'));
+        for expected in ["log", "grep base"] {
+            press(&mut app, KeyCode::Up);
+            assert_eq!(app.command_input.as_ref().unwrap().value(), expected);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn prompt_opens_completed_file_with_trailing_space() {
