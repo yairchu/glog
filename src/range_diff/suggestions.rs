@@ -1,5 +1,4 @@
-//! Comparisons worth making now: the current branch before it was rewritten,
-//! or as pushed, against what it is now.
+//! Compare the current branch before it was rewritten with what it is now.
 use std::collections::HashSet;
 
 use crate::git::{self, Cancel};
@@ -20,8 +19,6 @@ pub fn load(cancel: &Cancel) -> Vec<Suggestion> {
         return Vec::new();
     };
     let upstream = name_of("@{upstream}", cancel);
-    let pushed = name_of("@{push}", cancel)
-        .or_else(|| upstream.clone().filter(|name| copies(name, &branch)));
     // Naming the base keeps commits that only it gained out of the comparison.
     let base = upstream
         .filter(|name| !copies(name, &branch))
@@ -34,23 +31,12 @@ pub fn load(cancel: &Cancel) -> Vec<Suggestion> {
                 .map(str::to_owned)
         });
 
-    let mut candidates = rewrites(&branch, cancel);
-    if let Some(name) = pushed.filter(|name| base.as_ref() != Some(name)) {
-        if let Some(hash) = tip(&name, cancel) {
-            let summary = format!("as pushed to {name}, and now");
-            candidates.push((name, hash, summary));
-        }
-    }
+    let candidates = rewrites(&branch, cancel);
     let diverged = diverged(&candidates, base.as_deref(), cancel);
-    let mut rewrites = 0;
     candidates
         .into_iter()
-        .filter(|(old, hash, _)| {
-            let rewrite = old.ends_with('}');
-            let offered = diverged.contains(hash) && (!rewrite || rewrites < MAX_REWRITES);
-            rewrites += usize::from(offered && rewrite);
-            offered
-        })
+        .filter(|(_, hash, _)| diverged.contains(hash))
+        .take(MAX_REWRITES)
         .map(|(old, _, summary)| Suggestion {
             args: match &base {
                 Some(base) => vec![base.clone(), old, branch.clone()],
@@ -174,7 +160,7 @@ mod tests {
     use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
 
     #[test]
-    fn rewrites_and_pushed_versions_compare_only_the_branch() {
+    fn rewrites_compare_only_the_branch() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
         let commit = |name: &str| {
@@ -213,8 +199,10 @@ mod tests {
             [("main topic@{1} topic".into(), "amend".into()), rebase(3)]
         );
 
-        // The pushed version differs once it is rewritten, too.
+        // The fetch tracking ref may belong to a different repository than
+        // the push URL. Only offer comparisons from the reflog.
         git(&["config", "remote.origin.url", "."]);
+        git(&["config", "remote.origin.pushurl", "../fork"]);
         git(&[
             "config",
             "remote.origin.fetch",
@@ -225,8 +213,11 @@ mod tests {
         git(&["update-ref", "refs/remotes/origin/topic", "topic@{1}"]);
         git(&["update-ref", "refs/remotes/origin/main", "main"]);
         assert_eq!(
-            suggested().last().unwrap(),
-            &("origin/main origin/topic topic".into(), "pushed".into())
+            suggested(),
+            [
+                ("origin/main topic@{1} topic".into(), "amend".into()),
+                ("origin/main topic@{3} topic".into(), "rebase".into()),
+            ]
         );
     }
 }
