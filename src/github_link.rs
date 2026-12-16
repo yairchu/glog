@@ -285,6 +285,7 @@ mod tests {
             ["pushed", "topic", "forked", "tagged"].map(&mut commit);
         let stale = commit("local main is ahead");
         git(&["tag", "v1", &tagged]);
+        git(&["tag", "release", &tagged]);
         git(&["tag", "-a", "v2/rc", "-m", "Release candidate", &tagged]);
         let origin = directory.path().join("origin.git");
         let fork = directory.path().join("fork.git");
@@ -294,7 +295,9 @@ mod tests {
             origin.to_str().unwrap(),
             &format!("{pushed}:refs/heads/main"),
             &format!("{topic}:refs/heads/feat/x"),
+            &format!("{topic}:refs/heads/release/2025"),
             &format!("{pushed}:refs/heads/v1"),
+            "refs/tags/release",
             "refs/tags/v1",
             "refs/tags/v2/rc",
         ]);
@@ -317,6 +320,10 @@ mod tests {
         let at = |revision: &String, path: &str| Ok((revision.clone(), path.to_owned()));
         assert_eq!(open("owner/repo/blame/main/a/b"), at(&pushed, "a/b"));
         assert_eq!(open("owner/repo/blob/feat/x/a/b"), at(&topic, "a/b"));
+        assert_eq!(
+            open("owner/repo/blob/release%2F2025/a/b"),
+            at(&topic, "a/b")
+        );
         assert_eq!(open("me/repo/blame/main/a"), at(&forked, "a"));
         assert_eq!(open("owner/repo/blame/v1/a"), at(&pushed, "a"));
         assert_eq!(open("owner/repo/blame/v2/rc/a"), at(&tagged, "a"));
