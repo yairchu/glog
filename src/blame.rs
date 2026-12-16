@@ -883,9 +883,66 @@ impl BlameLine {
     }
 }
 
-/// Open the file version a grep match is in, retaining raw path bytes.
-/// Attribution loads only once a column needs it.
-pub fn load_grep_file(
+/// The version of a file on disk, depending on whether HEAD has it.
+pub(crate) fn worktree_version(path: &[u8], repository: &git::Repository) -> Version {
+    let committed = git::read_command_at(Some(repository))
+        .args(["cat-file", "-e"])
+        .arg(blob_spec("HEAD", path))
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if committed {
+        Version::Worktree
+    } else {
+        Version::Untracked
+    }
+}
+
+/// Open a file on disk for `path` or `path:LINE` as typed, or None if there
+/// is no such file. A file whose name ends like a line number wins.
+pub fn load_typed_file(typed: &str) -> Option<Result<crate::app::App, String>> {
+    let exists = |path: &str| std::path::Path::new(path).exists();
+    let (path, line) = if exists(typed) {
+        (typed, None)
+    } else {
+        let (path, line) = split_path_line(typed).filter(|(path, _)| exists(path))?;
+        (path, Some(line))
+    };
+    Some((|| {
+        let line = line.map_or(Ok(1), positive_line_number)?;
+        if !std::path::Path::new(path).is_file() {
+            return Err(format!("{path} is not a file"));
+        }
+        let repository = git::Repository::main()?;
+        let path = root_path(path, &repository)?;
+        let version = worktree_version(&path, &repository);
+        if snapshot_contents(&version, &path, &repository, false)?.contains(&0) {
+            return Err("the file is binary; this view supports text files".into());
+        }
+        load_version(version, &path, repository, line)
+    })())
+}
+
+/// The path from the repository root of one typed in the current directory.
+fn root_path(path: &str, repository: &git::Repository) -> Result<Vec<u8>, String> {
+    let absolute = std::path::Path::new(path);
+    if !absolute.is_absolute() {
+        return prefixed_path(path.as_bytes());
+    }
+    let outside = || "file path is outside the repository".to_owned();
+    let (Some(directory), Some(name)) = (absolute.parent(), absolute.file_name()) else {
+        return Err(outside());
+    };
+    let canonical = |path: &std::path::Path| path.canonicalize().map_err(|e| e.to_string());
+    let directory = canonical(directory)?;
+    let directory = directory
+        .strip_prefix(canonical(repository.work_tree()?)?)
+        .map_err(|_| outside())?;
+    Ok(git::path_bytes(&directory.join(name)).into_owned())
+}
+
+/// Open a file version at a line, retaining raw path bytes. Attribution loads
+/// only once a column needs it.
+pub fn load_version(
     version: Version,
     path: &[u8],
     repository: git::Repository,
@@ -894,7 +951,7 @@ pub fn load_grep_file(
     let bytes = snapshot_contents(&version, path, &repository, false)?;
     let rows = unattributed_rows(&bytes, &version, path, &repository, "", false);
     if rows.is_empty() {
-        return Err("The matched file is empty".into());
+        return Err("The file is empty".into());
     }
     let mut app = file_view(rows, line, repository.clone());
     if has_history(&version, &repository)? {
@@ -2780,7 +2837,7 @@ mod tests {
                 git(&["commit", "-qm", "initial"]);
             }
             let repository = git::Repository::main().unwrap();
-            let mut app = load_grep_file(Version::Index, path.as_bytes(), repository, 2).unwrap();
+            let mut app = load_version(Version::Index, path.as_bytes(), repository, 2).unwrap();
             fs::write(path, "inserted\nbefore\nneedle\nafter\n").unwrap();
             git(&["add", "."]);
             let command = edit(&mut app);
@@ -2871,7 +2928,7 @@ mod tests {
         .unwrap();
         let repository = git::Repository::main().unwrap();
         let mut staged =
-            load_grep_file(Version::Index, b"nested/new name.txt", repository, 1).unwrap();
+            load_version(Version::Index, b"nested/new name.txt", repository, 1).unwrap();
         let mut expected = git::repository_root()
             .unwrap()
             .join("nested/new name.txt")

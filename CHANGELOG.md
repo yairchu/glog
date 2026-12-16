@@ -12,6 +12,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   digits of a commit hash, it completes the hash and shows the commit's subject.
 - Open a GitHub blame, file, or commit link in a local clone with `glog URL`, or
   by pasting it at the `:` prompt.
+- Type a file's path at the `:` prompt, such as `:src/main.rs` or
+  `:src/main.rs:120`, to read it without leaving glog. Press `B` there for blame.
 - Press `B` in Blame to hide all its columns, leaving a plain file view, or in a
   file view to show them.
 

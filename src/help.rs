@@ -204,6 +204,9 @@ impl<'a> AtCursor<'a> {
         // Unlike options, operands don't imply Log, which the prompt requires naming.
         let mut kinds = if named_command(&words).is_some() {
             page.operands.after(args).to_vec()
+        } else if words.is_empty() && !word.is_empty() {
+            // The prompt also opens files by their paths.
+            vec![Kind::Path]
         } else {
             Vec::new()
         };
@@ -233,8 +236,8 @@ pub fn hash_prefix(value: &str, rest: &str) -> Option<String> {
         .then(|| crate::prompt_operands::hash_prefix(&unquote(at.word)))?
 }
 
-/// Commands whose names continue what was typed, then, after a command,
-/// its operands, or its options at a `-` or if it takes no operand there.
+/// Commands and files whose names continue what was typed, then, after a
+/// command, its operands, or its options at a `-` or if it takes no operand there.
 /// Options that only apply at startup are omitted. `value` ends at the
 /// cursor, with `rest` after it.
 pub fn completions(value: &str, rest: &str, candidates: &Candidates) -> Vec<Completion> {
@@ -268,8 +271,10 @@ pub fn completions(value: &str, rest: &str, candidates: &Candidates) -> Vec<Comp
         }
     } else if !kinds.is_empty() {
         for found in candidates.matches(&unquote(word), &kinds) {
-            // A directory is left open for what it contains.
-            let space = if found.word.ends_with('/') { "" } else { " " };
+            // A directory is left open for what it contains, and a file
+            // opened by its path for a :LINE.
+            let open = found.word.ends_with('/') || before.trim().is_empty();
+            let space = if open { "" } else { " " };
             completions.push(Completion {
                 value: format!("{before}{}{space}", quote(&found.word)),
                 label: found.label.into(),
@@ -703,6 +708,7 @@ const NAVIGATION: &str = "Press h for key help, Tab to switch between Log and it
 Ctrl-L to redraw the screen, and q or Ctrl-C to quit.
 Type a glog command after : (e.g. :grep 'two words' or :log --author=Alex).
 Enter opens it. Esc cancels input or goes back one level. q quits glog.
+Type a file's path, or path:LINE, after : to read the file; B there shows blame.
 Press V to switch between Status and Log, Branches, Stashes, and Reflog, keeping your place.
 The last three commands typed at : are listed there too, until Esc closes them.
 Views opened through V watch by default; W freezes or resumes each view.
@@ -830,6 +836,10 @@ mod tests {
         // A leading - still asks for options, until -- ends them.
         assert_eq!(among("blame --d"), ["blame --date="]);
         assert!(among("blame -- --d").is_empty());
+        // A path alone opens the file, and can continue with a line number.
+        assert_eq!(among("sr"), ["src/"]);
+        assert_eq!(among("src/"), ["src/main.rs"]);
+        assert_eq!(among("s").last().unwrap(), "src/");
     }
 
     #[test]

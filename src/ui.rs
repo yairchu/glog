@@ -206,9 +206,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     if let Some(input) = &app.command_input {
         let placeholder = if app.prompt_jumps_to_lines() {
-            "line number, or a command such as grep TODO, or a GitHub link · help lists commands"
+            "line number, command such as grep TODO, file, or GitHub link · help lists commands"
         } else {
-            "a command such as grep TODO, or a GitHub link · help lists commands"
+            "a command such as grep TODO, a file, or a GitHub link · help lists commands"
         };
         draw_input_prompt(frame, chunks[2], input, ":", placeholder);
         if let Some((completions, selected)) = app.prompt_completions() {

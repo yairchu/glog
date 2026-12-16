@@ -136,7 +136,8 @@ fn prompt_help(value: &str) -> Option<Result<String, String>> {
 
 /// Load a command typed at the prompt, stopping early once `cancel` fires.
 /// Blames opened from it use the `blame_date` of the view it was typed in,
-/// unless the command requests a date style of its own.
+/// unless the command requests a date style of its own. A file's path opens
+/// the file, unlike on the command line, where it opens the file's log.
 fn prompt_command(
     value: &str,
     blame_date: Option<&str>,
@@ -146,6 +147,14 @@ fn prompt_command(
     // Unlike on the command line, Log isn't implied, so a mistyped command
     // or `:q` from other pagers isn't taken as a revision.
     if named_command(&args).is_none() && github_link::from_args(&args).is_none() {
+        if let [path] = args.as_slice() {
+            if let Some(loaded) = blame::load_typed_file(path) {
+                let mut app = loaded?;
+                cancel.check()?;
+                app.blame_date = blame_date.map(str::to_owned);
+                return Ok(Box::new(app));
+            }
+        }
         let typed = args.first().map_or(value, String::as_str);
         return Err(format!(
             "Unknown command {typed}; type help to list commands"

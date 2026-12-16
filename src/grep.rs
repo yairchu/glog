@@ -1520,7 +1520,7 @@ impl View {
     /// Open the selected match's file, or None if no local match is selected.
     pub fn open(&self) -> Option<Result<App, String>> {
         let (version, path, line) = self.selected_source()?;
-        Some(crate::blame::load_grep_file(
+        Some(crate::blame::load_version(
             version,
             path,
             self.repository.clone()?,
@@ -1553,18 +1553,7 @@ impl View {
             Source::Index => git::Version::Index,
             Source::Github(_) => return None,
             Source::Worktree => {
-                let mut spec = b"HEAD:".to_vec();
-                spec.extend_from_slice(&file.path);
-                let tracked = git::read_command_at(self.repository.as_ref())
-                    .args(["cat-file", "-e"])
-                    .arg(git::raw_path(&spec))
-                    .output()
-                    .is_ok_and(|out| out.status.success());
-                if tracked {
-                    git::Version::Worktree
-                } else {
-                    git::Version::Untracked
-                }
+                crate::blame::worktree_version(&file.path, self.repository.as_ref()?)
             }
         };
         Some((version, &file.path, file.hits[hit].location.line()?))
