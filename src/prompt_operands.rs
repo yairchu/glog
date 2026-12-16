@@ -60,9 +60,12 @@ pub struct Match {
 }
 
 impl Candidates {
-    /// Read the names again, offering those already read until then.
+    /// Read the names again, offering those already read until then, and
+    /// forget what else was looked up.
     pub fn reload(&mut self) {
         self.loading_names = Some(BackgroundRead::start(Names::load));
+        self.commits = Commits::default();
+        self.loading_commits = None;
         self.comparisons = None;
         self.loading_comparisons = None;
     }
