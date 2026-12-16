@@ -883,14 +883,24 @@ impl BlameLine {
     }
 }
 
-/// The version of a file on disk, depending on whether HEAD has it.
+/// The version of a file on disk, depending on whether HEAD or the index has
+/// it. Git follows renames in the index to their history.
 pub(crate) fn worktree_version(path: &[u8], repository: &git::Repository) -> Version {
+    let staged = || {
+        let mut pathspec = std::ffi::OsString::from(":(top,literal)");
+        pathspec.push(git::raw_path(path));
+        git::read_command_at(Some(repository))
+            .args(["ls-files", "-z", "--"])
+            .arg(pathspec)
+            .output()
+            .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+    };
     let committed = git::read_command_at(Some(repository))
         .args(["cat-file", "-e"])
         .arg(blob_spec("HEAD", path))
         .output()
         .is_ok_and(|out| out.status.success());
-    if committed {
+    if committed || staged() {
         Version::Worktree
     } else {
         Version::Untracked
