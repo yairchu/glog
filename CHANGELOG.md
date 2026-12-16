@@ -11,7 +11,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   branches and tags, such as in `:blame src/ma` or `:log main..top`. After four
   digits of a commit hash, it completes the hash and shows the commit's subject.
 - Open a GitHub blame, file, or commit link in a local clone with `glog URL`, or
-  by pasting it at the `:` prompt.
+  by pasting it at the `:` prompt. Branch and tag links look up the commit on
+  the remote. Links pinned to a local commit work offline.
 - After `:range-diff`, Tab suggests comparing the current branch to what it was
   before its latest rebases, amends, and resets. The prompt and help also cover
   range-diff's forms and main options.

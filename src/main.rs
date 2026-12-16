@@ -174,7 +174,7 @@ fn launch(
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
     if let Some(link) = github_link::from_args(args) {
-        let (command, mut app) = link?.open(inherited_blame_date)?;
+        let (command, mut app) = link?.open(inherited_blame_date, cancel)?;
         cancel.check()?;
         app.blame_date = inherited_blame_date.map(str::to_owned);
         initialize_views(&mut app, command, &[]);
