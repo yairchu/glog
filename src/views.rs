@@ -439,6 +439,26 @@ mod tests {
     }
 
     #[test]
+    fn blaming_a_filtered_file_keeps_its_lines() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        git(&["config", "filter.body.clean", "sed 1,2d"]);
+        git(&["config", "filter.body.required", "true"]);
+        fs::write(".gitattributes", "*.txt filter=body\n").unwrap();
+        fs::write("filtered.txt", "head 1\nhead 2\nbody 1\nbody 2\n").unwrap();
+        git(&["add", ".gitattributes", "filtered.txt"]);
+        git(&["commit", "-qm", "filtered"]);
+        let mut app =
+            crate::prompt_command("filtered.txt:3", None, &crate::git::Cancel::default()).unwrap();
+        press(&mut app, KeyCode::Char('B'));
+        let kinds: Vec<_> = app.commits.iter().map(|commit| commit.kind).collect();
+        use crate::git::CommitKind::{Revision, WorkingTree};
+        assert_eq!(kinds, [WorkingTree, WorkingTree, Revision, Revision]);
+        assert_eq!(app.selected, 2);
+    }
+
+    #[test]
     fn typed_commands_stay_open_until_unseen_for_longest() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
