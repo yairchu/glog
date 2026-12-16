@@ -357,13 +357,25 @@ pub fn usage(value: &str) -> Vec<&'static str> {
 /// Where the word being typed begins, separating words as `shell_words`
 /// does: whitespace that is quoted or escaped is part of a word.
 fn last_word_start(value: &str) -> usize {
-    let mut start = 0;
+    word_separators(value).last().map_or(0, |index| index + 1)
+}
+
+/// Keep the arguments after the word being completed. Scan from the start so
+/// quotes and escapes that begin before the cursor still affect that word.
+pub fn after_completion_word(value: &str, cursor: usize) -> &str {
+    let end = word_separators(value)
+        .find(|&index| index >= cursor)
+        .unwrap_or(value.len());
+    &value[end..]
+}
+
+fn word_separators(value: &str) -> impl Iterator<Item = usize> + '_ {
     let mut quote = None;
     let mut escaped = false;
-    for (index, c) in value.char_indices() {
+    value.char_indices().filter_map(move |(index, c)| {
         if escaped {
             escaped = false;
-            continue;
+            return None;
         }
         match (quote, c) {
             (Some('\''), '\\') => {}
@@ -371,11 +383,11 @@ fn last_word_start(value: &str) -> usize {
             (Some(open), _) if c == open => quote = None,
             (Some(_), _) => {}
             (None, '\'' | '"') => quote = Some(c),
-            (None, ' ' | '\t' | '\n') => start = index + 1,
+            (None, ' ' | '\t' | '\n') => return Some(index),
             _ => {}
         }
-    }
-    start
+        None
+    })
 }
 
 /// What a word stands for, even while its quotation is still open.
