@@ -13,6 +13,12 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 - Open a GitHub blame, file, or commit link in a local clone with `glog URL`, or
   by pasting it at the `:` prompt.
 
+### Changed
+
+- Enter on a `glog grep` match opens the file without blame columns, so it
+  opens sooner and leaves more room for code. Press `B` to open it in Blame, or
+  `x`, `d`, or `a` in the file to show its hash, date, or author column.
+
 ## 1.4.0 - 2026-12-15
 
 ### Added

@@ -58,29 +58,46 @@ fn date_at(style: Option<&str>, repository: Option<&git::Repository>) -> Result<
 }
 
 /// A pinned file snapshot whose attribution has not been requested yet.
-pub struct FileRevision {
-    revision: String,
+pub struct FileSnapshot {
+    pinned: Pinned,
     path: Vec<u8>,
     repository: git::Repository,
-    historical_attributes: bool,
     textconv: bool,
 }
 
-impl FileRevision {
+enum Pinned {
+    Revision {
+        revision: String,
+        historical_attributes: bool,
+    },
+    Contents(Contents),
+}
+
+/// Uncommitted file contents, kept because later edits or staging replace them.
+struct Contents {
+    bytes: Vec<u8>,
+    editor_source: crate::editor::Source,
+}
+
+impl FileSnapshot {
     pub fn blame(&self, date: Option<&str>) -> Result<Vec<Commit>, String> {
         let date = date_at(date, Some(&self.repository))?;
+        let (revision, contents, lookup) = match &self.pinned {
+            Pinned::Revision {
+                revision,
+                historical_attributes: true,
+            } => (Some(&**revision), None, BlameLookup::HistoricalAttributes),
+            Pinned::Revision { revision, .. } => (Some(&**revision), None, BlameLookup::Standard),
+            Pinned::Contents(contents) => (None, Some(contents), BlameLookup::Standard),
+        };
         try_blame(
-            Some(&self.revision),
+            revision,
             &self.path,
             Some(&self.repository),
             &date,
             self.textconv,
-            None,
-            if self.historical_attributes {
-                BlameLookup::HistoricalAttributes
-            } else {
-                BlameLookup::Standard
-            },
+            contents,
+            lookup,
         )
         .map_err(BlameError::message)
     }
@@ -275,58 +292,67 @@ fn blame_version(
     date: &str,
     textconv: bool,
 ) -> Result<Vec<Commit>, String> {
-    let repository = repository.clone();
-    // Git blames uncommitted versions against HEAD, so before the first
-    // commit, every line is uncommitted.
-    let unborn = matches!(version, Version::Index | Version::Worktree)
-        && git::head_commit(Some(&repository))?.is_none();
-    let uncommitted = |contents: &[u8]| {
-        let lines = unattributed_lines(contents, &"0".repeat(40), path);
-        render_lines(
-            lines,
-            HashMap::new(),
-            repository.clone(),
-            date,
-            path,
-            textconv,
-            version.clone(),
-        )
-    };
-    match version {
-        Version::Revision(revision) => blame_with_textconv(
-            Some(revision),
-            path,
-            Some(&repository),
-            date,
-            textconv,
-            None,
-        ),
-        Version::Worktree if !unborn => {
-            blame_with_textconv(None, path, Some(&repository), date, textconv, None)
-        }
-        Version::Index | Version::ConflictStage(_) => {
-            // Blame reads --contents as is, so convert them as the patch did.
-            let contents = snapshot_contents(version, path, &repository, textconv)?;
-            if unborn || matches!(version, Version::ConflictStage(_)) {
-                return Ok(uncommitted(&contents));
-            }
-            blame_with_textconv(
-                None,
-                path,
-                Some(&repository),
-                date,
-                textconv,
-                Some(&contents),
-            )
-        }
-        // There is no history to blame for unborn or untracked files.
-        Version::Worktree | Version::Untracked => Ok(uncommitted(&snapshot_contents(
-            version,
-            path,
-            &repository,
-            textconv,
-        )?)),
+    if !has_history(version, repository)? {
+        let contents = snapshot_contents(version, path, repository, textconv)?;
+        return Ok(unattributed_rows(
+            &contents, version, path, repository, date, textconv,
+        ));
     }
+    match version {
+        Version::Revision(revision) => {
+            blame_with_textconv(Some(revision), path, Some(repository), date, textconv, None)
+        }
+        Version::Worktree => {
+            blame_with_textconv(None, path, Some(repository), date, textconv, None)
+        }
+        Version::Index | Version::ConflictStage(_) | Version::Untracked => blame_with_textconv(
+            None,
+            path,
+            Some(repository),
+            date,
+            textconv,
+            Some(&Contents {
+                // Blame reads --contents as is, so convert them as the patch did.
+                bytes: snapshot_contents(version, path, repository, textconv)?,
+                editor_source: crate::editor::Source::capture(repository, path, version),
+            }),
+        ),
+    }
+}
+
+/// Whether Git can attribute any of the version's lines to commits. It blames
+/// uncommitted versions against HEAD, so not before the first commit.
+fn has_history(version: &Version, repository: &git::Repository) -> Result<bool, String> {
+    Ok(match version {
+        Version::Revision(_) => true,
+        Version::Index | Version::Worktree => git::head_commit(Some(repository))?.is_some(),
+        Version::ConflictStage(_) | Version::Untracked => false,
+    })
+}
+
+/// The version's lines without attribution, each from the version itself.
+fn unattributed_rows(
+    contents: &[u8],
+    version: &Version,
+    path: &[u8],
+    repository: &git::Repository,
+    date: &str,
+    textconv: bool,
+) -> Vec<Commit> {
+    let uncommitted = "0".repeat(40);
+    let hash = match version {
+        Version::Revision(revision) => revision,
+        _ => &uncommitted,
+    };
+    render_lines(
+        unattributed_lines(contents, hash, path),
+        HashMap::new(),
+        repository.clone(),
+        date,
+        path,
+        textconv,
+        crate::editor::Source::capture(repository, path, version),
+    )
 }
 
 pub(crate) fn snapshot_contents(
@@ -592,32 +618,32 @@ pub(crate) fn read_file_at(
     {
         return load_binary_preview(&revision, &path, &repository);
     }
-    let lines = unattributed_lines(&output.stdout, &revision, &path);
-    let rows = render_lines(
-        lines,
-        HashMap::new(),
-        repository.clone(),
-        "",
-        &path,
+    let version = Version::Revision(revision.clone());
+    let rows = unattributed_rows(&output.stdout, &version, &path, &repository, "", textconv);
+    let mut app = file_view(rows, line.unwrap_or(1), repository.clone());
+    app.pending_blame = Some(FileSnapshot {
+        pinned: Pinned::Revision {
+            revision,
+            historical_attributes: binary.is_some(),
+        },
+        path,
+        repository,
         textconv,
-        Version::Revision(revision.clone()),
-    );
+    });
+    Ok(app)
+}
+
+/// Show lines without attribution columns.
+fn file_view(rows: Vec<Commit>, line: usize, repository: git::Repository) -> crate::app::App {
     let mut app = crate::app::App::new(rows);
-    app.selected = line_index(line.unwrap_or(1), app.commits.len());
+    app.selected = line_index(line, app.commits.len());
     app.center_selection = true;
-    app.set_repository(Some(repository.clone()));
+    app.set_repository(Some(repository));
     app.history = crate::app::History::Blame;
     for field in Field::ATTRIBUTION {
         app.log_format.toggle(field);
     }
-    app.pending_blame = Some(FileRevision {
-        revision,
-        path,
-        repository,
-        historical_attributes: binary.is_some(),
-        textconv,
-    });
-    Ok(app)
+    app
 }
 
 /// Compare with the empty tree so Git classifies files unchanged in this commit.
@@ -841,23 +867,37 @@ impl BlameLine {
     }
 }
 
-/// Open the exact source side of a grep match, retaining raw path bytes.
+/// Open the file version a grep match is in, retaining raw path bytes.
+/// Attribution loads only once a column needs it.
 pub fn load_grep_file(
     version: Version,
     path: &[u8],
     repository: git::Repository,
     line: usize,
-    date: Option<&str>,
 ) -> Result<crate::app::App, String> {
-    let date = date_at(date, Some(&repository))?;
-    let rows = blame_version(&version, path, &repository, &date, false)?;
+    let bytes = snapshot_contents(&version, path, &repository, false)?;
+    let rows = unattributed_rows(&bytes, &version, path, &repository, "", false);
     if rows.is_empty() {
         return Err("The matched file is empty".into());
     }
-    let mut app = crate::app::App::new(rows);
-    app.set_repository(Some(repository));
-    app.selected = line.saturating_sub(1).min(app.commits.len() - 1);
-    app.center_selection = true;
+    let mut app = file_view(rows, line, repository.clone());
+    if has_history(&version, &repository)? {
+        app.pending_blame = Some(FileSnapshot {
+            pinned: match &version {
+                Version::Revision(revision) => Pinned::Revision {
+                    revision: revision.clone(),
+                    historical_attributes: false,
+                },
+                _ => Pinned::Contents(Contents {
+                    bytes,
+                    editor_source: crate::editor::Source::capture(&repository, path, &version),
+                }),
+            },
+            path: path.to_vec(),
+            repository,
+            textconv: false,
+        });
+    }
     app.context = format!(
         "grep file {} -- {}",
         version_label(&version),
@@ -1202,7 +1242,7 @@ fn blame_with_textconv(
     date: &str,
     textconv: bool,
     // Blame these file contents in place of the working tree's.
-    contents: Option<&[u8]>,
+    contents: Option<&Contents>,
 ) -> Result<Vec<Commit>, String> {
     try_blame(
         revision,
@@ -1264,7 +1304,7 @@ fn try_blame(
     repository: Option<&git::Repository>,
     date: &str,
     textconv: bool,
-    contents: Option<&[u8]>,
+    contents: Option<&Contents>,
     lookup: BlameLookup,
 ) -> Result<Vec<Commit>, BlameError> {
     let pinned = revision.map(|revision| {
@@ -1278,10 +1318,10 @@ fn try_blame(
     } else {
         prefixed_path(path)?
     };
-    let version = match revision {
-        Some(revision) => Version::Revision(revision.to_owned()),
-        None if contents.is_some() => Version::Index,
-        None => Version::Worktree,
+    let editor_source = match (revision, contents) {
+        (Some(revision), _) => crate::editor::Source::Revision(revision.to_owned()),
+        (None, Some(contents)) => contents.editor_source.clone(),
+        (None, None) => crate::editor::Source::Worktree,
     };
     let mut command = git::read_command_at(repository);
     if let (BlameLookup::HistoricalAttributes, Some(revision)) = (&lookup, revision) {
@@ -1312,7 +1352,7 @@ fn try_blame(
             // before it reads all contents. It closes its input early only on
             // errors, which its exit status reports.
             scope.spawn(move || {
-                let _ = stdin.write_all(contents);
+                let _ = stdin.write_all(&contents.bytes);
             });
         }
         child.wait_with_output()
@@ -1351,7 +1391,7 @@ fn try_blame(
         date,
         &displayed_path,
         textconv,
-        version,
+        editor_source,
     ))
 }
 
@@ -1362,12 +1402,12 @@ fn render_lines(
     date: &str,
     path: &[u8],
     textconv: bool,
-    version: Version,
+    editor_source: crate::editor::Source,
 ) -> Vec<Commit> {
     let mut highlighted = highlight(&crate::diff::display_path(path), &lines).map(Vec::into_iter);
     let width = |text: &str| Span::raw(text).width();
     let file = Arc::new(BlameFile {
-        editor_source: crate::editor::Source::capture(&repository, path, &version),
+        editor_source,
         uncommitted_diff: lines.iter().find_map(|line| {
             let (parent, path) = line.previous.as_ref().filter(|_| line.is_uncommitted())?;
             Some(uncommitted_diff(
@@ -2728,8 +2768,7 @@ mod tests {
                 git(&["commit", "-qm", "initial"]);
             }
             let repository = git::Repository::main().unwrap();
-            let mut app =
-                load_grep_file(Version::Index, path.as_bytes(), repository, 2, None).unwrap();
+            let mut app = load_grep_file(Version::Index, path.as_bytes(), repository, 2).unwrap();
             fs::write(path, "inserted\nbefore\nneedle\nafter\n").unwrap();
             git(&["add", "."]);
             let command = edit(&mut app);
@@ -2738,6 +2777,15 @@ mod tests {
             assert!(
                 command.get_args().any(|arg| arg == expected),
                 "unborn={unborn}: {command:?}"
+            );
+            // Blame loaded after restaging is of the displayed snapshot, too.
+            press(&mut app, KeyCode::Char('x'));
+            assert!(app.log_format.shows(Field::Hash), "{:?}", app.status);
+            assert_eq!(app.commits.len(), 3);
+            assert_eq!(code(app.commits[1].blame().unwrap()), "needle");
+            assert_eq!(
+                edit(&mut app).get_args().collect::<Vec<_>>(),
+                command.get_args().collect::<Vec<_>>()
             );
         }
     }
@@ -2811,7 +2859,7 @@ mod tests {
         .unwrap();
         let repository = git::Repository::main().unwrap();
         let mut staged =
-            load_grep_file(Version::Index, b"nested/new name.txt", repository, 1, None).unwrap();
+            load_grep_file(Version::Index, b"nested/new name.txt", repository, 1).unwrap();
         let mut expected = git::repository_root()
             .unwrap()
             .join("nested/new name.txt")

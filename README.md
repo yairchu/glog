@@ -276,7 +276,8 @@ glog grep -F needle HEAD -- src/
 
 Click a path to focus it, then click it again or press `z` to fold the file or
 folder. Use `Z` to fold or expand all; Left/Right choose which folder in the
-path to fold. Enter opens a match in Blame, and Backspace returns to the results. Press `t` to hide the
+path to fold. Enter opens the file at a match, `B` opens it in [Blame](#blame),
+and Backspace returns to the results. Press `t` to hide the
 selected file's extension, `T` to clear filters, or click the extension
 buttons. `/` and `?` search within the results, including inside folds.
 

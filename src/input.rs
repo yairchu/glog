@@ -246,6 +246,7 @@ fn apply(event: Event, app: &mut App) {
                 KeyCode::Backspace if app.has_reference_back() => app.reference_back(),
                 // Rows other than matches fold instead.
                 KeyCode::Enter | KeyCode::Tab => app.open_grep_match(),
+                KeyCode::Char('B') if app.history == History::Grep => app.blame_grep_match(),
                 KeyCode::Char('e') => app.request_editor(),
                 KeyCode::Char('z') => app.grep_action(crate::grep::Action::Fold),
                 KeyCode::Char('Z') => app.grep_action(crate::grep::Action::FoldAll),

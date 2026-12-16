@@ -1517,8 +1517,32 @@ impl View {
         })
     }
 
+    /// Open the selected match's file, or None if no local match is selected.
+    pub fn open(&self) -> Option<Result<App, String>> {
+        let (version, path, line) = self.selected_source()?;
+        Some(crate::blame::load_grep_file(
+            version,
+            path,
+            self.repository.clone()?,
+            line,
+        ))
+    }
+
     /// Blame the selected match's file in the `date` style.
-    pub fn open(&self, date: Option<&str>) -> Option<Result<App, String>> {
+    pub fn blame(&self, date: Option<&str>) -> Option<Result<App, String>> {
+        let (version, path, line) = self.selected_source()?;
+        Some(crate::blame::load_version_at_line(
+            version,
+            false,
+            line,
+            path,
+            self.repository.clone()?,
+            date,
+        ))
+    }
+
+    /// The selected match's file version, path, and line.
+    fn selected_source(&self) -> Option<(git::Version, &[u8], usize)> {
         let node = self.rows.get(self.cursor)?.node;
         let Kind::Match { file, hit } = self.nodes[node].kind else {
             return None;
@@ -1543,13 +1567,7 @@ impl View {
                 }
             }
         };
-        Some(crate::blame::load_grep_file(
-            version,
-            &file.path,
-            self.repository.clone()?,
-            file.hits[hit].location.line()?,
-            date,
-        ))
+        Some((version, &file.path, file.hits[hit].location.line()?))
     }
     /// Click a path or row to focus it; click it again to fold or open it.
     pub fn click(&mut self, column: u16, row: u16) -> bool {
@@ -1974,7 +1992,7 @@ mod tests {
             matches!(kind, Kind::Match { .. })
         });
         app.search_reverse = true;
-        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Char('B'));
         assert_eq!(app.history, History::Blame);
         assert_eq!(app.search.as_deref(), Some("needle"));
         assert!(app.search_reverse);
@@ -2313,6 +2331,11 @@ mod tests {
                     .collect::<String>(),
                 expected
             );
+            assert!(app.file_view());
+            key(&mut app, KeyCode::Backspace);
+            key(&mut app, KeyCode::Char('B'));
+            assert_eq!(app.history, History::Blame, "{:?}", app.status);
+            assert!(!app.file_view());
             key(&mut app, KeyCode::Backspace);
             assert_eq!(app.mode, Mode::Grep);
             let view = app.grep_view.as_ref().unwrap();

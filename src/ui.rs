@@ -256,7 +256,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else if app.mode == Mode::Grep && app.history == History::GithubSearch {
         "←/→ path/pan  Enter file/fold  e GitHub  z fold  Z fold all  t hide extension  T reset  / ? search".to_owned()
     } else if app.mode == Mode::Grep {
-        "←/→ path/pan  Enter open/fold  z fold  Z fold all  t hide extension  T reset  / ? search"
+        "←/→ path/pan  Enter open/fold  B blame  z fold  Z fold all  t hide extension  T reset  / ? search"
             .to_owned()
     } else if app.mode == Mode::RangeDiff {
         "↑/k ↓/j  wheel scroll  Space/b page  / ? search".to_owned()
@@ -848,6 +848,7 @@ const HELP_ROWS: &[HelpRow] = &[
         "B",
         &[
             (show(DETAILED), "blame selected line"),
+            (list(GREP), "open match in Blame"),
             (status(DETAILED), "open bisect graph, when bisecting"),
         ],
     ),
@@ -875,7 +876,7 @@ const HELP_ROWS: &[HelpRow] = &[
             ),
             (status(DETAILED), "open commit / toggle section or file"),
             (list(BRANCHES), "open its Log up to the next shared node"),
-            (list(GREP), "open match in Blame / fold group"),
+            (list(GREP), "open file at match / fold group"),
             (list(GITHUB_SEARCH), "open remote file / fold group"),
         ],
     ),
@@ -1054,7 +1055,7 @@ const HELP_ROWS: &[HelpRow] = &[
             (on(BISECT, SHOW | STATUS), "switch to Bisect"),
             (on(BLAME, SHOW | STATUS), "switch to Blame"),
             (on(STASH, SHOW | STATUS), "switch to Stash"),
-            (list(GREP), "open match in Blame / fold group"),
+            (list(GREP), "open file at match / fold group"),
             (list(GITHUB_SEARCH), "open remote file / fold group"),
         ],
     ),

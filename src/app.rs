@@ -490,7 +490,7 @@ pub struct App {
     /// The last completed marker read, kept so refreshes need not flicker.
     interchanges: Option<std::sync::Arc<git::interchanges::Bases>>,
     pub history: History,
-    pub pending_blame: Option<crate::blame::FileRevision>,
+    pub pending_blame: Option<crate::blame::FileSnapshot>,
     blame_stack: Vec<BlameFrame>,
     // Scroll the Log so the selection is centered on the next draw.
     pub center_selection: bool,
@@ -4136,18 +4136,25 @@ impl App {
             self.request_github_file(crate::github_search::Action::Open);
             return;
         }
-        let date = self.blame_date.as_deref();
-        let loaded = self.grep_view.as_ref().and_then(|view| view.open(date));
-        if let Some(loaded) = loaded {
-            let loaded = loaded.map(|mut target| {
-                target.search.clone_from(&self.search);
-                target.search_reverse = self.search_reverse;
-                target
-            });
-            self.enter_followed(loaded);
-        } else {
-            self.grep_action(crate::grep::Action::Fold);
+        match self.grep_view.as_ref().and_then(crate::grep::View::open) {
+            Some(loaded) => self.enter_grep_match(loaded),
+            None => self.grep_action(crate::grep::Action::Fold),
         }
+    }
+
+    pub fn blame_grep_match(&mut self) {
+        let date = self.blame_date.as_deref();
+        let loaded = self.grep_view.as_ref().and_then(|view| view.blame(date));
+        self.enter_grep_match(loaded.unwrap_or_else(|| Err("Select a match to blame".into())));
+    }
+
+    fn enter_grep_match(&mut self, loaded: Result<App, String>) {
+        let loaded = loaded.map(|mut target| {
+            target.search.clone_from(&self.search);
+            target.search_reverse = self.search_reverse;
+            target
+        });
+        self.enter_followed(loaded);
     }
 
     fn request_github_file(&mut self, action: crate::github_search::Action) {

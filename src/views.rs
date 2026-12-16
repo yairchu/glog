@@ -155,7 +155,7 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.mode, Mode::Grep);
         press(&mut app, KeyCode::End);
-        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('B'));
         assert_eq!(app.history, History::Blame);
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.mode, Mode::Show);
