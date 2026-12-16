@@ -407,6 +407,21 @@ mod tests {
     }
 
     #[test]
+    fn typed_file_keeps_its_history_through_a_staged_rename() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        git(&["mv", "file.txt", "renamed.txt"]);
+        let mut app =
+            crate::prompt_command("renamed.txt", None, &crate::git::Cancel::default()).unwrap();
+        press(&mut app, KeyCode::Char('B'));
+        assert_eq!(
+            app.commits[app.selected].kind,
+            crate::git::CommitKind::Revision
+        );
+    }
+
+    #[test]
     fn typed_commands_stay_open_until_unseen_for_longest() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
