@@ -175,8 +175,8 @@ glog show v0.4.0:src/main.rs
 This opens a file view with line numbers and syntax highlighting, without
 computing blame. Configured Git textconv filters are honored, including for
 binary files that convert to text. Press `B` to turn the view into a
-[blame](#blame) and back; attribution loads then and is reused. The view keeps the original revision even if a
-branch moves while it is open.
+[blame](#blame) and back; attribution loads then and is reused. The view keeps
+the original revision even if a branch moves while it is open.
 
 To read a file as it is on disk, type its path at the `:` prompt, such as
 `:src/main.rs` or `:src/main.rs:120`. A symlink shows where it points; press

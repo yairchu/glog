@@ -34,6 +34,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 - Enter on a `glog grep` match opens the file without blame columns, so it
   opens sooner and leaves more room for code. Press `B` to open it in Blame.
 
+### Fixed
+
+- Blame opened from a `glog grep` match in a file with a staged rename shows the
+  file's history, rather than every line as uncommitted.
+
 ## 1.4.0 - 2026-12-15
 
 ### Added
