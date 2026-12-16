@@ -5220,20 +5220,18 @@ impl App {
         let Some(input) = self.command_input.take() else {
             return;
         };
-        let value = input.value();
-        let shortcut = value.trim();
-        if shortcut.is_empty() {
+        let value = crate::help::trim_command(input.value());
+        if value.is_empty() {
             return;
         }
-        if self.prompt_jumps_to_lines() && shortcut.bytes().all(|b| b.is_ascii_digit()) {
-            self.jump_to_line(shortcut);
+        if self.prompt_jumps_to_lines() && value.bytes().all(|b| b.is_ascii_digit()) {
+            self.jump_to_line(value);
             return;
         }
-        if matches!(shortcut, "q" | "quit") {
+        if matches!(value, "q" | "quit") {
             self.quit = true;
             return;
         }
-        // Shell parsing needs the original input, including escaped whitespace.
         self.histories.commands.record(value);
         match crate::prompt_help(value) {
             Some(Ok(text)) => {

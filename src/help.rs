@@ -399,6 +399,19 @@ fn unquote(word: &str) -> String {
         .unwrap_or_else(|| word.to_owned())
 }
 
+/// Trim whitespace around a command, besides an escaped character at its end.
+pub fn trim_command(value: &str) -> &str {
+    let value = value.trim_start();
+    let trimmed = value.trim_end();
+    let backslashes = trimmed.len() - trimmed.trim_end_matches('\\').len();
+    let escaped = if backslashes % 2 == 1 {
+        value[trimmed.len()..].chars().next()
+    } else {
+        None
+    };
+    &value[..trimmed.len() + escaped.map_or(0, char::len_utf8)]
+}
+
 /// Escape a word with backslashes, leaving it easy to continue typing.
 fn quote(word: &str) -> String {
     if word.contains('\n') {
@@ -406,7 +419,7 @@ fn quote(word: &str) -> String {
     }
     let mut quoted = String::with_capacity(word.len());
     for c in word.chars() {
-        if matches!(c, ' ' | '\t' | '\\' | '\'' | '"' | '#') {
+        if c.is_whitespace() || matches!(c, '\\' | '\'' | '"' | '#') {
             quoted.push('\\');
         }
         quoted.push(c);
