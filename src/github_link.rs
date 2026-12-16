@@ -363,6 +363,17 @@ mod tests {
         assert!(open("owner/repo/blame/gone/a")
             .unwrap_err()
             .contains("not found on origin"));
+        // A tag named like the start of the branch doesn't have the file.
+        std::fs::create_dir("src").unwrap();
+        std::fs::write("src/a.rs", "\n").unwrap();
+        git(&["add", "src"]);
+        let dated = commit("has a file");
+        let branch = format!("{dated}:refs/heads/release/2026");
+        git(&["push", "-q", origin.to_str().unwrap(), &branch]);
+        assert_eq!(
+            open("owner/repo/blob/release/2026/src/a.rs"),
+            at(&dated, "src/a.rs")
+        );
         let tree = git(&["rev-parse", "HEAD^{tree}"]);
         let missing = git(&[
             "--git-dir",
