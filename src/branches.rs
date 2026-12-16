@@ -427,6 +427,11 @@ fn origin_default_ref() -> Option<String> {
         .filter(|name| name.starts_with("refs/remotes/origin/"))
 }
 
+/// Origin's default branch, such as `origin/main`, if it was fetched.
+pub(crate) fn default_remote_branch() -> Option<String> {
+    remote_default(origin_default_ref().as_deref()).map(|(name, _)| name)
+}
+
 /// Read only the stored tracking refs; never fetch to populate the graph.
 fn remote_default(symbolic: Option<&str>) -> Option<(String, String)> {
     let mut candidates = vec![

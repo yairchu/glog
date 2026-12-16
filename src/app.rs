@@ -5190,6 +5190,9 @@ impl App {
         };
         let prefix = if self.completing.is_none() {
             let (value, rest) = crate::input::split_at_cursor(input);
+            if crate::help::takes_comparison(value, rest) {
+                self.prompt_candidates.load_comparisons();
+            }
             crate::help::hash_prefix(value, rest)
         } else {
             None

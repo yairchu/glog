@@ -262,8 +262,12 @@ Use `glog range-diff` to review how a commit series changed after a rebase
 or rewrite:
 
 ```bash
-glog range-diff old-base..old-tip new-base..new-tip
+glog range-diff main topic@{1} topic      # since topic's last update, such as a rebase
+glog range-diff main origin/topic topic   # since topic was pushed
 ```
+
+At the `:` prompt, Tab after `range-diff` suggests such comparisons for the
+current branch, looking up what it was before its latest rebases and amends.
 
 Scroll Git's colored comparison with the mouse wheel or paging keys, and
 search with `/` or `?`. Git's other range-diff forms and options work too.

@@ -193,6 +193,8 @@ struct AtCursor<'a> {
     kinds: Vec<Kind>,
     /// Whether to offer options rather than operands.
     options: bool,
+    /// Whether a whole range-diff comparison can go here.
+    comparison: bool,
 }
 
 impl<'a> AtCursor<'a> {
@@ -215,6 +217,14 @@ impl<'a> AtCursor<'a> {
             // Paths go after the separator.
             kinds.retain(|kind| *kind != Kind::Path);
         }
+        let mut comparison = false;
+        if command == Command::RangeDiff && !literal {
+            let mut revisions = args.iter().filter(|arg| !arg.starts_with('-')).peekable();
+            comparison = revisions.peek().is_none() && !word.starts_with('-');
+            if compares_two_series(revisions.map(String::as_str)) {
+                kinds.clear();
+            }
+        }
         let options = !literal
             && (word.starts_with('-')
                 || (word.is_empty() && !words.is_empty() && kinds.is_empty()));
@@ -224,8 +234,28 @@ impl<'a> AtCursor<'a> {
             page,
             kinds,
             options,
+            comparison,
         }
     }
+}
+
+/// Whether range-diff's revisions already form one of the ways to name two
+/// series, so that no more can follow.
+fn compares_two_series<'a>(revisions: impl Iterator<Item = &'a str>) -> bool {
+    let (mut count, mut ranges) = (0, 0);
+    for revision in revisions {
+        if revision.contains("...") {
+            return true;
+        }
+        count += 1;
+        ranges += usize::from(revision.contains(".."));
+    }
+    ranges == 2 || count == 3
+}
+
+/// Whether the cursor is where a range-diff's revisions start.
+pub fn takes_comparison(value: &str, rest: &str) -> bool {
+    AtCursor::new(value, rest).comparison
 }
 
 /// The start of a commit hash being typed at the cursor, to look up.
@@ -256,7 +286,21 @@ pub fn completions(value: &str, rest: &str, candidates: &Candidates) -> Vec<Comp
         page,
         kinds,
         options,
+        comparison,
     } = AtCursor::new(value, rest);
+    if comparison {
+        for suggestion in candidates.comparisons() {
+            let args: Vec<_> = suggestion.args.iter().map(|arg| quote(arg)).collect();
+            let args = args.join(" ");
+            if args.starts_with(word) {
+                completions.push(Completion {
+                    value: format!("{before}{args} "),
+                    label: suggestion.args.join(" ").into(),
+                    summary: suggestion.summary.clone().into(),
+                });
+            }
+        }
+    }
     if options {
         for option in page.options.iter().copied().flatten() {
             let summary = option.text.lines().next().unwrap_or("");
@@ -482,10 +526,15 @@ fn page(command: Command, topic: Option<&str>) -> Page {
             sections: &[("Differences", DIFF), ("Summaries", SUMMARY), ("Moved code", MOVED_CODE), ("Code statistics", STATS)],
         },
         (RangeDiff, _) => Page {
-            usage: "glog range-diff [git range-diff arguments]",
-            options: &[],
+            usage: "glog range-diff [options] BASE OLD_TIP NEW_TIP [-- pathspec...]\n       glog range-diff [options] OLD_BASE..OLD_TIP NEW_BASE..NEW_TIP [-- pathspec...]\n       glog range-diff [options] OLD_TIP...NEW_TIP [-- pathspec...]",
+            options: &[&[
+                Opt { usage: "--creation-factor=PERCENT", text: "How different commits can be and still be paired\n(default 60; raise it when rewritten commits show as unrelated)" },
+                Opt { usage: "-s", text: "List the commits without their changes" },
+                Opt { usage: "--left-only", text: "Leave out commits that only the new version has" },
+                Opt { usage: "--right-only", text: "Leave out commits that only the old version has" },
+            ]],
             patch_options: false,
-            operands: Operands { pattern: false, kinds: &[Kind::Revision], pathspecs: false },
+            operands: Operands { pattern: false, kinds: &[Kind::Revision], pathspecs: true },
             sections: &[("Comparing series", RANGE_DIFF), ("Branch comparison", BRANCH_RANGE_DIFF)],
         },
         (Grep, _) => Page {
@@ -658,9 +707,19 @@ Grep supplies the output layout; context, count, file-only, textconv, and
 submodule-recursion output modes are not supported.";
 
 const RANGE_DIFF: &str =
-    "Range-diff compares two versions of a commit series using Git's colored output.
-Use glog range-diff OLD_BASE..OLD_TIP NEW_BASE..NEW_TIP, or Git's other forms
-and options. Scroll with the mouse wheel or paging keys; / and ? search.";
+    "Range-diff compares two versions of a commit series, such as a branch before and
+after a rebase, pairing up their commits. Each pair's line has = if they match
+or ! if they differ, followed by how. < marks a commit only in the old version,
+and > one only in the new version.
+
+  glog range-diff main topic@{1} topic      since topic's last update
+  glog range-diff main origin/topic topic   since topic was pushed
+
+BASE is what both versions branched from, so its own commits are left out.
+With OLD_TIP...NEW_TIP, commits that a rebase moved onto show as new ones.
+At the : prompt, Tab suggests comparisons for the current branch from its reflog
+and pushed version. Scroll with the mouse wheel or paging keys; / and ? search.
+Git's other options work too.";
 
 const BRANCH_RANGE_DIFF: &str =
     "In Branches, r or the Range-diff button compares the selected branch with the
@@ -822,6 +881,12 @@ mod tests {
         assert_eq!(among("grep x T"), ["grep x TODO.md "]);
         assert!(among("show s").is_empty());
         assert_eq!(among("show m"), ["show main "]);
+        // Two series leave nothing more to name.
+        assert_eq!(among("range-diff main m"), ["range-diff main main "]);
+        for typed in ["main...main", "a..b c..d", "main a b"] {
+            assert!(values_among(&format!("range-diff {typed} m"), &paths).is_empty());
+            assert!(values_among(&format!("range-diff {typed} "), &paths)[0].contains(" --"));
+        }
         // Either end of a range completes, but not after --.
         assert_eq!(among("log main..t"), ["log main..topic/src "]);
         assert_eq!(among("log main...t"), ["log main...topic/src "]);

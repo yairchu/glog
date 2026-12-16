@@ -2,7 +2,10 @@
 
 use std::{borrow::Cow, sync::mpsc::TryRecvError};
 
-use crate::git::{self, BackgroundRead, Cancel};
+use crate::{
+    git::{self, BackgroundRead, Cancel},
+    range_diff::suggestions::{self, Suggestion},
+};
 
 /// What the prompt can complete besides commands and options.
 #[derive(Default)]
@@ -11,6 +14,9 @@ pub struct Candidates {
     loading_names: Option<BackgroundRead<Names>>,
     commits: Commits,
     loading_commits: Option<(String, BackgroundRead<Vec<Commit>>)>,
+    /// Range-diffs worth making, or None until the prompt needs them.
+    comparisons: Option<Vec<Suggestion>>,
+    loading_comparisons: Option<BackgroundRead<Vec<Suggestion>>>,
 }
 
 /// Read once each time the prompt opens.
@@ -57,10 +63,25 @@ impl Candidates {
     /// Read the names again, offering those already read until then.
     pub fn reload(&mut self) {
         self.loading_names = Some(BackgroundRead::start(Names::load));
+        self.comparisons = None;
+        self.loading_comparisons = None;
+    }
+
+    /// Look for range-diffs to suggest, once each time the prompt opens.
+    pub fn load_comparisons(&mut self) {
+        if self.comparisons.is_none() && self.loading_comparisons.is_none() {
+            self.loading_comparisons = Some(BackgroundRead::start(suggestions::load));
+        }
+    }
+
+    pub fn comparisons(&self) -> &[Suggestion] {
+        self.comparisons.as_deref().unwrap_or_default()
     }
 
     pub fn loading(&self) -> bool {
-        self.loading_names.is_some() || self.loading_commits.is_some()
+        self.loading_names.is_some()
+            || self.loading_commits.is_some()
+            || self.loading_comparisons.is_some()
     }
 
     /// Take what has been read, and look up commits for the hash being typed
@@ -69,6 +90,10 @@ impl Candidates {
         let mut changed = false;
         if let Some(names) = take_ready(&mut self.loading_names, |loading| loading) {
             self.names = names.unwrap_or_default();
+            changed = true;
+        }
+        if let Some(found) = take_ready(&mut self.loading_comparisons, |loading| loading) {
+            self.comparisons = Some(found.unwrap_or_default());
             changed = true;
         }
         if let Some(prefix) = hash_prefix {

@@ -8,6 +8,8 @@ use ratatui::{
     Frame,
 };
 
+pub mod suggestions;
+
 pub fn load_app(args: &[String]) -> Result<App, String> {
     let output = command(args, None)
         .output()
