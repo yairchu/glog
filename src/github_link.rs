@@ -227,19 +227,39 @@ impl Link {
             .filter_map(|line| line.split_once('\t'))
             .map(|(hash, name)| (name, hash))
             .collect();
-        let (hash, path) = candidates
-            .iter()
-            .find_map(|(name, path)| {
-                let hash = refs
-                    .get(format!("{name}^{{}}").as_str())
-                    .or_else(|| refs.get(name.as_str()))?;
-                Some((*hash, *path))
+        let mut found = Vec::new();
+        for (name, path) in &candidates {
+            let hash = refs
+                .get(format!("{name}^{{}}").as_str())
+                .or_else(|| refs.get(name.as_str()));
+            if let Some(hash) = hash {
+                found.push((*hash, decode(path)?));
+            }
+        }
+        let commits = git::resolve_commits(found.iter().map(|(hash, _)| *hash), Some(repository));
+        let has_file = |(hash, path): &&(&str, String)| {
+            commits.get(*hash).is_some_and(|commit| {
+                git::read_command_at(Some(repository))
+                    .args(["cat-file", "-e", &format!("{commit}:{path}")])
+                    .output()
+                    .is_ok_and(|output| output.status.success())
             })
-            .ok_or_else(|| format!("The link's branch or tag was not found on {remote}"))?;
-        let commit = git::resolve_commits([hash], Some(repository))
-            .remove(hash)
+        };
+        // Refs can share their start, as a tag v1 and a branch v1/fixes do.
+        // The link's has the file, unless it needs fetching to tell.
+        let (hash, path) = match &found[..] {
+            [only] => Some(only),
+            _ => found
+                .iter()
+                .find(has_file)
+                .or_else(|| found.iter().find(|(hash, _)| !commits.contains_key(*hash)))
+                .or(found.first()),
+        }
+        .ok_or_else(|| format!("The link's branch or tag was not found on {remote}"))?;
+        let commit = commits
+            .get(*hash)
             .ok_or_else(|| unavailable(&format!("Commit {}", &hash[..7]), &remote))?;
-        Ok((commit, decode(path)?))
+        Ok((commit.clone(), path.clone()))
     }
 }
 
