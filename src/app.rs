@@ -783,12 +783,25 @@ impl App {
                 .any(|field| self.log_format.shows(field))
     }
 
+    /// Switch between the file view and all of Blame's columns.
+    pub fn toggle_attribution(&mut self) {
+        let show = self.file_view();
+        if show && !self.ensure_blame() {
+            return;
+        }
+        for field in crate::log_format::Field::ATTRIBUTION {
+            if self.log_format.shows(field) != show {
+                self.log_format.toggle(field);
+            }
+        }
+        self.search_match = None;
+        self.status = None;
+    }
+
     /// Explain how to reach line history when the file view has none.
     fn refuse_in_file_view(&mut self) -> bool {
         if self.file_view() {
-            self.status = Some(
-                "Show a hash, date, or author column (x, d, a) to explore line history".into(),
-            );
+            self.status = Some("Press B to show blame and explore line history".into());
         }
         self.file_view()
     }

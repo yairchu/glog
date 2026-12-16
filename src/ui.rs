@@ -275,7 +275,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else if app.mode == Mode::Log && app.history == History::Stash {
         "↑/k ↓/j  Shift-←/→ stash  Enter show  a author  d date  / ? search".to_owned()
     } else if app.mode == Mode::Log && file_view {
-        "↑/k ↓/j  ←/→ pan  S wrap  :number line  a author  d date  x hash  / ? search".to_owned()
+        "↑/k ↓/j  ←/→ pan  S wrap  :number line  B blame  a author  d date  x hash  / ? search"
+            .to_owned()
     } else if app.mode == Mode::Log && app.history == History::Blame {
         "↑/k ↓/j  ←/→ pan  S wrap  :number line  Shift-←/→ chunk  Enter show  p blame parent  a author  d date  x hash  / ? search"
             .to_owned()
@@ -849,6 +850,8 @@ const HELP_ROWS: &[HelpRow] = &[
         &[
             (show(DETAILED), "blame selected line"),
             (list(GREP), "open match in Blame"),
+            (list(FILE), "show blame columns"),
+            (list(BLAME), "hide blame columns"),
             (status(DETAILED), "open bisect graph, when bisecting"),
         ],
     ),

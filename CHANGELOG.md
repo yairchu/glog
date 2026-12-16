@@ -12,12 +12,13 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   digits of a commit hash, it completes the hash and shows the commit's subject.
 - Open a GitHub blame, file, or commit link in a local clone with `glog URL`, or
   by pasting it at the `:` prompt.
+- Press `B` in Blame to hide all its columns, leaving a plain file view, or in a
+  file view to show them.
 
 ### Changed
 
 - Enter on a `glog grep` match opens the file without blame columns, so it
-  opens sooner and leaves more room for code. Press `B` to open it in Blame, or
-  `x`, `d`, or `a` in the file to show its hash, date, or author column.
+  opens sooner and leaves more room for code. Press `B` to open it in Blame.
 
 ## 1.4.0 - 2026-12-15
 
