@@ -354,7 +354,7 @@ pub(crate) struct LoadedQuote {
 impl LoadedQuote {
     pub fn into_app(self) -> App {
         let mut app = grep_app(self.view, Some(self.phrase));
-        app.context = self.context;
+        app.context = self.context.into();
         app
     }
 }

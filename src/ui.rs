@@ -1,6 +1,6 @@
 use crate::{
     ansi,
-    app::{App, History, LogAction, Mode, ShowScroll},
+    app::{App, History, LogAction, Mode, ShowScroll, Title},
 };
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -81,10 +81,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 .add_modifier(Modifier::BOLD),
         );
     frame.render_widget(Block::default().style(header_style), chunks[0]);
-    let command = if app.context.is_empty() {
-        " glog ".to_owned()
-    } else {
-        format!(" glog {} ", app.context)
+    let command = match &app.context {
+        Title::Command(command) if command.is_empty() => " glog ".to_owned(),
+        Title::Command(command) => format!(" glog {command} "),
+        Title::Path(path) => format!(" {path} "),
     };
     let live = app.watch || app.mode == Mode::Status;
     let watch_width = if live {
@@ -5028,7 +5028,7 @@ mod tests {
         comparison.kind = crate::git::CommitKind::Comparison { worktree: false };
         let mut app = App::new(vec![comparison]);
         app.mode = Mode::Show;
-        app.context = "diff A..B".to_owned();
+        app.context = "diff A..B".into();
         app.show_text = "comparison patch".to_owned();
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -5076,7 +5076,7 @@ mod tests {
         let backend = TestBackend::new(50, 6);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut app = App::new(Vec::new());
-        app.context = "origin/main.. -- src/".to_owned();
+        app.context = "origin/main.. -- src/".into();
 
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
 

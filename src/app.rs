@@ -316,12 +316,50 @@ impl WatchSource {
     }
 }
 
+/// What a view shows, for its header and the view menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Title {
+    /// A glog command's arguments.
+    Command(String),
+    /// A working tree file, which no Git command shows.
+    Path(String),
+}
+
+impl std::ops::Deref for Title {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Command(text) | Self::Path(text) => text,
+        }
+    }
+}
+
+impl std::fmt::Display for Title {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self)
+    }
+}
+
+#[cfg(test)]
+impl<T: AsRef<str>> PartialEq<T> for Title {
+    fn eq(&self, text: &T) -> bool {
+        **self == *text.as_ref()
+    }
+}
+
+impl<T: Into<String>> From<T> for Title {
+    fn from(command: T) -> Self {
+        Self::Command(command.into())
+    }
+}
+
 /// A blame view to return to after blaming a parent.
 struct BlameFrame {
     commits: Vec<Commit>,
     selected: usize,
     log_offset: usize,
-    context: String,
+    context: Title,
 }
 
 /// The repository and recorded endpoints of an expanded submodule patch.
@@ -579,7 +617,7 @@ pub struct App {
     // The repository state the view was last loaded from.
     watch_snapshot: Option<u64>,
     watch_retry: Option<WatchRetry>,
-    pub context: String,
+    pub context: Title,
     pub title_command: Option<String>,
     pub title_revision: Option<String>,
     pub log_tab_start: u16,
@@ -722,7 +760,7 @@ impl App {
             watch_source: None,
             watch_snapshot: None,
             watch_retry: None,
-            context: String::new(),
+            context: String::new().into(),
             title_command: None,
             title_revision: None,
             log_tab_start: 7,
@@ -1391,7 +1429,7 @@ impl App {
                     commits: std::mem::replace(&mut self.commits, commits),
                     selected: std::mem::replace(&mut self.selected, selected),
                     log_offset: self.log_offset,
-                    context: std::mem::replace(&mut self.context, context),
+                    context: std::mem::replace(&mut self.context, context.into()),
                 });
                 self.log_offset = selected.saturating_sub(screen_row);
                 self.replace_blame_viewport();
@@ -4035,7 +4073,7 @@ impl App {
             }
             let mut target = App::new(commits);
             self.prepare_followed(&mut target);
-            target.context = format!("log {label}");
+            target.context = format!("log {label}").into();
             target.title_revision = Some(label);
             target.watch_source = watch_source;
             target.refresh_log_folds();
@@ -4120,7 +4158,7 @@ impl App {
         let loaded = result.map(|loaded| {
             let mut target = App::range_diff(loaded.view);
             self.prepare_followed(&mut target);
-            target.context = loaded.context;
+            target.context = loaded.context.into();
             target
         });
         self.enter_followed(loaded);
@@ -4461,16 +4499,12 @@ impl App {
                     .map_or_else(git::Repository::main, Ok)
                     .and_then(|repository| {
                         crate::blame::load_file_at(
-                            revision.clone(),
+                            revision,
                             path.as_bytes().to_vec(),
                             repository,
                             *line,
                             true,
                         )
-                    })
-                    .map(|mut app| {
-                        app.context = format!("show {revision}:{path}");
-                        app
                     });
                 self.enter_followed(loaded);
             }
@@ -4501,7 +4535,7 @@ impl App {
                             cancel,
                         )?;
                         let mut target = App::new(commits);
-                        target.context = format!("{url}/pull/{number}");
+                        target.context = format!("{url}/pull/{number}").into();
                         target.title_revision = Some(format!("PR #{number}"));
                         Ok(target)
                     },
@@ -4684,7 +4718,7 @@ impl App {
             Some(error) => Err(error),
             None => {
                 let short = &target.commits[target.selected].short_hash;
-                target.context = format!("show {short}");
+                target.context = format!("show {short}").into();
                 Ok(target)
             }
         });
@@ -4708,7 +4742,7 @@ impl App {
             }
             let mut target = App::new(commits);
             self.prepare_followed(&mut target);
-            target.context = format!("log {label}");
+            target.context = format!("log {label}").into();
             target.title_revision = Some(label);
             target.refresh_log_folds();
             // Filters carried over may hide the newest commit.
@@ -4868,7 +4902,7 @@ impl App {
         while let Some((app, origin)) =
             shown.and_then(|app| Some((app, app.reference_back.as_deref()?)))
         {
-            trail.push(app.context.as_str());
+            trail.push(&*app.context);
             shown = Some(origin);
         }
         trail.push(self.views.label(view));
@@ -5262,7 +5296,7 @@ impl App {
     fn enter_command(&mut self, mut target: Box<App>) {
         self.suspend();
         self.hand_over(&mut target);
-        let label = target.context.clone();
+        let label = target.context.to_string();
         if let Some(status) = &mut target.status_view {
             status.enable_images(target.images.enabled);
         }

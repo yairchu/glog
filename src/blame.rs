@@ -221,11 +221,7 @@ pub fn load_version_at_line(
     app.set_repository(Some(repository));
     app.selected = number.saturating_sub(1).min(app.commits.len() - 1);
     app.center_selection = true;
-    app.context = format!(
-        "blame {} -- {}",
-        version_label(&version),
-        crate::diff::display_path(path)
-    );
+    app.context = blame_title(&version, path).into();
     Ok(app)
 }
 
@@ -271,18 +267,35 @@ fn is_two_way(patch: &str) -> bool {
 }
 
 /// Abbreviate the hash that starts a revision, keeping suffixes like `^2`.
-fn version_label(version: &Version) -> String {
+fn short_revision(revision: &str) -> String {
+    let hex = revision
+        .find(|c: char| !c.is_ascii_hexdigit())
+        .unwrap_or(revision.len());
+    format!("{}{}", &revision[..hex.min(7)], &revision[hex..])
+}
+
+/// The command that blames a file version, or a description of versions in the
+/// index, which Git has no simple command for.
+fn blame_title(version: &Version, path: &[u8]) -> String {
+    let path = crate::diff::display_path(path);
     match version {
-        Version::Revision(revision) => {
-            let hex = revision
-                .find(|c: char| !c.is_ascii_hexdigit())
-                .unwrap_or(revision.len());
-            format!("{}{}", &revision[..hex.min(7)], &revision[hex..])
-        }
-        Version::Index => "index".into(),
-        Version::ConflictStage(stage) => format!("index stage {stage}"),
-        Version::Worktree | Version::Untracked => "working tree".into(),
+        Version::Revision(revision) => format!("blame {} -- {path}", short_revision(revision)),
+        Version::Index => format!("blame index -- {path}"),
+        Version::ConflictStage(stage) => format!("blame index stage {stage} -- {path}"),
+        Version::Worktree | Version::Untracked => format!("blame {path}"),
     }
+}
+
+/// The command that shows a file version, if Git has one.
+fn file_title(version: &Version, path: &[u8]) -> crate::app::Title {
+    let path = crate::diff::display_path(path);
+    let command = match version {
+        Version::Revision(revision) => format!("show {}:{path}", short_revision(revision)),
+        Version::Index => format!("show :{path}"),
+        Version::ConflictStage(stage) => format!("show :{stage}:{path}"),
+        Version::Worktree | Version::Untracked => return crate::app::Title::Path(path),
+    };
+    command.into()
 }
 
 fn blame_version(
@@ -621,6 +634,7 @@ pub(crate) fn read_file_at(
     let version = Version::Revision(revision.clone());
     let rows = unattributed_rows(&output.stdout, &version, &path, &repository, "", textconv);
     let mut app = file_view(rows, line.unwrap_or(1), repository.clone());
+    app.context = file_title(&version, &path);
     app.pending_blame = Some(FileSnapshot {
         pinned: Pinned::Revision {
             revision,
@@ -773,7 +787,9 @@ fn load_binary_preview(
     if !truncated && (!output.status.success() || preview.len() as u64 != size) {
         return Err(git::stderr_message("could not read file", &output.stderr));
     }
-    Ok(binary_preview(path, size, &preview))
+    let mut app = binary_preview(path, size, &preview);
+    app.context = file_title(&Version::Revision(revision.to_owned()), path);
+    Ok(app)
 }
 
 fn binary_preview(path: &[u8], size: u64, preview: &[u8]) -> crate::app::App {
@@ -898,11 +914,7 @@ pub fn load_grep_file(
             textconv: false,
         });
     }
-    app.context = format!(
-        "file {} -- {}",
-        version_label(&version),
-        crate::diff::display_path(path)
-    );
+    app.context = file_title(&version, path);
     Ok(app)
 }
 
@@ -2683,7 +2695,7 @@ mod tests {
             let mut app = select_line(app, text);
             press(&mut app, KeyCode::Char('B'));
             assert_eq!(app.status, None, "{label} {text}");
-            assert_eq!(app.context, format!("blame {label} -- file.txt"), "{text}");
+            assert_eq!(app.context, format!("blame {label}file.txt"), "{text}");
             let commit = &app.commits[app.selected];
             assert_eq!(code(commit.blame().unwrap()), &text[1..], "{label}");
             assert_eq!(commit.kind == CommitKind::Revision, committed, "{text}");
@@ -2700,15 +2712,15 @@ mod tests {
             ])))
         };
         let (base, head) = (short("HEAD^"), short("HEAD"));
-        check(diff(&["--cached"]), "-c", &head, true);
-        check(diff(&["--cached"]), "+staged", "index", false);
-        check(diff(&[]), "-staged", "index", false);
-        check(diff(&[]), "+worktree", "working tree", false);
-        check(diff(&["HEAD^"]), "-b", &base, true);
-        check(diff(&["HEAD^"]), "+worktree", "working tree", false);
-        check(diff(&["--cached", "HEAD^"]), "+staged", "index", false);
-        check(diff(&["HEAD^", "HEAD"]), "-b", &base, true);
-        check(diff(&["HEAD^...HEAD"]), "+B", &head, true);
+        check(diff(&["--cached"]), "-c", &format!("{head} -- "), true);
+        check(diff(&["--cached"]), "+staged", "index -- ", false);
+        check(diff(&[]), "-staged", "index -- ", false);
+        check(diff(&[]), "+worktree", "", false);
+        check(diff(&["HEAD^"]), "-b", &format!("{base} -- "), true);
+        check(diff(&["HEAD^"]), "+worktree", "", false);
+        check(diff(&["--cached", "HEAD^"]), "+staged", "index -- ", false);
+        check(diff(&["HEAD^", "HEAD"]), "-b", &format!("{base} -- "), true);
+        check(diff(&["HEAD^...HEAD"]), "+B", &format!("{head} -- "), true);
 
         // Blame reads the revisions the patch showed, even after refs move.
         let staged = select_line(diff(&["--cached"]), "-c");
@@ -2727,7 +2739,7 @@ mod tests {
         let mut app = select_line(diff(&[]), "+untracked");
         press(&mut app, KeyCode::Char('B'));
         assert_eq!(app.status, None);
-        assert_eq!(app.context, "blame working tree -- new.txt");
+        assert_eq!(app.context, "blame new.txt");
         assert_eq!(app.selected, 1);
         let commit = &app.commits[app.selected];
         assert_eq!(code(commit.blame().unwrap()), "untracked");
@@ -2739,7 +2751,7 @@ mod tests {
         let mut app = crate::stash::load_app(&[]).unwrap();
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.mode, Mode::Show);
-        check(app, "-staged", &format!("{stash}^2"), true);
+        check(app, "-staged", &format!("{stash}^2 -- "), true);
     }
 
     fn edit(app: &mut App) -> std::process::Command {
@@ -2930,16 +2942,16 @@ mod tests {
         git(&["add", "."]);
         fs::write("file.txt", "a\nworktree\n").unwrap();
 
-        for (args, text, label) in [
-            (&["--cached"][..], "+staged", "index"),
-            (&[], "-staged", "index"),
-            (&[], "+worktree", "working tree"),
+        for (args, text, title) in [
+            (&["--cached"][..], "+staged", "blame index -- file.txt"),
+            (&[], "-staged", "blame index -- file.txt"),
+            (&[], "+worktree", "blame file.txt"),
         ] {
             let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
             let mut app = select_line(crate::git::load_diff_app(&args).unwrap(), text);
             press(&mut app, KeyCode::Char('B'));
-            assert_eq!(app.status, None, "{label} {text}");
-            assert_eq!(app.context, format!("blame {label} -- file.txt"));
+            assert_eq!(app.status, None, "{title} {text}");
+            assert_eq!(app.context, title);
             assert_eq!(app.selected, 1);
             let commit = &app.commits[app.selected];
             assert_eq!(code(commit.blame().unwrap()), &text[1..]);
@@ -2961,7 +2973,7 @@ mod tests {
         let mut app = select_line(crate::git::load_diff_app(&[]).unwrap(), "+worktree");
         press(&mut app, KeyCode::Char('B'));
         assert_eq!(app.status, None);
-        assert_eq!(app.context, "blame working tree -- file.txt");
+        assert_eq!(app.context, "blame file.txt");
         // The patch numbers lines in the converted text.
         assert_eq!(app.selected, 1);
         assert_eq!(code(app.commits[1].blame().unwrap()), "worktree");
@@ -2981,7 +2993,7 @@ mod tests {
         let mut app = select_line(crate::git::load_diff_app(&[]).unwrap(), "+file.txt");
         press(&mut app, KeyCode::Char('B'));
         assert_eq!(app.status, None);
-        assert_eq!(app.context, "blame working tree -- link");
+        assert_eq!(app.context, "blame link");
         assert_eq!(code(app.commits[app.selected].blame().unwrap()), "file.txt");
     }
 

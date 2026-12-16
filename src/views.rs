@@ -481,7 +481,7 @@ mod tests {
                 crate::initialize_log_filters(&mut app, crate::log_format::LogOptions::default());
                 app.set_watch_source(source, snapshot);
                 app.watch = watch;
-                app.context = format!("log {}", args.join(" "));
+                app.context = format!("log {}", args.join(" ")).into();
                 app.log_offset = 2;
                 let original_context = app.context.clone();
                 let original_hashes: Vec<_> = app

@@ -2422,7 +2422,7 @@ mod tests {
                 Group::Staged,
                 Some("+staged"),
                 "staged",
-                Some("index"),
+                Some("blame index -- file name.txt"),
                 2,
                 KeyCode::Backspace,
             ),
@@ -2430,7 +2430,7 @@ mod tests {
                 Group::Unstaged,
                 Some("-staged"),
                 "staged",
-                Some("index"),
+                Some("blame index -- file name.txt"),
                 2,
                 KeyCode::Esc,
             ),
@@ -2438,7 +2438,7 @@ mod tests {
                 Group::Unstaged,
                 Some("+worktree"),
                 "worktree",
-                Some("working tree"),
+                Some("blame file name.txt"),
                 2,
                 KeyCode::Esc,
             ),
@@ -2446,7 +2446,7 @@ mod tests {
                 Group::Untracked,
                 None,
                 "new",
-                Some("working tree"),
+                Some("blame untracked.txt"),
                 1,
                 KeyCode::Esc,
             ),
@@ -2479,7 +2479,7 @@ mod tests {
                 code
             );
             if let Some(context) = context {
-                assert!(app.context.starts_with(&format!("blame {context} -- ")));
+                assert_eq!(app.context, context);
             } else {
                 assert_eq!(commit.hash, head);
             }

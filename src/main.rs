@@ -260,7 +260,7 @@ fn launch(
         app.set_watch_source(source, watch_snapshot);
     }
     if command != Command::GithubReadFile {
-        app.context = args.join(" ");
+        app.context = args.join(" ").into();
     }
     Ok(Launch::Interactive(Box::new(app)))
 }

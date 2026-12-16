@@ -101,7 +101,7 @@ impl Link {
         if self.page == Page::Commit {
             let commit = self.resolve_commit(&repository)?;
             let mut app = git::load_show_app(std::slice::from_ref(&commit))?;
-            app.context = format!("show {}", &commit[..7]);
+            app.context = format!("show {}", &commit[..7]).into();
             return Ok((Command::Show, app));
         }
         let (revision, path) = self.resolve_file(&repository)?;
@@ -118,9 +118,7 @@ impl Link {
             )?;
             return Ok((Command::Blame, app));
         }
-        let context = format!("show {}:{path}", &revision[..7]);
-        let mut app = blame::load_file_at(revision, path.into(), repository, self.line, true)?;
-        app.context = context;
+        let app = blame::load_file_at(revision, path.into(), repository, self.line, true)?;
         Ok((Command::Show, app))
     }
 

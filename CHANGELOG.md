@@ -21,7 +21,9 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   the `V` view menu rather than taking over the entry of the view they were typed
   in. Switch to Branches or Status and Log and back without losing your place.
   The menu keeps the last three, and shows what you opened from each view, such
-  as `grep TODO › blame working tree -- src/main.rs`.
+  as `grep TODO › blame src/main.rs`.
+- Titles of files opened from other views match the Git command showing them
+  where there is one, such as `show 1a2b3c4:src/main.rs` after `F` in a patch.
 - Enter on a `glog grep` match opens the file without blame columns, so it
   opens sooner and leaves more room for code. Press `B` to open it in Blame.
 

@@ -627,7 +627,7 @@ impl Preview {
         let mut app = App::new(Vec::new());
         app.history = History::GithubSearch;
         app.mode = Mode::GithubFile;
-        app.context = self.context;
+        app.context = self.context.into();
         app.github_file_view = Some(self.view);
         app
     }
