@@ -191,7 +191,7 @@ press \r "open the fix" 5
 
 ask "Where does its number formatting come from?"
 enter ":grep humanizeNumber -- lib" "find the formatter" 3
-press \r "blame its definition" 4
+press B "blame its definition" 4
 
 ask "Who added commas, and did they test it?"
 press \r "open the commit behind this line" 5
