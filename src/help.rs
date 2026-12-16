@@ -181,7 +181,56 @@ impl Operands {
 pub struct Completion {
     pub value: String,
     pub label: Cow<'static, str>,
-    pub summary: &'static str,
+    pub summary: Cow<'static, str>,
+}
+
+/// The word the cursor is in or after, and what it can be.
+struct AtCursor<'a> {
+    /// The prompt up to the word.
+    before: &'a str,
+    word: &'a str,
+    page: Page,
+    kinds: Vec<Kind>,
+    /// Whether to offer options rather than operands.
+    options: bool,
+}
+
+impl<'a> AtCursor<'a> {
+    fn new(value: &'a str, rest: &str) -> Self {
+        let (before, word) = value.split_at(last_word_start(value));
+        let words = shell_words::split(before).unwrap_or_default();
+        let (command, args) = parse_command(&words);
+        let page = page(command, args.first().map(String::as_str));
+        // Unlike options, operands don't imply Log, which the prompt requires naming.
+        let mut kinds = if named_command(&words).is_some() {
+            page.operands.after(args).to_vec()
+        } else {
+            Vec::new()
+        };
+        let literal = args.iter().any(|arg| arg == "--");
+        if !literal && rest.split_whitespace().any(|word| word == "--") {
+            // Paths go after the separator.
+            kinds.retain(|kind| *kind != Kind::Path);
+        }
+        let options = !literal
+            && (word.starts_with('-')
+                || (word.is_empty() && !words.is_empty() && kinds.is_empty()));
+        Self {
+            before,
+            word,
+            page,
+            kinds,
+            options,
+        }
+    }
+}
+
+/// The start of a commit hash being typed at the cursor, to look up.
+pub fn hash_prefix(value: &str, rest: &str) -> Option<String> {
+    let at = AtCursor::new(value, rest);
+    at.kinds
+        .contains(&Kind::Revision)
+        .then(|| crate::prompt_operands::hash_prefix(&unquote(at.word)))?
 }
 
 /// Commands whose names continue what was typed, then, after a command,
@@ -198,24 +247,14 @@ pub fn completions(value: &str, rest: &str, candidates: &Candidates) -> Vec<Comp
             .collect();
     }
     let mut completions: Vec<_> = command_completions(value).collect();
-    let (before, word) = value.split_at(last_word_start(value));
-    let words = shell_words::split(before).unwrap_or_default();
-    let (command, args) = parse_command(&words);
-    let page = page(command, args.first().map(String::as_str));
-    // Unlike options, operands don't imply Log, which the prompt requires naming.
-    let mut kinds = if named_command(&words).is_some() {
-        page.operands.after(args).to_vec()
-    } else {
-        Vec::new()
-    };
-    let literal = args.iter().any(|arg| arg == "--");
-    if !literal && rest.split_whitespace().any(|word| word == "--") {
-        // Paths go after the separator.
-        kinds.retain(|kind| *kind != Kind::Path);
-    }
-    if !literal
-        && (word.starts_with('-') || (word.is_empty() && !words.is_empty() && kinds.is_empty()))
-    {
+    let AtCursor {
+        before,
+        word,
+        page,
+        kinds,
+        options,
+    } = AtCursor::new(value, rest);
+    if options {
         for option in page.options.iter().copied().flatten() {
             let summary = option.text.lines().next().unwrap_or("");
             for flag in option.flags().filter(|flag| flag.starts_with(word)) {
@@ -223,7 +262,7 @@ pub fn completions(value: &str, rest: &str, candidates: &Candidates) -> Vec<Comp
                 completions.push(Completion {
                     value: format!("{before}{flag}{space}"),
                     label: flag.into(),
-                    summary,
+                    summary: summary.into(),
                 });
             }
         }
@@ -319,7 +358,7 @@ fn command_completions(value: &str) -> impl Iterator<Item = Completion> + '_ {
         .map(|&(name, summary)| Completion {
             value: format!("{name} "),
             label: name.into(),
-            summary,
+            summary: summary.into(),
         })
 }
 

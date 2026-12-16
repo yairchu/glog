@@ -1,15 +1,40 @@
 //! Tracked paths and revisions offered as completions at the colon prompt.
 
+use std::{borrow::Cow, sync::mpsc::TryRecvError};
+
 use crate::git::{self, BackgroundRead, Cancel};
 
-/// What the prompt can complete besides commands and options, read once
-/// each time it opens.
+/// What the prompt can complete besides commands and options.
 #[derive(Default)]
 pub struct Candidates {
+    names: Names,
+    loading_names: Option<BackgroundRead<Names>>,
+    commits: Commits,
+    loading_commits: Option<(String, BackgroundRead<Vec<Commit>>)>,
+}
+
+/// Read once each time the prompt opens.
+#[derive(Default)]
+struct Names {
     /// Relative to the current directory, as command arguments are, and sorted.
     paths: Vec<String>,
     /// HEAD, branches, remote branches, and tags, each with what it is.
     revisions: Vec<(String, &'static str)>,
+}
+
+/// The commits whose hashes start with `prefix`, looked up as it is typed.
+#[derive(Default)]
+struct Commits {
+    /// Empty until the first lookup.
+    prefix: String,
+    found: Vec<Commit>,
+}
+
+struct Commit {
+    hash: String,
+    /// The length of the hash's unique abbreviation.
+    abbreviation: usize,
+    subject: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,44 +50,73 @@ pub struct Match {
     pub word: String,
     /// What to show for it: for a path, just the component being completed.
     pub label: String,
-    pub summary: &'static str,
+    pub summary: Cow<'static, str>,
 }
 
 impl Candidates {
-    pub fn start_loading() -> BackgroundRead<Self> {
-        BackgroundRead::start(Self::load)
+    /// Read the names again, offering those already read until then.
+    pub fn reload(&mut self) {
+        self.loading_names = Some(BackgroundRead::start(Names::load));
     }
 
-    /// Outside a repository there is nothing to offer, which isn't an error.
-    fn load(cancel: &Cancel) -> Self {
-        Self {
-            paths: tracked_paths(cancel),
-            revisions: revisions(cancel),
+    pub fn loading(&self) -> bool {
+        self.loading_names.is_some() || self.loading_commits.is_some()
+    }
+
+    /// Take what has been read, and look up commits for the hash being typed
+    /// unless a lookup covers it. Returns whether candidates changed.
+    pub fn poll(&mut self, hash_prefix: Option<&str>) -> bool {
+        let mut changed = false;
+        if let Some(names) = take_ready(&mut self.loading_names, |loading| loading) {
+            self.names = names.unwrap_or_default();
+            changed = true;
         }
+        if let Some(prefix) = hash_prefix {
+            let covers = |lookup: &str| !lookup.is_empty() && prefix.starts_with(lookup);
+            let pending = self.loading_commits.as_ref();
+            if !covers(&self.commits.prefix) && !pending.is_some_and(|(lookup, _)| covers(lookup)) {
+                let lookup = prefix.to_owned();
+                self.loading_commits = Some((
+                    prefix.to_owned(),
+                    BackgroundRead::start(move |cancel| commits(&lookup, cancel)),
+                ));
+            }
+        }
+        let prefix = self
+            .loading_commits
+            .as_ref()
+            .map(|(prefix, _)| prefix.clone());
+        if let Some(found) = take_ready(&mut self.loading_commits, |(_, loading)| loading) {
+            self.commits = Commits {
+                prefix: prefix.unwrap_or_default(),
+                found: found.unwrap_or_default(),
+            };
+            changed = true;
+        }
+        changed
     }
 
     #[cfg(test)]
     pub fn from_paths(paths: &[&str]) -> Self {
-        let mut paths: Vec<_> = paths.iter().map(|path| (*path).to_owned()).collect();
-        paths.sort_unstable();
-        Self {
-            paths,
-            ..Self::default()
-        }
+        let mut candidates = Self::default();
+        candidates.names.paths = paths.iter().map(|path| (*path).to_owned()).collect();
+        candidates.names.paths.sort_unstable();
+        candidates
     }
 
     #[cfg(test)]
     pub fn with_branches(mut self, names: &[&str]) -> Self {
-        self.revisions = names
+        self.names.revisions = names
             .iter()
             .map(|name| ((*name).to_owned(), "branch"))
             .collect();
         self
     }
 
-    /// Candidates of `kinds`, in their order, continuing `word`, ignoring case only when none match exactly.
+    /// Candidates of `kinds`, in their order, continuing `word`, then commits.
+    /// Case is ignored only when no name matches it.
     pub fn matches(&self, word: &str, kinds: &[Kind]) -> Vec<Match> {
-        [false, true]
+        let mut matches = [false, true]
             .into_iter()
             .map(|ignore_case| {
                 kinds
@@ -74,7 +128,11 @@ impl Candidates {
                     .collect::<Vec<_>>()
             })
             .find(|matches| !matches.is_empty())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if kinds.contains(&Kind::Revision) {
+            matches.extend(self.matching_commits(word));
+        }
+        matches
     }
 
     /// Paths continuing `word` through its next component, so directories
@@ -83,7 +141,7 @@ impl Candidates {
         let depth = word.matches('/').count();
         let asks_for_hidden = word.rsplit('/').next().unwrap_or("").starts_with('.');
         let mut matches: Vec<Match> = Vec::new();
-        for path in &self.paths {
+        for path in &self.names.paths {
             if !continues(path, word, ignore_case) {
                 continue;
             }
@@ -102,7 +160,7 @@ impl Candidates {
                 matches.push(Match {
                     word: path.to_owned(),
                     label: path[name..].to_owned(),
-                    summary: "",
+                    summary: "".into(),
                 });
             }
         }
@@ -111,21 +169,80 @@ impl Candidates {
 
     /// Revisions continuing `word`, or its last endpoint if it is a range.
     fn matching_revisions(&self, word: &str, ignore_case: bool) -> Vec<Match> {
-        let start = match word.rfind("..") {
-            Some(dots) => dots + 2,
-            None => usize::from(word.starts_with('^')),
-        };
-        let (before, name) = word.split_at(start);
-        self.revisions
+        let (before, name) = split_endpoint(word);
+        self.names
+            .revisions
             .iter()
             .filter(|(revision, _)| continues(revision, name, ignore_case))
             .map(|(revision, summary)| Match {
                 word: format!("{before}{revision}"),
                 label: revision.clone(),
-                summary,
+                summary: (*summary).into(),
             })
             .collect()
     }
+
+    fn matching_commits(&self, word: &str) -> Vec<Match> {
+        let Some(prefix) = hash_prefix(word) else {
+            return Vec::new();
+        };
+        let (before, _) = split_endpoint(word);
+        self.commits
+            .found
+            .iter()
+            .filter(|commit| commit.hash.starts_with(&prefix))
+            .map(|commit| {
+                // Never shorten what was typed.
+                let hash = &commit.hash[..commit.abbreviation.max(prefix.len())];
+                Match {
+                    word: format!("{before}{hash}"),
+                    label: hash.to_owned(),
+                    summary: commit.subject.clone().into(),
+                }
+            })
+            .collect()
+    }
+}
+
+impl Names {
+    /// Outside a repository there is nothing to offer, which isn't an error.
+    fn load(cancel: &Cancel) -> Self {
+        Self {
+            paths: tracked_paths(cancel),
+            revisions: revisions(cancel),
+        }
+    }
+}
+
+/// The read's result once it is ready, or None if it failed, clearing `slot`.
+fn take_ready<S, T: Send + 'static>(
+    slot: &mut Option<S>,
+    read: impl Fn(&S) -> &BackgroundRead<T>,
+) -> Option<Option<T>> {
+    let result = match read(slot.as_ref()?).try_recv() {
+        Ok(result) => Some(result),
+        Err(TryRecvError::Empty) => return None,
+        Err(TryRecvError::Disconnected) => None,
+    };
+    *slot = None;
+    Some(result)
+}
+
+/// Split a range before its last endpoint, or an exclusion after its `^`.
+fn split_endpoint(word: &str) -> (&str, &str) {
+    let start = match word.rfind("..") {
+        Some(dots) => dots + 2,
+        None => usize::from(word.starts_with('^')),
+    };
+    word.split_at(start)
+}
+
+/// The start of a commit hash that `word` ends with, if it is long enough
+/// for Git to look up.
+pub fn hash_prefix(word: &str) -> Option<String> {
+    let (_, name) = split_endpoint(word);
+    (name.len() >= 4 && name.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| name.to_ascii_lowercase())
 }
 
 fn continues(text: &str, start: &str, ignore_case: bool) -> bool {
@@ -179,6 +296,51 @@ fn revisions(cancel: &Cancel) -> Vec<(String, &'static str)> {
         Some((short.to_owned(), summary))
     }));
     revisions
+}
+
+fn commits(prefix: &str, cancel: &Cancel) -> Vec<Commit> {
+    let mut command = git::read_command();
+    command.args(["rev-parse", &format!("--disambiguate={prefix}")]);
+    let objects = read_names(command, b'\n', cancel);
+    // Files, trees, and tags can share the prefix.
+    let kinds = git::batch_check(&objects, "%(objecttype)", None);
+    let hashes: Vec<_> = objects
+        .into_iter()
+        .zip(kinds)
+        .filter(|(_, kind)| kind.as_deref() == Some("commit"))
+        .map(|(hash, _)| hash)
+        .collect();
+    // Without commits, Git would show HEAD.
+    if hashes.is_empty() || cancel.is_cancelled() {
+        return Vec::new();
+    }
+    let mut command = git::read_command();
+    command
+        .args([
+            "log",
+            "--no-walk",
+            "--no-show-signature",
+            "--no-color",
+            "-z",
+        ])
+        .arg("--format=%H %h %s")
+        .args(hashes)
+        .arg("--");
+    let Ok(output) = git::output_cancellable(&mut command, cancel) else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, ' ');
+            let (hash, abbreviated) = (fields.next()?, fields.next()?);
+            Some(Commit {
+                hash: hash.to_owned(),
+                abbreviation: abbreviated.len().min(hash.len()),
+                subject: fields.next()?.replace(char::is_control, " "),
+            })
+        })
+        .collect()
 }
 
 /// The names a Git command lists, besides those that can't be typed at the
@@ -237,5 +399,39 @@ mod tests {
         assert_eq!(labels(&candidates, "../"), ["near.c"]);
         assert_eq!(labels(&candidates, "../."), ["../"]);
         assert_eq!(labels(&candidates, "../../"), ["top.c"]);
+    }
+
+    #[test]
+    fn hashes_complete_to_commits_with_their_subjects() {
+        use crate::git::tests::{git_command, succeed, trimmed, CurrentDirGuard, TestDirectory};
+        let git = |args: &[&str]| trimmed(succeed(&mut git_command(args)));
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "feat: a subject"]);
+        let hash = git(&["rev-parse", "HEAD"]);
+        let tree = git(&["rev-parse", "HEAD^{tree}"]);
+        let mut candidates = Candidates::default();
+        let mut complete = |word: &str| {
+            candidates.poll(hash_prefix(word).as_deref());
+            while candidates.loading() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                candidates.poll(None);
+            }
+            candidates
+                .matches(word, &[Kind::Path, Kind::Revision])
+                .into_iter()
+                .map(|found| (found.word, found.summary.into_owned()))
+                .collect::<Vec<_>>()
+        };
+        let found = |word: String| vec![(word, "feat: a subject".to_owned())];
+        assert_eq!(complete(&hash[..3]), []);
+        assert_eq!(complete(&hash[..4]), found(hash[..7].to_owned()));
+        assert_eq!(complete(&hash[..12]), found(hash[..12].to_owned()));
+        assert_eq!(
+            complete(&format!("main..{}", hash[..5].to_uppercase())),
+            found(format!("main..{}", &hash[..7]))
+        );
+        assert_eq!(complete(&tree[..12]), []);
     }
 }

@@ -481,7 +481,7 @@ fn draw_completions(
         .unwrap_or(0);
     let summaries = completions
         .iter()
-        .map(|completion| Span::raw(completion.summary).width())
+        .map(|completion| Span::raw(completion.summary.as_ref()).width())
         .max()
         .unwrap_or(0);
     // The highlight symbol, the gap between columns, and a margin; usage
@@ -537,7 +537,10 @@ fn draw_completions(
             ListItem::new(Line::from(vec![
                 label,
                 Span::raw(gap),
-                Span::styled(completion.summary, Style::default().fg(Color::Gray)),
+                Span::styled(
+                    completion.summary.as_ref(),
+                    Style::default().fg(Color::Gray),
+                ),
             ]))
         })
         .collect();

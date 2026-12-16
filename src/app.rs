@@ -563,8 +563,6 @@ pub struct App {
     /// While Tab cycles completions: all of them, and the one shown.
     completing: Option<(Vec<crate::help::Completion>, usize)>,
     prompt_candidates: crate::prompt_operands::Candidates,
-    loading_prompt_candidates:
-        Option<crate::git::BackgroundRead<crate::prompt_operands::Candidates>>,
     pub search_reverse: bool,
     pub search_match: Option<(Mode, usize)>,
     // Several hidden gitlink lines share one visible summary row.
@@ -711,7 +709,6 @@ impl App {
             command_input: None,
             completing: None,
             prompt_candidates: Default::default(),
-            loading_prompt_candidates: None,
             search_reverse: false,
             search_match: None,
             show_search_location: None,
@@ -5117,24 +5114,28 @@ impl App {
         accepted
     }
 
-    /// Take the candidates read since the prompt opened, if they are ready.
+    /// Take candidates that are ready, looking up a hash being typed. While
+    /// Tab cycles completions, the prompt shows one rather than typed text.
     pub fn poll_prompt_candidates(&mut self) -> bool {
-        use std::sync::mpsc::TryRecvError;
-        let Some(loading) = &self.loading_prompt_candidates else {
+        let Some(input) = &self.command_input else {
             return false;
         };
-        match loading.try_recv() {
-            Ok(candidates) => self.prompt_candidates = candidates,
-            Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => {}
-        }
-        self.loading_prompt_candidates = None;
-        self.command_input.is_some()
+        let prefix = if self.completing.is_none() {
+            let (value, rest) = crate::input::split_at_cursor(input);
+            crate::help::hash_prefix(value, rest)
+        } else {
+            None
+        };
+        self.prompt_candidates.poll(prefix.as_deref())
+    }
+
+    pub fn loading_prompt_candidates(&self) -> bool {
+        self.command_input.is_some() && self.prompt_candidates.loading()
     }
 
     pub fn begin_command(&mut self) {
         self.completing = None;
-        self.loading_prompt_candidates = Some(crate::prompt_operands::Candidates::start_loading());
+        self.prompt_candidates.reload();
         self.command_input = Some(Input::default());
         self.history_index = self.histories.commands.entries.len();
         self.history_draft.reset();

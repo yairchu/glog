@@ -8,7 +8,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 ### Added
 
 - Tab at the `:` prompt completes tracked files, one directory at a time, and
-  branches and tags, such as in `:blame src/ma` or `:log main..top`.
+  branches and tags, such as in `:blame src/ma` or `:log main..top`. After four
+  digits of a commit hash, it completes the hash and shows the commit's subject.
 - Open a GitHub blame, file, or commit link in a local clone with `glog URL`, or
   by pasting it at the `:` prompt.
 

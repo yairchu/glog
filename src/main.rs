@@ -524,6 +524,7 @@ fn run<B: ratatui::backend::Backend>(
             Duration::ZERO
         } else if app.opening_reflog()
             || app.loading_command()
+            || app.loading_prompt_candidates()
             || app.loading_message_link()
             || app.checking_show_link()
             || app.diagnosing_editor_path()
