@@ -1369,6 +1369,8 @@ enum BlameLookup {
     Standard,
     CheckLineSuffix,
     HistoricalAttributes,
+    /// Blame the contents without applying the path's clean filter to them.
+    Unfiltered,
 }
 
 enum BlameError {
@@ -1407,6 +1409,17 @@ impl From<String> for BlameError {
     }
 }
 
+/// The name of the filter that attributes assign to `path`.
+fn filter_driver(path: &[u8], repository: Option<&git::Repository>) -> Option<String> {
+    let output = git::read_command_at(repository)
+        .args(["check-attr", "-z", "filter", "--"])
+        .arg(git::raw_path(path))
+        .output()
+        .ok()?;
+    let value = output.stdout.split(|&byte| byte == 0).nth(2)?;
+    String::from_utf8(value.to_vec()).ok()
+}
+
 fn try_blame(
     revision: Option<&str>,
     path: &[u8],
@@ -1435,6 +1448,13 @@ fn try_blame(
     let mut command = git::read_command_at(repository);
     if let (BlameLookup::HistoricalAttributes, Some(revision)) = (&lookup, revision) {
         command.arg(format!("--attr-source={revision}"));
+    }
+    if matches!(lookup, BlameLookup::Unfiltered) {
+        if let Some(filter) = filter_driver(path, repository) {
+            for setting in ["clean=", "process=", "required=false"] {
+                command.args(["-c", &format!("filter.{filter}.{setting}")]);
+            }
+        }
     }
     command.args(["-c", "core.quotepath=true", "blame", "--porcelain"]);
     if !textconv {
@@ -1488,6 +1508,26 @@ fn try_blame(
         return Err(BlameError::Other(message));
     }
     let lines = parse_porcelain(&output.stdout)?;
+    // Git applies clean filters to the contents. One that adds or drops lines
+    // would leave the blame out of step with the contents shown.
+    if contents.is_some_and(|contents| {
+        contents
+            .bytes
+            .split_inclusive(|&byte| byte == b'\n')
+            .count()
+            != lines.len()
+    }) && !matches!(lookup, BlameLookup::Unfiltered)
+    {
+        return try_blame(
+            revision,
+            path,
+            repository,
+            date,
+            textconv,
+            contents,
+            BlameLookup::Unfiltered,
+        );
+    }
     let repository = match repository {
         Some(repository) => repository.clone(),
         None => git::Repository::main()?,
