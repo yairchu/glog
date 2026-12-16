@@ -112,6 +112,7 @@ pub enum Action {
 }
 
 pub struct View {
+    pub(crate) file_list: bool,
     repository: Option<git::Repository>,
     sources: Vec<Source>,
     files: Vec<File>,
@@ -659,6 +660,43 @@ impl Parser {
     }
 }
 
+pub(crate) fn load_files(args: &[String], cancel: &git::Cancel) -> Result<App, String> {
+    let paths = if let Some(paths) = args.strip_prefix(&["--".into()]) {
+        paths
+    } else if args.iter().any(|arg| arg.starts_with('-')) {
+        return Err("usage: glog ls-files [-- pathspec...]".into());
+    } else {
+        args
+    };
+    let repository = git::Repository::main()?;
+    let mut command = git::read_command();
+    command
+        .args(["ls-files", "--full-name", "-z", "--deduplicate", "--"])
+        .args(paths);
+    let output = git::output_cancellable(&mut command, cancel)
+        .map_err(|error| format!("could not run git ls-files: {error}"))?;
+    if !output.status.success() {
+        return Err(git::stderr_message("git ls-files failed", &output.stderr));
+    }
+    let files = output
+        .stdout
+        .split(|&byte| byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| File {
+            source: 0,
+            path: path.to_vec(),
+            extension: extension(path),
+            target: FileTarget::Local(crate::editor::Source::Worktree),
+            hits: Vec::new(),
+            number_width: 0,
+        })
+        .collect();
+    let mut view = View::from_files(Some(repository), vec![Source::Worktree], Vec::new());
+    view.file_list = true;
+    view.extend(files);
+    Ok(grep_app(view, None))
+}
+
 fn grep_app(view: View, query: Option<String>) -> App {
     let mut app = App::new(Vec::new());
     app.mode = Mode::Grep;
@@ -915,6 +953,7 @@ impl View {
         files: Vec<File>,
     ) -> Self {
         let mut view = Self {
+            file_list: false,
             repository,
             sources,
             files: Vec::new(),
@@ -1133,21 +1172,26 @@ impl View {
     }
     fn visible_rows(&self, expanded: bool) -> Vec<Row> {
         fn visit(view: &View, node: usize, depth: usize, expanded: bool, rows: &mut Vec<Row>) {
-            if view.counts[node].1 == 0 {
+            if view.visible_count(node) == 0 {
                 return;
             }
-            // Expanded paths spend every row on a match. Folder components
-            // in the inline path provide directory fold controls.
-            if matches!(view.nodes[node].kind, Kind::File(_) | Kind::Directory(_))
-                && (expanded || !view.collapsed.contains(&node))
-            {
+            // Grep shows expanded groups inline. The file tree gives
+            // foldable directories their own rows.
+            let inline = match view.nodes[node].kind {
+                Kind::Directory(_) => !view.file_list || !view.foldable(node),
+                Kind::File(_) => !view.file_list,
+                _ => false,
+            };
+            if inline && (expanded || !view.collapsed.contains(&node)) {
                 for child in &view.nodes[node].children {
                     visit(view, *child, depth, expanded, rows);
                 }
                 return;
             }
             let shown = !matches!(view.nodes[node].kind, Kind::Source(source) if view.sources[source].label().is_empty());
-            if shown {
+            let search_group =
+                expanded && view.file_list && matches!(view.nodes[node].kind, Kind::Directory(_));
+            if shown && !search_group {
                 rows.push(Row { node, depth });
             }
             if expanded || !view.foldable(node) || !view.collapsed.contains(&node) || !shown {
@@ -1168,6 +1212,10 @@ impl View {
         self.counts = vec![(0, 0); self.nodes.len()];
         for node in (0..self.nodes.len()).rev() {
             self.counts[node] = match self.nodes[node].kind {
+                Kind::File(file) if self.file_list => (
+                    usize::from(!self.hidden.contains(&self.files[file].extension)),
+                    0,
+                ),
                 Kind::Match { file, .. } => (
                     0,
                     usize::from(!self.hidden.contains(&self.files[file].extension)),
@@ -1219,14 +1267,23 @@ impl View {
         }
         false
     }
+    fn visible_count(&self, node: usize) -> usize {
+        let (files, matches) = self.counts[node];
+        if self.file_list {
+            files
+        } else {
+            matches
+        }
+    }
+
     fn foldable(&self, node: usize) -> bool {
         match self.nodes[node].kind {
             Kind::Match { .. } => false,
             Kind::Source(source) if self.sources[source].label().is_empty() => false,
             _ => {
                 // Filters may shrink a collapsed group; keep its way back open.
-                self.counts[node].1 > 1
-                    || (self.counts[node].1 > 0 && self.collapsed.contains(&node))
+                self.visible_count(node) > 1
+                    || (self.visible_count(node) > 0 && self.collapsed.contains(&node))
             }
         }
     }
@@ -1241,8 +1298,18 @@ impl View {
         match action {
             Action::Fold => {
                 if let Some(row) = self.rows.get(self.cursor) {
-                    let node = self.focused_path_node().unwrap_or(row.node);
-                    self.toggle_fold(node);
+                    let node =
+                        if self.file_list && matches!(self.nodes[row.node].kind, Kind::File(_)) {
+                            std::iter::successors(self.nodes[row.node].parent, |&node| {
+                                self.nodes[node].parent
+                            })
+                            .find(|&node| self.foldable(node))
+                        } else {
+                            Some(self.focused_path_node().unwrap_or(row.node))
+                        };
+                    if let Some(node) = node {
+                        self.toggle_fold(node);
+                    }
                 }
             }
             Action::FoldAll => {
@@ -1312,8 +1379,21 @@ impl View {
             .collect()
     }
     fn fold_path_components(&self, node: usize) -> Vec<(String, usize)> {
+        let parts = self.path_components(node);
+        if self.file_list {
+            // Ancestors with their own rows already provide the path prefix.
+            let start = parts[..parts.len() - 1]
+                .iter()
+                .rposition(|&(_, ancestor)| self.foldable(ancestor))
+                .map_or(0, |index| index + 1);
+            let label = parts[start..]
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect();
+            return vec![(label, node)];
+        }
         crate::path_groups::compact(
-            self.path_components(node)
+            parts
                 .into_iter()
                 .map(|(label, node)| (label, node, self.counts[node].1)),
         )
@@ -1396,8 +1476,11 @@ impl View {
             "{matches} {}",
             if matches == 1 { "match" } else { "matches" }
         );
-        let marker = if self.foldable(row.node) {
-            if self.collapsed.contains(&row.node) {
+        let collapsed = self.collapsed.contains(&row.node);
+        let marker = if self.file_list {
+            ""
+        } else if self.foldable(row.node) {
+            if collapsed {
                 "▶ "
             } else {
                 "▼ "
@@ -1419,22 +1502,35 @@ impl View {
             Kind::Directory(_) => {
                 layout =
                     Some(self.push_path(&mut spans, row, marker, Style::default().fg(Color::Cyan)));
-                spans.push(Span::styled(
-                    format!(" ({file_count}, {match_count})"),
-                    Style::default().fg(Color::Cyan),
-                ));
+                if self.file_list && collapsed {
+                    spans.push(Span::styled(
+                        format!(" ({file_count})"),
+                        Style::default().fg(Color::Cyan),
+                    ));
+                } else if !self.file_list {
+                    spans.push(Span::styled(
+                        format!(" ({file_count}, {match_count})"),
+                        Style::default().fg(Color::Cyan),
+                    ));
+                }
             }
-            Kind::File(_) => {
+            Kind::File(file) => {
+                if self.file_list {
+                    // Indentation replaces ancestor names on this row.
+                    stand_ins.push_undrawn(self.filename(*file));
+                }
                 layout = Some(self.push_path(
                     &mut spans,
                     row,
                     marker,
                     Style::default().fg(Color::Yellow),
                 ));
-                spans.push(Span::styled(
-                    format!(" ({match_count})"),
-                    Style::default().fg(Color::Yellow),
-                ));
+                if !self.file_list {
+                    spans.push(Span::styled(
+                        format!(" ({match_count})"),
+                        Style::default().fg(Color::Yellow),
+                    ));
+                }
             }
             Kind::Match { file, hit } => {
                 let name = self.filename(*file);
@@ -1517,7 +1613,26 @@ impl View {
         })
     }
 
-    /// Open the selected match's file, or None if no local match is selected.
+    pub(crate) fn file_history(&self) -> Result<App, String> {
+        let row = self.rows.get(self.cursor).ok_or("Select a file")?;
+        let Kind::File(file) = self.nodes[row.node].kind else {
+            return Err("Select a file".into());
+        };
+        let repository = self.repository.as_ref().ok_or("No local repository")?;
+        let path = std::str::from_utf8(&self.files[file].path)
+            .map_err(|_| "File history requires a UTF-8 path")?;
+        let args = ["--".into(), format!(":(top,literal){path}")];
+        let loaded = git::load_log_at(&args, Some(repository))?;
+        if loaded.commits.is_empty() {
+            return Err("No commits matched this file".into());
+        }
+        let mut app = App::new(loaded);
+        app.set_repository(Some(repository.clone()));
+        app.context = format!("log -- {path}").into();
+        Ok(app)
+    }
+
+    /// Open the selected local file at its selected line.
     pub fn open(&self) -> Option<Result<App, String>> {
         let (version, path, line) = self.selected_source()?;
         Some(crate::blame::load_version(
@@ -1544,8 +1659,10 @@ impl View {
     /// The selected match's file version, path, and line.
     fn selected_source(&self) -> Option<(git::Version, &[u8], usize)> {
         let node = self.rows.get(self.cursor)?.node;
-        let Kind::Match { file, hit } = self.nodes[node].kind else {
-            return None;
+        let (file, line) = match self.nodes[node].kind {
+            Kind::Match { file, hit } => (file, self.files[file].hits[hit].location.line()?),
+            Kind::File(file) if self.file_list => (file, 1),
+            _ => return None,
         };
         let file = &self.files[file];
         let version = match &self.sources[file.source] {
@@ -1556,7 +1673,7 @@ impl View {
                 crate::blame::worktree_version(&file.path, self.repository.as_ref()?)
             }
         };
-        Some((version, &file.path, file.hits[hit].location.line()?))
+        Some((version, &file.path, line))
     }
     /// Click a path or row to focus it; click it again to fold or open it.
     pub fn click(&mut self, column: u16, row: u16) -> bool {
@@ -1601,21 +1718,27 @@ impl View {
             return false;
         }
         let already_focused = index == self.cursor;
-        let open =
-            already_focused && matches!(self.nodes[self.rows[index].node].kind, Kind::Match { .. });
+        let opens_file = match self.nodes[self.rows[index].node].kind {
+            Kind::Match { .. } => true,
+            Kind::File(_) => self.file_list,
+            _ => false,
+        };
         self.cursor = index;
         self.path_cursor = crate::path_groups::Cursor::default();
-        if already_focused && !matches!(self.nodes[self.rows[index].node].kind, Kind::Match { .. })
-        {
+        if already_focused && !opens_file {
             self.action(Action::Fold);
         }
-        open
+        already_focused && opens_file
     }
 }
 
 impl PagerView for View {
     fn is_empty(&self) -> bool {
-        self.match_count() == 0
+        if self.file_list {
+            self.files.is_empty()
+        } else {
+            self.match_count() == 0
+        }
     }
     fn cursor(&self) -> usize {
         self.cursor
@@ -1645,8 +1768,8 @@ impl PagerView for View {
     }
     fn find(&mut self, query: &str, reverse: bool) -> bool {
         let rows = self.visible_rows(true);
-        // Expanded rows omit folder and file headers. A collapsed header sits
-        // just before its first descendant, so a forward search includes it.
+        // Search skips group headers. A selected header sits just before
+        // its first descendant, so a forward search includes that row.
         let (start, on_row) = match self.rows.get(self.cursor) {
             Some(selected) => match rows.iter().position(|row| row.node == selected.node) {
                 Some(start) => (start, true),
@@ -1769,6 +1892,16 @@ impl PagerView for View {
                     self.horizontal = end - width;
                 }
             }
+        }
+        if self.file_list {
+            let width = self
+                .line_with_filename(self.rows[self.cursor], true)
+                .0
+                .width();
+            let limit = width.saturating_sub(usize::from(area.width));
+            let excess = self.horizontal.saturating_sub(limit);
+            self.horizontal -= excess;
+            self.path_pan = self.path_pan.saturating_sub(excess);
         }
         self.reveal_path = false;
         let mut lines = Vec::new();
@@ -1923,6 +2056,123 @@ mod tests {
     }
     fn has_hit(view: &View, file: usize) -> bool {
         view.rows.iter().any(|row| matches!(view.nodes[row.node].kind, Kind::Match { file: found, .. } if found == file))
+    }
+
+    #[test]
+    fn tracked_file_tree_folds_and_searches_full_paths() {
+        let mut view = View::from_files(None, vec![Source::Worktree], Vec::new());
+        view.file_list = true;
+        view.extend(
+            [
+                b"src/nested/a.txt".as_slice(),
+                b"src/nested/b.md",
+                b"src/c.txt",
+                b"docs/only.txt",
+            ]
+            .into_iter()
+            .map(|path| File {
+                source: 0,
+                path: path.to_vec(),
+                extension: extension(path),
+                target: FileTarget::Local(crate::editor::Source::Worktree),
+                hits: Vec::new(),
+                number_width: 0,
+            })
+            .collect(),
+        );
+
+        let lines = |view: &View| {
+            view.rows
+                .iter()
+                .map(|&row| view.line(row).to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            lines(&view),
+            [
+                "src/",
+                "  nested/",
+                "    a.txt",
+                "    b.md",
+                "  c.txt",
+                "docs/only.txt",
+            ]
+        );
+
+        view.move_by(2);
+        view.action(Action::Fold);
+        assert_eq!(
+            lines(&view),
+            ["src/", "  nested/ (2 files)", "  c.txt", "docs/only.txt"]
+        );
+        view.action(Action::Extension(b"md".to_vec()));
+        assert_eq!(
+            view.line(view.rows[view.cursor]).to_string(),
+            "  nested/ (1 file)"
+        );
+        assert!(view.find("src/nested/a.txt", false));
+        assert_eq!(
+            view.line(view.rows[view.cursor]).to_string(),
+            "  nested/a.txt"
+        );
+
+        for width in [60, 10] {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 6)).unwrap();
+            view.move_horizontal(true);
+            terminal
+                .draw(|frame| view.draw(frame, frame.area(), None, None))
+                .unwrap();
+            let line_width = view.line(view.rows[view.cursor]).width();
+            assert_eq!(
+                view.horizontal,
+                line_width.saturating_sub(usize::from(width)).min(4)
+            );
+        }
+
+        view.action(Action::Fold);
+        assert_eq!(lines(&view), ["src/ (2 files)", "docs/only.txt"]);
+        assert_eq!(view.cursor, 0);
+        view.action(Action::Fold);
+        view.bottom();
+        view.action(Action::Fold);
+        assert_eq!(
+            view.line(view.rows[view.cursor]).to_string(),
+            "docs/only.txt"
+        );
+    }
+
+    #[test]
+    fn tracked_files_keep_subdirectory_scope_and_open_from_file_rows() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::create_dir("src").unwrap();
+        for path in ["outside.txt", "src/one space.txt", "src/two.txt"] {
+            std::fs::write(path, "content\n").unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+        std::fs::write("src/untracked.txt", "content\n").unwrap();
+        std::env::set_current_dir(directory.path().join("src")).unwrap();
+
+        let cancel = git::Cancel::default();
+        let mut app = crate::prompt_command("ls-files", None, &cancel).unwrap();
+        assert!(!app.is_empty());
+        let view = app.grep_view.as_mut().unwrap();
+        let paths: Vec<_> = view.files.iter().map(|file| file.path.as_slice()).collect();
+        assert_eq!(paths, [b"src/one space.txt".as_slice(), b"src/two.txt"]);
+        assert!(view.find("one space", false));
+        key(&mut app, KeyCode::Char('H'));
+        assert_eq!(app.mode, Mode::Log);
+        assert_eq!(app.commits.len(), 1);
+        key(&mut app, KeyCode::Backspace);
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.history, History::Blame);
+
+        let filtered = load_files(&args(&["--", "two.txt"]), &cancel).unwrap();
+        assert_eq!(filtered.grep_view.unwrap().files.len(), 1);
+        assert!(load_files(&args(&["missing"]), &cancel).unwrap().is_empty());
     }
 
     #[test]

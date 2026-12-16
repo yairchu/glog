@@ -52,6 +52,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("bisect log", "Browse the current bisect session"),
     ("range-diff", "Compare two versions of a commit series"),
     ("grep", "Search repository text"),
+    ("ls-files", "Browse tracked files"),
     ("gh search code", "Search code on GitHub"),
     ("gh repo read-file", "View a file from GitHub"),
 ];
@@ -583,6 +584,14 @@ fn page(command: Command, topic: Option<&str>) -> Page {
             patch_options: false,
             operands: Operands { pattern: false, kinds: &[Kind::Revision], pathspecs: true },
             sections: &[("Comparing series", RANGE_DIFF), ("Branch comparison", BRANCH_RANGE_DIFF)],
+        },
+        (LsFiles, _) => Page {
+            usage: "glog ls-files [-- pathspec...]",
+            options: &[],
+            patch_options: false,
+            operands: Operands { pattern: false, kinds: &[Kind::Path], pathspecs: true },
+            sections: &[("Tracked files", "Press Enter to open a file, B for blame, H for history, or e to edit.
+Use / or ? to search paths, and z or Z to fold directories.")],
         },
         (Grep, _) => Page {
             usage: "glog grep [matching options] [-e] pattern [revision...] [-- pathspec...]",

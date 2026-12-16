@@ -255,6 +255,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         "↑/k ↓/j  e GitHub  :number line  / ? search".to_owned()
     } else if app.mode == Mode::Grep && app.history == History::GithubSearch {
         "←/→ path/pan  Enter file/fold  e GitHub  z fold  Z fold all  t hide extension  T reset  / ? search".to_owned()
+    } else if app.mode == Mode::Grep && app.is_file_list() {
+        "←/→ pan  Enter open/fold  B blame  H history  e edit  z fold  / ? search".to_owned()
     } else if app.mode == Mode::Grep {
         "←/→ path/pan  Enter open/fold  B blame  z fold  Z fold all  t hide extension  T reset  / ? search"
             .to_owned()
@@ -345,6 +347,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     );
     let help_view = match app.history {
         History::RangeDiff => HelpView::RangeDiff,
+        History::Grep if app.is_file_list() => HelpView::Files,
         History::Grep => HelpView::Grep,
         History::GithubSearch if app.mode == Mode::GithubFile => HelpView::GithubFile,
         History::GithubSearch => HelpView::GithubSearch,
@@ -654,6 +657,7 @@ enum HelpView {
     Branches,
     RangeDiff,
     Grep,
+    Files,
     GithubSearch,
     GithubFile,
 }
@@ -714,8 +718,9 @@ const GITHUB_FILE: u16 = view_bit(HelpView::GithubFile);
 const EVERY_VIEW: u16 = u16::MAX;
 /// Sessions with Show and Status panes.
 const DETAILED: u16 = LOG | REFLOG | BISECT | BLAME | STASH | DETAIL;
-/// Searches, whose results fold by path.
-const SEARCHES: u16 = GREP | GITHUB_SEARCH;
+const FILES: u16 = view_bit(HelpView::Files);
+/// Views whose results fold by path.
+const SEARCHES: u16 = GREP | GITHUB_SEARCH | FILES;
 /// Plain text pagers.
 const PAGERS: u16 = RANGE_DIFF | GITHUB_FILE;
 
@@ -787,8 +792,9 @@ const HELP_ROWS: &[HelpRow] = &[
         &[
             (list(BISECT), "focus a commit gap"),
             (list(BLAME | FILE), "pan source text"),
+            (list(FILES), "pan path"),
             (
-                list(SEARCHES),
+                list(GREP | GITHUB_SEARCH),
                 "select fold target; at last target, → pans and ← pans back",
             ),
             (
@@ -879,11 +885,13 @@ const HELP_ROWS: &[HelpRow] = &[
             ),
         ],
     ),
+    ("H", &[(list(FILES), "show selected file history")]),
     (
         "B",
         &[
             (show(DETAILED), "blame selected line"),
             (list(GREP), "open match in Blame"),
+            (list(FILES), "open file in Blame"),
             (list(FILE), "show blame columns"),
             (list(BLAME), "hide blame columns"),
             (status(DETAILED), "open bisect graph, when bisecting"),
@@ -914,6 +922,7 @@ const HELP_ROWS: &[HelpRow] = &[
             (status(DETAILED), "open commit / toggle section or file"),
             (list(BRANCHES), "open its Log up to the next shared node"),
             (list(GREP), "open file at match / fold group"),
+            (list(FILES), "open file / fold group"),
             (list(GITHUB_SEARCH), "open remote file / fold group"),
         ],
     ),
@@ -927,7 +936,11 @@ const HELP_ROWS: &[HelpRow] = &[
             ),
             (list(BISECT), "expand / collapse a commit gap"),
             (
-                list(SEARCHES),
+                list(FILES),
+                "toggle selected folder or fold enclosing folder",
+            ),
+            (
+                list(GREP | GITHUB_SEARCH),
                 "fold file or folder highlighted by the path cursor",
             ),
             (show(DETAILED), "toggle current file fold"),
@@ -1010,6 +1023,7 @@ const HELP_ROWS: &[HelpRow] = &[
         "e",
         &[
             (list(GREP), "open working file at matching line in editor"),
+            (list(FILES), "open working file in editor"),
             (list(GITHUB_SEARCH), "open selected result on GitHub"),
             (list(GITHUB_FILE), "open selected line on GitHub"),
             (
@@ -1093,6 +1107,7 @@ const HELP_ROWS: &[HelpRow] = &[
             (on(BLAME, SHOW | STATUS), "switch to Blame"),
             (on(STASH, SHOW | STATUS), "switch to Stash"),
             (list(GREP), "open file at match / fold group"),
+            (list(FILES), "open file / fold group"),
             (list(GITHUB_SEARCH), "open remote file / fold group"),
         ],
     ),

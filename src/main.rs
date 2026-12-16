@@ -189,12 +189,12 @@ fn launch(
     }
     let (command, command_args) = parse_command(args);
     let (exit_on_esc, command_args) = exit_on_esc_option(command, command_args);
-    let (settings, command_args) = if command.takes_patterns() {
+    let (settings, command_args) = if command.has_literal_operands() {
         (patch_options::Options::default(), command_args)
     } else {
         patch_options::parse_args(&command_args)?
     };
-    let blame_date = if command.takes_patterns() {
+    let blame_date = if command.has_literal_operands() {
         None
     } else {
         blame::date_style(&command_args)
@@ -231,6 +231,7 @@ fn launch(
         Command::Diff => git::load_diff_app(command_args),
         Command::RangeDiff => range_diff::load_app(command_args),
         Command::Grep => grep::load_app(command_args, cancel),
+        Command::LsFiles => grep::load_files(command_args, cancel),
         Command::GithubSearch => github_search::load_app(command_args, cancel),
         Command::GithubReadFile => github_search::load_file_app(command_args, cancel),
         Command::Reflog if startup && io::stdout().is_terminal() => {
@@ -300,6 +301,7 @@ fn initialize_views(app: &mut App, command: Command, git_args: &[String]) {
                 Command::Blame => "Blame",
                 Command::RangeDiff => "Range diff",
                 Command::Grep => "Grep",
+                Command::LsFiles => "Files",
                 Command::GithubSearch => "GitHub search",
                 Command::GithubReadFile => "GitHub file",
                 Command::Bisect => "Bisect",
@@ -339,18 +341,18 @@ enum Command {
     Diff,
     RangeDiff,
     Grep,
+    LsFiles,
     GithubSearch,
     GithubReadFile,
     Status,
 }
 
 impl Command {
-    /// Whether the arguments are search patterns, which go to Git whole,
-    /// even those spelled like display options.
-    fn takes_patterns(self) -> bool {
+    /// Whether operands must bypass the shared display-option parser.
+    fn has_literal_operands(self) -> bool {
         matches!(
             self,
-            Command::Grep | Command::GithubSearch | Command::GithubReadFile
+            Command::Grep | Command::LsFiles | Command::GithubSearch | Command::GithubReadFile
         )
     }
 
@@ -361,6 +363,7 @@ impl Command {
             Diff | RangeDiff => "no changes",
             Reflog => "no reflog entries matched",
             Grep | GithubSearch => "no matches",
+            LsFiles => "no tracked files matched",
             Blame | GithubReadFile => "the file is empty",
             Log | Show | Branch | Stash | Status if history == app::History::Blame => {
                 "the file is empty"
@@ -420,6 +423,7 @@ fn named_command(args: &[String]) -> Option<(Command, &[String])> {
         "diff" => Command::Diff,
         "range-diff" => Command::RangeDiff,
         "grep" => Command::Grep,
+        "ls-files" => Command::LsFiles,
         "log" => Command::Log,
         _ => return None,
     };

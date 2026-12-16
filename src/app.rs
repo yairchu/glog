@@ -4187,6 +4187,16 @@ impl App {
         self.status = None;
     }
 
+    pub(crate) fn is_file_list(&self) -> bool {
+        self.grep_view.as_ref().is_some_and(|view| view.file_list)
+    }
+
+    pub(crate) fn open_file_history(&mut self) {
+        if let Some(view) = &self.grep_view {
+            self.enter_followed(view.file_history());
+        }
+    }
+
     pub fn open_grep_match(&mut self) {
         if self.history == History::GithubSearch
             && self
@@ -4207,7 +4217,12 @@ impl App {
     pub fn blame_grep_match(&mut self) {
         let date = self.blame_date.as_deref();
         let loaded = self.grep_view.as_ref().and_then(|view| view.blame(date));
-        self.enter_grep_match(loaded.unwrap_or_else(|| Err("Select a match to blame".into())));
+        let prompt = if self.is_file_list() {
+            "Select a file to blame"
+        } else {
+            "Select a match to blame"
+        };
+        self.enter_grep_match(loaded.unwrap_or_else(|| Err(prompt.into())));
     }
 
     fn enter_grep_match(&mut self, loaded: Result<App, String>) {

@@ -7,6 +7,9 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Added
 
+- Browse tracked files with `glog ls-files [-- pathspec...]`. Open a file,
+  trace its history, or jump to blame from the list.
+
 - Tab at the `:` prompt completes tracked files, one directory at a time, and
   branches and tags, such as in `:blame src/ma` or `:log main..top`. After four
   digits of a commit hash, it completes the hash and shows the commit's subject.
