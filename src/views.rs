@@ -355,6 +355,39 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn prompt_opens_completed_paths_with_tabs_and_newlines() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
+
+        for (prefix, path) in [("tab", "tab\tfile.txt"), ("newline", "newline\nfile.txt")] {
+            fs::write(path, "file contents\n").unwrap();
+            git(&["add", "--", path]);
+            press(&mut app, KeyCode::Char(':'));
+            for c in prefix.chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
+            while app.loading_prompt_candidates() {
+                app.poll_prompt_candidates();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            press(&mut app, KeyCode::Tab);
+            let completed = app.command_input.as_ref().unwrap().value();
+            assert_eq!(shell_words::split(completed).unwrap(), [path]);
+            press(&mut app, KeyCode::Enter);
+            while app.loading_command() {
+                app.poll_command();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(app.message(), None);
+            assert!(app.file_view());
+            press(&mut app, KeyCode::Esc);
+        }
+    }
+
+    #[test]
     fn typed_commands_stay_open_until_unseen_for_longest() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
