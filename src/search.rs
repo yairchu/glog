@@ -79,7 +79,13 @@ impl Seed {
     }
 
     pub fn grep_query(self, whole_word: bool, invert: bool) -> Option<Query> {
+        let posix = matches!(self.syntax, Syntax::Basic | Syntax::Extended);
         let mut query = self.compile(whole_word)?;
+        // Git evaluates POSIX named classes in the active locale. The
+        // pager's classes are ASCII, so a repeat could skip Git's hits.
+        if posix && has_posix_class(query.as_ref()) {
+            return None;
+        }
         query.grep = true;
         query.grep_invert = invert;
         Some(query)
@@ -441,6 +447,31 @@ fn regex_has_uppercase(pattern: &str) -> bool {
     ast::parse::Parser::new()
         .parse(pattern)
         .is_ok_and(|ast| ast::visit(&ast, Uppercase(false)).unwrap_or(false))
+}
+
+fn has_posix_class(pattern: &str) -> bool {
+    use regex_syntax::ast::{self, ClassSetItem};
+
+    struct FindPosixClass;
+    impl ast::Visitor for FindPosixClass {
+        type Output = ();
+        type Err = ();
+
+        fn finish(self) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn visit_class_set_item_pre(&mut self, item: &ClassSetItem) -> Result<(), ()> {
+            match item {
+                ClassSetItem::Ascii(_) => Err(()),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    ast::parse::Parser::new()
+        .parse(pattern)
+        .is_ok_and(|ast| ast::visit(&ast, FindPosixClass).is_err())
 }
 
 /// A literal search with smart case, as typed at the prompt.

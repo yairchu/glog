@@ -11,9 +11,9 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   Literal search is the default, `n` and `N` repeat either kind of search, and
   recalled searches keep their kind.
 - `log -G` and `log -S` set the `/` search to their pattern, so Show
-  highlights the patch lines that matched. `grep` now sets it as a regex
-  where Git reads the pattern as one, including Perl-compatible patterns
-  from `grep -P`. Like Git, these searches match case unless given `-i`.
+  highlights the patch lines that matched. `grep` now seeds the search with
+  supported regexes, including Perl-compatible patterns from `grep -P`.
+  Like Git, these searches match case unless given `-i`.
 
 ### Changed
 

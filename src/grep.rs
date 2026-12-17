@@ -2499,6 +2499,25 @@ mod tests {
     }
 
     #[test]
+    fn grep_leaves_unsupported_regexes_unseeded() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "abab\n").unwrap();
+        git(&["add", "."]);
+
+        for options in [
+            ["-G", r"^\(ab\)\1$"],
+            ["-G", "^[[:alpha:]]*$"],
+            ["-E", "^[[:alpha:]]+$"],
+        ] {
+            let app = load_app(&args(&options)).unwrap();
+            assert_eq!(app.grep_view.as_ref().unwrap().files[0].hits.len(), 1);
+            assert!(app.search.is_none(), "{options:?}");
+        }
+    }
+
+    #[test]
     fn grep_repeats_a_basic_regex_with_a_group() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
