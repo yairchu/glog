@@ -2230,6 +2230,19 @@ mod tests {
     }
 
     #[test]
+    fn grep_repeats_a_basic_regex_with_a_group() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "needle\n").unwrap();
+        git(&["add", "."]);
+
+        let mut app = load_app(&args(&["-G", r"ne\(e\)dle"])).unwrap();
+        key(&mut app, KeyCode::Char('n'));
+        assert!(matches!(app.search_match, Some((Mode::Grep, _))));
+    }
+
+    #[test]
     fn grep_seeds_the_single_pattern_and_carries_it_into_blame_and_show() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
