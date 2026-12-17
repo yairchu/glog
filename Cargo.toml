@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 crossterm = "0.28"
 regex = "1"
+pcre2 = "0.2"
 regex-syntax = { version = "0.8", default-features = false, features = ["std"] }
 ratatui = { version = "0.29", features = ["unstable-rendered-line-info"] }
 

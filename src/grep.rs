@@ -207,9 +207,8 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                 "--untracked" | "--exclude-standard" | "--no-exclude-standard" |
                 "--recursive" | "--no-recursive" | "--all-match" | "--and" | "--or" | "--not" |
                 "--line-number" | "--null" | "--full-name" => {}
-                "--extended-regexp" | "--perl-regexp" => {
-                    syntax = Some(crate::search::Syntax::Extended);
-                }
+                "--extended-regexp" => syntax = Some(crate::search::Syntax::Extended),
+                "--perl-regexp" => syntax = Some(crate::search::Syntax::Perl),
                 "--basic-regexp" => syntax = Some(crate::search::Syntax::Basic),
                 "--fixed-strings" => syntax = Some(crate::search::Syntax::Fixed),
                 "--ignore-case" => ignore_case = true,
@@ -233,7 +232,8 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                         attached_value = (!takes_value).then_some(suffix);
                         break;
                     }
-                    'E' | 'P' => syntax = Some(crate::search::Syntax::Extended),
+                    'E' => syntax = Some(crate::search::Syntax::Extended),
+                    'P' => syntax = Some(crate::search::Syntax::Perl),
                     'G' => syntax = Some(crate::search::Syntax::Basic),
                     'F' => syntax = Some(crate::search::Syntax::Fixed),
                     'i' => ignore_case = true,
@@ -348,7 +348,8 @@ fn configured_syntax() -> crate::search::Syntax {
         .map(|output| output.stdout.trim_ascii())
     {
         Some(b"basic") => Syntax::Basic,
-        Some(b"extended" | b"perl") => Syntax::Extended,
+        Some(b"extended") => Syntax::Extended,
+        Some(b"perl") => Syntax::Perl,
         Some(b"fixed") => Syntax::Fixed,
         _ => {
             let extended = git::read_command()
@@ -2387,10 +2388,11 @@ mod tests {
 
         let pattern = "needle(?=42)";
         let probe = git::read_command()
+            .env("LC_ALL", "C")
             .args(["grep", "-P", "-q", pattern])
             .output()
             .unwrap();
-        if String::from_utf8_lossy(&probe.stderr).contains("compiled without support for") {
+        if String::from_utf8_lossy(&probe.stderr).contains("not compiled with USE_LIBPCRE") {
             return;
         }
         assert!(probe.status.success(), "{probe:?}");
@@ -2477,30 +2479,31 @@ mod tests {
         git(&["add", "."]);
         git(&["commit", "-qm", "add"]);
 
+        use crate::search::Syntax::{Basic, Extended, Fixed};
         for (options, expected) in [
-            (vec!["needle"], Some(("needle", true, false))),
+            (vec!["needle"], Some(("needle", Basic, false))),
             (
                 vec!["--", "needle", "--", "file.txt"],
-                Some(("needle", true, false)),
+                Some(("needle", Basic, false)),
             ),
-            (vec!["-i", "-e", "needle"], Some(("needle", true, true))),
-            (vec!["-ieneedle"], Some(("needle", true, true))),
-            (vec!["-F", "needle"], Some(("needle", false, false))),
+            (vec!["-i", "-e", "needle"], Some(("needle", Basic, true))),
+            (vec!["-ieneedle"], Some(("needle", Basic, true))),
+            (vec!["-F", "needle"], Some(("needle", Fixed, false))),
             (vec!["-e", "needle", "-e", "between"], None),
-            (vec!["ne.dle"], Some(("ne.dle", true, false))),
+            (vec!["ne.dle"], Some(("ne.dle", Basic, false))),
             (
                 vec!["-e", "ne+dle", "-E", "--ignore-case"],
-                Some(("ne+dle", true, true)),
+                Some(("ne+dle", Extended, true)),
             ),
             (
                 vec!["-E", "-e", "needle", "-F"],
-                Some(("needle", false, false)),
+                Some(("needle", Fixed, false)),
             ),
-            (vec![r"ne\(e\)dle"], Some(("ne(e)dle", true, false))),
+            (vec![r"ne\(e\)dle"], Some((r"ne\(e\)dle", Basic, false))),
         ] {
-            let expected = expected.map(|(pattern, regex, ignore_case)| crate::search::Seed {
+            let expected = expected.map(|(pattern, syntax, ignore_case)| crate::search::Seed {
                 pattern: pattern.into(),
-                regex,
+                syntax,
                 ignore_case,
             });
             assert_eq!(

@@ -964,7 +964,11 @@ pub fn parse_args(args: &[String]) -> Result<(LogFormat, LogOptions, Vec<String>
     if let [(regex, pattern)] = pickaxes.as_slice() {
         options.search = Some(crate::search::Seed {
             pattern: pattern.clone(),
-            regex: *regex || pickaxe_regex,
+            syntax: if *regex || pickaxe_regex {
+                crate::search::Syntax::Extended
+            } else {
+                crate::search::Syntax::Fixed
+            },
             ignore_case,
         });
     }
@@ -1265,7 +1269,11 @@ pub(crate) mod tests {
             assert_eq!(git, args);
             let expected = expected.map(|(pattern, regex, ignore_case)| crate::search::Seed {
                 pattern: pattern.into(),
-                regex,
+                syntax: if regex {
+                    crate::search::Syntax::Extended
+                } else {
+                    crate::search::Syntax::Fixed
+                },
                 ignore_case,
             });
             assert_eq!(options.search, expected, "{args:?}");
