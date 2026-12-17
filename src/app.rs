@@ -5477,6 +5477,21 @@ impl App {
         self.next_match(self.search_reverse);
     }
     pub fn repeat_search(&mut self, opposite: bool) {
+        // Git already selected every hit, even for expressions the pager
+        // cannot repeat outside Grep.
+        if self.mode == Mode::Grep
+            && self.history == History::Grep
+            && !self.is_file_list()
+            && self.search.is_none()
+        {
+            if let Some(view) = &mut self.grep_view {
+                if view.find_row(None, opposite) {
+                    self.search_match = Some((Mode::Grep, view.cursor));
+                    self.status = None;
+                }
+            }
+            return;
+        }
         self.next_match(self.search_reverse ^ opposite);
     }
     pub fn next_match(&mut self, reverse: bool) {

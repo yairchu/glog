@@ -7,7 +7,6 @@ pub struct Query {
     matcher: Matcher,
     patch: bool,
     grep: bool,
-    grep_invert: bool,
 }
 
 #[derive(Clone)]
@@ -17,14 +16,7 @@ enum Matcher {
         folded: String,
         exact: bool,
     },
-    Regex {
-        expression: regex::Regex,
-        pattern_is_regex: bool,
-    },
-    Perl {
-        expression: pcre2::bytes::Regex,
-        check_boundaries: bool,
-    },
+    Regex(regex::Regex),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,193 +60,26 @@ impl crate::prompt_history::Entry for Saved {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seed {
     pub pattern: String,
-    pub syntax: Syntax,
+    pub regex: bool,
     pub ignore_case: bool,
 }
 
 impl Seed {
     /// The search the pattern seeds, unless the pager can't represent it.
     pub fn query(self) -> Option<Query> {
-        self.compile(false)
-    }
-
-    pub fn grep_query(self, whole_word: bool, invert: bool) -> Option<Query> {
-        let mut query = self.compile(whole_word)?;
-        query.grep = true;
-        query.grep_invert = invert;
-        Some(query)
-    }
-
-    fn compile(self, whole_word: bool) -> Option<Query> {
-        if self.pattern.is_empty() || self.pattern.contains('\n') {
+        if self.pattern.is_empty()
+            || self.pattern.contains('\n')
+            || (self.regex && !simple_posix_regex(&self.pattern))
+        {
             return None;
         }
-        if self.syntax == Syntax::Perl {
-            return self.perl_query(whole_word);
-        }
-        let pattern = if self.syntax == Syntax::Basic {
-            basic_to_extended(&self.pattern)
-        } else {
-            self.pattern
-        };
         let case = if self.ignore_case {
             Case::Insensitive
         } else {
             Case::Sensitive
         };
-        let pattern_is_regex = self.syntax != Syntax::Fixed;
-        if pattern_is_regex && !simple_posix_regex(&pattern) {
-            return None;
-        }
-        if !whole_word {
-            return Query::compile(pattern, pattern_is_regex, case).ok();
-        }
-        let inner = if pattern_is_regex {
-            std::borrow::Cow::Borrowed(pattern.as_str())
-        } else {
-            std::borrow::Cow::Owned(regex::escape(&pattern))
-        };
-        // Git checks the adjacent characters even if the matched text
-        // starts or ends with punctuation.
-        let expression = regex::RegexBuilder::new(&format!(
-            r"(?-u:\b{{start-half}})(?:{inner})(?-u:\b{{end-half}})",
-        ))
-        .case_insensitive(self.ignore_case)
-        .build()
-        .ok()?;
-        Some(Query {
-            pattern,
-            matcher: Matcher::Regex {
-                expression,
-                pattern_is_regex,
-            },
-            patch: false,
-            grep: false,
-            grep_invert: false,
-        })
+        Query::compile(self.pattern, self.regex, case).ok()
     }
-
-    fn perl_query(self, whole_word: bool) -> Option<Query> {
-        let mut builder = pcre2::bytes::RegexBuilder::new();
-        builder
-            .caseless(self.ignore_case)
-            .multi_line(true)
-            .ucp(utf8_locale())
-            .jit_if_available(true);
-        // Let the engine backtrack to another alternative at the word
-        // boundary. Some patterns require a directive at the very start,
-        // so retain those and check their reported ranges separately.
-        let wrapped = whole_word
-            .then(|| {
-                builder
-                    .build(&format!(
-                        r"(?<!(?-i:[A-Za-z0-9_]))(?:{})(?!(?-i:[A-Za-z0-9_]))",
-                        self.pattern
-                    ))
-                    .ok()
-            })
-            .flatten();
-        let check_boundaries = whole_word && wrapped.is_none();
-        let expression = wrapped.or_else(|| builder.build(&self.pattern).ok())?;
-        Some(Query {
-            pattern: self.pattern,
-            matcher: Matcher::Perl {
-                expression,
-                check_boundaries,
-            },
-            patch: false,
-            grep: false,
-            grep_invert: false,
-        })
-    }
-}
-
-fn utf8_locale() -> bool {
-    let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .find(|value| !value.is_empty());
-    locale.map_or(cfg!(windows), |value| {
-        let value = value.to_string_lossy();
-        let encoding = value
-            .split_once('.')
-            .map_or(value.as_ref(), |(_, suffix)| suffix);
-        let encoding = encoding.split('@').next().unwrap_or_default();
-        encoding.eq_ignore_ascii_case("utf-8") || encoding.eq_ignore_ascii_case("utf8")
-    })
-}
-
-/// How Git reads a pattern.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Syntax {
-    #[default]
-    Basic,
-    Extended,
-    Fixed,
-    Perl,
-}
-
-impl Syntax {
-    /// The equivalent pager search.
-    pub fn seed(self, pattern: String, ignore_case: bool) -> Seed {
-        Seed {
-            pattern,
-            syntax: self,
-            ignore_case,
-        }
-    }
-}
-
-/// Git's basic regexes escape grouping and quantifier operators. Translate
-/// those escapes outside bracket expressions to the pager's regex syntax.
-fn basic_to_extended(pattern: &str) -> String {
-    const OPERATORS: &str = "+?|(){}";
-    let mut rest = pattern;
-    let mut translated = String::with_capacity(pattern.len());
-    while let Some(ch) = rest.chars().next() {
-        rest = &rest[ch.len_utf8()..];
-        match ch {
-            '\\' => {
-                if let Some(escaped) = rest.chars().next() {
-                    if !OPERATORS.contains(escaped) {
-                        translated.push(ch);
-                    }
-                    translated.push(escaped);
-                    rest = &rest[escaped.len_utf8()..];
-                } else {
-                    translated.push(ch);
-                }
-            }
-            '[' => {
-                translated.push(ch);
-                // A leading ] is literal, including after the negation.
-                let content = rest.strip_prefix('^').unwrap_or(rest);
-                let mut tail = content.strip_prefix(']').unwrap_or(content);
-                while let Some(index) = tail.find(['[', ']']) {
-                    let after = &tail[index..];
-                    tail = &after[1..];
-                    if after.starts_with(']') {
-                        break;
-                    }
-                    // A POSIX named class has its own closing bracket.
-                    if let Some(class) = tail.strip_prefix(':') {
-                        if let Some(end) = class.find(":]") {
-                            tail = &class[end + 2..];
-                        }
-                    }
-                }
-                translated.push_str(&rest[..rest.len() - tail.len()]);
-                rest = tail;
-            }
-            _ => {
-                if OPERATORS.contains(ch) {
-                    translated.push('\\');
-                }
-                translated.push(ch);
-            }
-        }
-    }
-    translated
 }
 
 impl Query {
@@ -279,13 +104,9 @@ impl Query {
             })?;
         Ok(Self {
             pattern,
-            matcher: Matcher::Regex {
-                expression: matcher,
-                pattern_is_regex: true,
-            },
+            matcher: Matcher::Regex(matcher),
             patch: false,
             grep: false,
-            grep_invert: false,
         })
     }
 
@@ -301,7 +122,6 @@ impl Query {
             matcher: Matcher::Literal { folded, exact },
             patch: false,
             grep: false,
-            grep_invert: false,
         }
     }
 
@@ -318,20 +138,15 @@ impl Query {
         self.grep
     }
 
-    pub fn is_inverted_grep(&self) -> bool {
-        self.grep_invert
+    pub fn for_grep(mut self) -> Self {
+        self.grep = true;
+        self
     }
 
     pub fn saved(&self) -> Saved {
         Saved {
             pattern: self.pattern.clone(),
-            regex: matches!(
-                self.matcher,
-                Matcher::Regex {
-                    pattern_is_regex: true,
-                    ..
-                } | Matcher::Perl { .. }
-            ),
+            regex: matches!(self.matcher, Matcher::Regex(_)),
         }
     }
 
@@ -340,7 +155,7 @@ impl Query {
     pub fn literal(&self) -> Option<&str> {
         match &self.matcher {
             Matcher::Literal { folded, .. } => Some(folded),
-            Matcher::Regex { .. } | Matcher::Perl { .. } => None,
+            Matcher::Regex(_) => None,
         }
     }
 
@@ -349,15 +164,7 @@ impl Query {
             _ if self.pattern.is_empty() => false,
             Matcher::Literal { exact: true, .. } => text.contains(&self.pattern),
             Matcher::Literal { folded, .. } => text.to_lowercase().contains(folded),
-            Matcher::Regex { expression, .. } => expression.is_match(text),
-            Matcher::Perl {
-                expression,
-                check_boundaries: false,
-            } => expression.is_match(text.as_bytes()).unwrap_or(false),
-            Matcher::Perl {
-                expression,
-                check_boundaries: true,
-            } => perl_matches(expression, text, true).next().is_some(),
+            Matcher::Regex(expression) => expression.is_match(text),
         }
     }
 
@@ -369,47 +176,9 @@ impl Query {
                 .map(|(start, matched)| start..start + matched.len())
                 .collect(),
             Matcher::Literal { folded, .. } => literal_ranges(text, folded),
-            Matcher::Regex { expression, .. } => {
-                expression.find_iter(text).map(|m| m.range()).collect()
-            }
-            Matcher::Perl {
-                expression,
-                check_boundaries,
-            } => perl_matches(expression, text, *check_boundaries)
-                .map(|range| {
-                    let start = text.floor_char_boundary(range.start);
-                    let end = if range.is_empty() {
-                        start
-                    } else {
-                        text.ceil_char_boundary(range.end)
-                    };
-                    start..end
-                })
-                .collect(),
+            Matcher::Regex(expression) => expression.find_iter(text).map(|m| m.range()).collect(),
         }
     }
-}
-
-fn perl_matches<'a>(
-    expression: &'a pcre2::bytes::Regex,
-    text: &'a str,
-    check_boundaries: bool,
-) -> impl Iterator<Item = Range<usize>> + 'a {
-    let bytes = text.as_bytes();
-    let word_byte = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
-    expression
-        .find_iter(bytes)
-        .map_while(Result::ok)
-        .map(|matched| matched.start()..matched.end())
-        .filter(move |range| {
-            !check_boundaries
-                || (!range
-                    .start
-                    .checked_sub(1)
-                    .and_then(|index| bytes.get(index))
-                    .is_some_and(word_byte)
-                    && !bytes.get(range.end).is_some_and(word_byte))
-        })
 }
 
 /// Whether a regex spells out an uppercase letter, unlike in escapes such as
@@ -564,42 +333,6 @@ fn literal_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn perl_byte_matches_highlight_complete_characters() {
-        let query = Query {
-            pattern: r"\C".into(),
-            matcher: Matcher::Perl {
-                expression: pcre2::bytes::Regex::new(r"\C").unwrap(),
-                check_boundaries: false,
-            },
-            patch: false,
-            grep: true,
-            grep_invert: false,
-        };
-        assert!(query.matches("é"));
-        let ranges = query.ranges("é");
-        assert!(!ranges.is_empty());
-        assert!(ranges.into_iter().all(|range| &"é"[range] == "é"));
-    }
-
-    #[test]
-    fn perl_whole_word_search_preserves_backreferences_and_start_directives() {
-        for pattern in [r"(ab)\1", r"(*NO_JIT)(ab)\1"] {
-            let query = Syntax::Perl
-                .seed(pattern.into(), false)
-                .grep_query(true, false)
-                .unwrap();
-            assert!(!query.matches("ababx"));
-            let text = "xabab abab ababx";
-            let matches: Vec<_> = query
-                .ranges(text)
-                .into_iter()
-                .map(|range| &text[range])
-                .collect();
-            assert_eq!(matches, ["abab"]);
-        }
-    }
 
     #[test]
     fn smart_case_matches_case_only_for_typed_uppercase() {
