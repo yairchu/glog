@@ -636,6 +636,7 @@ pub struct App {
     histories: crate::prompt_history::Histories,
     history_index: usize,
     history_draft: Input,
+    history_draft_regex: bool,
     cache: HashMap<String, CachedShow>,
     cache_order: VecDeque<String>,
     show_files: Vec<FileSection>,
@@ -781,6 +782,7 @@ impl App {
             histories: Default::default(),
             history_index: 0,
             history_draft: Input::default(),
+            history_draft_regex: false,
             cache: HashMap::new(),
             cache_order: VecDeque::new(),
             show_files: Vec::new(),
@@ -5388,14 +5390,13 @@ impl App {
     }
 
     pub fn recall_input(&mut self, older: bool) {
-        let (input, history) = if let Some(input) = &mut self.command_input {
-            (input, &self.histories.commands)
-        } else if let Some(input) = &mut self.search_input {
-            (input, &self.histories.searches)
+        let end = if self.command_input.is_some() {
+            self.histories.commands.entries.len()
+        } else if self.search_input.is_some() {
+            self.histories.searches.entries.len()
         } else {
             return;
         };
-        let end = history.entries.len();
         let index = if older {
             self.history_index.saturating_sub(1)
         } else {
@@ -5404,39 +5405,51 @@ impl App {
         if index == self.history_index {
             return;
         }
-        if self.history_index == end {
-            self.history_draft.clone_from(input);
-        }
+        let leaving_draft = self.history_index == end;
         self.history_index = index;
-        *input = if index == end {
-            self.history_draft.clone()
-        } else {
-            history.entries[index].as_str().into()
-        };
+        let recalled = (index < end).then_some(index);
+        if let Some(input) = &mut self.command_input {
+            if leaving_draft {
+                self.history_draft.clone_from(input);
+            }
+            *input = match recalled {
+                Some(index) => self.histories.commands.entries[index].as_str().into(),
+                None => self.history_draft.clone(),
+            };
+        } else if let Some(input) = &mut self.search_input {
+            if leaving_draft {
+                self.history_draft.clone_from(input);
+                self.history_draft_regex = self.search_input_regex;
+            }
+            (*input, self.search_input_regex) = match recalled {
+                Some(index) => {
+                    let entry = &self.histories.searches.entries[index];
+                    (entry.pattern.as_str().into(), entry.regex)
+                }
+                None => (self.history_draft.clone(), self.history_draft_regex),
+            };
+        }
     }
 
+    /// An invalid regex keeps the prompt open, where it shows the error.
     pub fn submit_search(&mut self) {
-        if let Some(query) = self.search_input.take().map(String::from) {
-            if !query.is_empty() {
-                let query = match crate::search::Query::compile(query, self.search_input_regex) {
-                    Ok(query) => query,
-                    Err(error) => {
-                        let error = error.to_string();
-                        let detail = error.lines().last().unwrap_or(&error);
-                        self.status = Some(format!(
-                            "Invalid regex: {}",
-                            detail.trim_start_matches("error: ")
-                        ));
-                        return;
-                    }
-                };
-                self.histories.searches.record(query.as_ref());
-                self.search = Some(query);
-                self.search_reverse = self.search_input_reverse;
-                self.search_match = None;
-                self.next_match(self.search_reverse);
-            }
+        let Some(input) = &self.search_input else {
+            return;
+        };
+        let pattern = input.value().to_owned();
+        if pattern.is_empty() {
+            self.search_input = None;
+            return;
         }
+        let Ok(query) = crate::search::Query::compile(pattern, self.search_input_regex) else {
+            return;
+        };
+        self.search_input = None;
+        self.histories.searches.record(query.saved());
+        self.search = Some(query);
+        self.search_reverse = self.search_input_reverse;
+        self.search_match = None;
+        self.next_match(self.search_reverse);
     }
     pub fn repeat_search(&mut self, opposite: bool) {
         self.next_match(self.search_reverse ^ opposite);

@@ -13,18 +13,60 @@ enum Matcher {
     Regex(regex::Regex),
 }
 
+/// A search as kept in history, so recalling it restores its kind.
+#[derive(Clone, PartialEq)]
+pub struct Saved {
+    pub pattern: String,
+    pub regex: bool,
+}
+
+/// Starts saved regex entries. Unlike a suffix or escape sequence, it can't
+/// occur in entries saved by earlier versions, which are all literal.
+const SAVED_REGEX: char = '\u{1}';
+
+impl crate::prompt_history::Entry for Saved {
+    fn to_saved(&self) -> String {
+        if self.regex {
+            format!("{SAVED_REGEX}{}", self.pattern)
+        } else {
+            self.pattern.clone()
+        }
+    }
+
+    fn from_saved(text: &str) -> Self {
+        let pattern = text.strip_prefix(SAVED_REGEX);
+        Self {
+            regex: pattern.is_some(),
+            pattern: pattern.unwrap_or(text).to_owned(),
+        }
+    }
+}
+
 impl Query {
-    pub fn compile(pattern: String, regex: bool) -> Result<Self, regex::Error> {
+    /// Fails with a one-line description of an invalid regex.
+    pub fn compile(pattern: String, regex: bool) -> Result<Self, String> {
         if !regex {
             return Ok(pattern.into());
         }
         let matcher = regex::RegexBuilder::new(&pattern)
             .case_insensitive(true)
-            .build()?;
+            .build()
+            .map_err(|error| {
+                let error = error.to_string();
+                let detail = error.lines().last().unwrap_or(&error);
+                format!("Invalid regex: {}", detail.trim_start_matches("error: "))
+            })?;
         Ok(Self {
             pattern,
             matcher: Matcher::Regex(matcher),
         })
+    }
+
+    pub fn saved(&self) -> Saved {
+        Saved {
+            pattern: self.pattern.clone(),
+            regex: matches!(self.matcher, Matcher::Regex(_)),
+        }
     }
 
     /// The lowercase literal for optimizations that depend on exact text.

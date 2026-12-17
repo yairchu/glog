@@ -1139,7 +1139,31 @@ mod tests {
         handle(toggle_regex(), &mut app);
         type_query(&mut app, "[");
         handle(key(KeyCode::Enter), &mut app);
-        assert!(app.message().unwrap().starts_with("Invalid regex: "));
+        assert_eq!(app.search_query(), Some("["), "the prompt stays open");
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let above_prompt: String = (0..40)
+            .map(|x| terminal.backend().buffer()[(x, 4)].symbol())
+            .collect();
+        assert!(
+            above_prompt.starts_with("Invalid regex: "),
+            "{above_prompt}"
+        );
+
+        // Recalling a search restores its kind, and the draft keeps its own.
+        handle(key(KeyCode::Up), &mut app);
+        assert_eq!(app.search_query(), Some("foo[0-9]"));
+        assert!(app.search_input_regex);
+        handle(key(KeyCode::Up), &mut app);
+        assert!(!app.search_input_regex);
+        handle(key(KeyCode::Down), &mut app);
+        handle(key(KeyCode::Down), &mut app);
+        assert_eq!(app.search_query(), Some("["));
+        assert!(app.search_input_regex);
+        handle(key(KeyCode::Esc), &mut app);
         handle(key(KeyCode::Char('n')), &mut app);
         assert_eq!(app.selected, 3);
     }

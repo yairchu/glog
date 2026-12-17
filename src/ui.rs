@@ -238,6 +238,21 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             (true, true) => "?[regex] ",
         };
         draw_input_prompt(frame, chunks[2], input, prefix, "Ctrl-R toggles regex");
+        let error = app
+            .search_input_regex
+            .then(|| crate::search::Query::compile(input.value().to_owned(), true).err())
+            .flatten();
+        if let Some(error) = error.filter(|_| chunks[2].y > frame.area().y) {
+            let above = Rect {
+                y: chunks[2].y - 1,
+                ..chunks[2]
+            };
+            frame.render_widget(Clear, above);
+            frame.render_widget(
+                Paragraph::new(error).style(Style::default().fg(Color::Red)),
+                above,
+            );
+        }
         return;
     }
     if let Some(activity) = app.activity.text().filter(|_| activity_in_footer) {

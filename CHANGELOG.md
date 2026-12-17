@@ -8,10 +8,12 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 ### Added
 
 - Press Ctrl-R in the `/` or `?` prompt to search with a regular expression.
-  Literal search is the default, and `n` and `N` repeat either kind of search.
+  Literal search is the default, `n` and `N` repeat either kind of search, and
+  recalled searches keep their kind.
 
 ### Fixed
 
+- Cancelling a `?` search no longer reverses the direction of `n` and `N`.
 - Slow commands entered at the `:` prompt show progress and the Esc shortcut
   in the footer where the command was typed.
 

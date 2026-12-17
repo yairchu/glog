@@ -13,8 +13,23 @@ const SAVED_NEWLINE: &str = "\0";
 
 #[derive(Default)]
 pub struct Histories {
-    pub searches: History,
+    pub searches: History<crate::search::Saved>,
     pub commands: History,
+}
+
+/// An entry as saved on its own line, before newlines are replaced.
+pub trait Entry: PartialEq + Sized {
+    fn to_saved(&self) -> String;
+    fn from_saved(text: &str) -> Self;
+}
+
+impl Entry for String {
+    fn to_saved(&self) -> String {
+        self.clone()
+    }
+    fn from_saved(text: &str) -> Self {
+        text.to_owned()
+    }
 }
 
 impl Histories {
@@ -38,13 +53,21 @@ impl Histories {
     }
 }
 
-#[derive(Default)]
-pub struct History {
-    pub entries: Vec<String>,
+pub struct History<E = String> {
+    pub entries: Vec<E>,
     path: Option<PathBuf>,
 }
 
-impl History {
+impl<E> Default for History<E> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            path: None,
+        }
+    }
+}
+
+impl<E: Entry> History<E> {
     fn from_path(path: Option<PathBuf>) -> Self {
         let entries = path
             .as_ref()
@@ -57,16 +80,17 @@ impl History {
         Self { entries, path }
     }
 
-    pub fn record(&mut self, entry: &str) {
-        if entry.is_empty() || self.entries.last().is_some_and(|last| last == entry) {
+    pub fn record(&mut self, entry: impl Into<E>) {
+        let entry = entry.into();
+        if entry.to_saved().is_empty() || self.entries.last() == Some(&entry) {
             return;
         }
-        push(&mut self.entries, entry);
         // Missing or unwritable state storage must not interrupt prompt use.
-        let _ = self.save(entry);
+        let _ = self.save(&entry);
+        push(&mut self.entries, entry);
     }
 
-    fn save(&self, entry: &str) -> io::Result<()> {
+    fn save(&self, entry: &E) -> io::Result<()> {
         let Some(path) = &self.path else {
             return Ok(());
         };
@@ -86,8 +110,8 @@ impl History {
         let mut file = options.open(path)?;
         // Merge under the same lock used to write, preserving other sessions' entries.
         file.lock()?;
-        let mut entries = read(&mut file)?;
-        push(&mut entries, entry);
+        let mut entries = read::<String>(&mut file)?;
+        push(&mut entries, entry.to_saved());
         let text = entries
             .iter()
             .map(|entry| entry.replace('\n', SAVED_NEWLINE) + "\n")
@@ -98,9 +122,9 @@ impl History {
     }
 }
 
-fn push(entries: &mut Vec<String>, entry: &str) {
-    if entries.last().is_none_or(|last| last != entry) {
-        entries.push(entry.to_owned());
+fn push<E: PartialEq>(entries: &mut Vec<E>, entry: E) {
+    if entries.last() != Some(&entry) {
+        entries.push(entry);
     }
     if entries.len() > LIMIT {
         entries.drain(..entries.len() - LIMIT);
@@ -109,7 +133,7 @@ fn push(entries: &mut Vec<String>, entry: &str) {
 
 /// Read the saved entries, tolerating invalid UTF-8 so that one bad byte
 /// cannot stop later entries from being saved.
-fn read(file: &mut File) -> io::Result<Vec<String>> {
+fn read<E: Entry>(file: &mut File) -> io::Result<Vec<E>> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     let mut entries = Vec::new();
@@ -117,7 +141,10 @@ fn read(file: &mut File) -> io::Result<Vec<String>> {
         .lines()
         .filter(|entry| !entry.is_empty())
     {
-        push(&mut entries, &entry.replace(SAVED_NEWLINE, "\n"));
+        push(
+            &mut entries,
+            E::from_saved(&entry.replace(SAVED_NEWLINE, "\n")),
+        );
     }
     Ok(entries)
 }
@@ -146,15 +173,15 @@ mod tests {
     fn searches_survive_new_sessions_without_overwriting_other_sessions() {
         let directory = TestDirectory::new();
         let path = directory.path().join("state/search_history");
-        let mut first = History::from_path(Some(path.clone()));
-        let mut second = History::from_path(Some(path.clone()));
+        let mut first = History::<String>::from_path(Some(path.clone()));
+        let mut second = History::<String>::from_path(Some(path.clone()));
         first.record("older");
         second.record("日本語");
         first.record("newer");
         first.record("newer");
         first.record("");
         assert_eq!(
-            History::from_path(Some(path)).entries,
+            History::<String>::from_path(Some(path)).entries,
             ["older", "日本語", "newer"]
         );
     }
@@ -165,20 +192,36 @@ mod tests {
         let path = directory.path().join("command_history");
         let entries = ["blame 'new\nline.txt'", r"grep 'a\nb'"];
         for entry in entries {
-            History::from_path(Some(path.clone())).record(entry);
+            History::<String>::from_path(Some(path.clone())).record(entry);
         }
-        assert_eq!(History::from_path(Some(path)).entries, entries);
+        assert_eq!(History::<String>::from_path(Some(path)).entries, entries);
+    }
+
+    #[test]
+    fn searches_keep_their_kind_across_sessions() {
+        use crate::search::Saved;
+        let directory = TestDirectory::new();
+        let path = directory.path().join("search_history");
+        let entries =
+            [(r"a\d", true), ("a\nb", true), (r"a\d", false)].map(|(pattern, regex)| Saved {
+                pattern: pattern.into(),
+                regex,
+            });
+        for entry in entries.clone() {
+            History::<Saved>::from_path(Some(path.clone())).record(entry);
+        }
+        assert!(History::<Saved>::from_path(Some(path)).entries == entries);
     }
 
     #[test]
     fn persisted_history_stays_bounded() {
         let directory = TestDirectory::new();
         let path = directory.path().join("search_history");
-        let mut history = History::from_path(Some(path.clone()));
+        let mut history = History::<String>::from_path(Some(path.clone()));
         for entry in 0..LIMIT + 5 {
-            history.record(&entry.to_string());
+            history.record(entry.to_string());
         }
-        let reloaded = History::from_path(Some(path));
+        let reloaded = History::<String>::from_path(Some(path));
         assert_eq!(reloaded.entries, history.entries);
         assert_eq!(reloaded.entries.len(), LIMIT);
         assert_eq!(reloaded.entries.first().unwrap(), "5");
@@ -192,14 +235,14 @@ mod tests {
             for session in 0..4 {
                 let path = &path;
                 scope.spawn(move || {
-                    let mut history = History::from_path(Some(path.clone()));
+                    let mut history = History::<String>::from_path(Some(path.clone()));
                     for entry in 0..10 {
-                        history.record(&format!("{session}-{entry}"));
+                        history.record(format!("{session}-{entry}"));
                     }
                 });
             }
         });
-        let history = History::from_path(Some(path));
+        let history = History::<String>::from_path(Some(path));
         assert_eq!(history.entries.len(), 40);
         for session in 0..4 {
             for entry in 0..10 {
@@ -213,11 +256,11 @@ mod tests {
         let directory = TestDirectory::new();
         let path = directory.path().join("search_history");
         fs::write(&path, b"older\n\xff\n").unwrap();
-        let mut history = History::from_path(Some(path.clone()));
+        let mut history = History::<String>::from_path(Some(path.clone()));
         assert_eq!(history.entries, ["older", "\u{fffd}"]);
         history.record("newer");
         assert_eq!(
-            History::from_path(Some(path)).entries,
+            History::<String>::from_path(Some(path)).entries,
             ["older", "\u{fffd}", "newer"]
         );
     }
@@ -225,7 +268,7 @@ mod tests {
     #[test]
     fn unavailable_storage_keeps_in_memory_history_working() {
         let directory = TestDirectory::new();
-        let mut history = History::from_path(Some(directory.path().to_owned()));
+        let mut history = History::<String>::from_path(Some(directory.path().to_owned()));
         history.record("entry");
         assert_eq!(history.entries, ["entry"]);
     }
