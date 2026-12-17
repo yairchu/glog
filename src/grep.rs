@@ -2265,6 +2265,35 @@ mod tests {
     }
 
     #[test]
+    fn grep_repeats_an_anchored_pattern_against_the_source_line() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "needle42\nneedle43\n").unwrap();
+        git(&["add", "."]);
+
+        let mut app = load_app(&args(&["-E", "^needle[0-9]+$"])).unwrap();
+        key(&mut app, KeyCode::Char('n'));
+        let Some((Mode::Grep, row)) = app.search_match else {
+            panic!("expected the second source line to match: {:?}", app.status);
+        };
+        let view = app.grep_view.as_ref().unwrap();
+        assert!(view.line(view.rows[row]).to_string().ends_with("needle43"));
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+        let highlighted: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .filter(|cell| cell.bg == Color::Yellow)
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(highlighted, "needle43");
+    }
+
+    #[test]
     fn grep_repeats_the_pattern_using_git_configuration() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
