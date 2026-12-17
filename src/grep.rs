@@ -318,11 +318,17 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
             !restricted
                 && !pattern.is_empty()
                 && !pattern.contains('\n')
-                && (!pattern.chars().any(regex_syntax::is_meta_character)
-                    || fixed.unwrap_or_else(configured_fixed))
+                && (!pattern.contains(GIT_REGEX_SPECIAL) || fixed.unwrap_or_else(configured_fixed))
         }),
     })
 }
+
+/// Characters that can be special outside brackets in any of Git's basic,
+/// extended or Perl regex syntaxes. Others, such as `-` or `#`, match
+/// themselves in all of them.
+const GIT_REGEX_SPECIAL: &[char] = &[
+    '.', '[', ']', '\\', '*', '^', '$', '+', '?', '(', ')', '{', '}', '|',
+];
 
 fn configured_fixed() -> bool {
     git::read_command()
@@ -2306,6 +2312,21 @@ mod tests {
             key(&mut app, KeyCode::Enter);
             assert_eq!(app.mode, Mode::Show);
             assert!(app.search.is_none());
+        }
+    }
+
+    #[test]
+    fn grep_carries_literals_with_characters_git_regexes_match_as_is() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "call my-function#1 & ~x\n").unwrap();
+        git(&["add", "."]);
+
+        for options in [vec!["my-function#1 & ~x"], vec!["-E", "my-function#1 & ~x"]] {
+            let app = load_app(&args(&options)).unwrap();
+            let query = app.search.as_ref().expect("literal pattern carries");
+            assert!(query.matches("call my-function#1 & ~x"), "{options:?}");
         }
     }
 
