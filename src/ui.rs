@@ -92,8 +92,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         0
     };
-    let activity = app.activity.text().unwrap_or("");
-    let activity_width = Span::raw(activity)
+    // The footer is where the user was just typing. Leave it to prompts
+    // and menu controls while an overlay is open.
+    let activity_in_footer =
+        app.loading_command() && !app.overlay_open() && app.keyboard_layout_hint.is_none();
+    let header_activity = if activity_in_footer {
+        ""
+    } else {
+        app.activity.text().unwrap_or("")
+    };
+    let activity_width = Span::raw(header_activity)
         .width()
         .min(chunks[0].width.saturating_sub(tab_width + watch_width) as usize)
         as u16;
@@ -127,7 +135,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         frame.render_widget(tabs, header[1]);
     }
     frame.render_widget(
-        Paragraph::new(activity).style(header_style.fg(Color::Yellow)),
+        Paragraph::new(header_activity).style(header_style.fg(Color::Yellow)),
         header[3],
     );
     if app.mode == Mode::Log && app.history == History::Log {
@@ -225,6 +233,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if let Some(input) = &app.search_input {
         let prefix = if app.search_reverse { "?" } else { "/" };
         draw_input_prompt(frame, chunks[2], input, prefix, "");
+        return;
+    }
+    if let Some(activity) = app.activity.text().filter(|_| activity_in_footer) {
+        frame.render_widget(
+            Paragraph::new(activity).style(
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            chunks[2],
+        );
         return;
     }
     let status_error = (app.mode == Mode::Status)
@@ -5102,6 +5121,38 @@ mod tests {
             .concat();
         assert!(header.contains("origin/main.. -- src/"));
         assert!(app.log_tab_start > 7);
+    }
+
+    #[test]
+    fn slow_prompt_command_shows_progress_in_the_footer_until_cancelled() {
+        use std::time::{Duration, Instant};
+        let mut app = App::new(vec![commit("example", 1)]);
+        app.command_input = Some(tui_input::Input::new("log -G something".into()));
+        app.submit_command();
+        let now = Instant::now();
+        app.poll_activity(now);
+        app.poll_activity(now + Duration::from_millis(200));
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
+        let row = |terminal: &Terminal<TestBackend>, y| -> String {
+            (0..80)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect()
+        };
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(row(&terminal, 5).contains("Loading command… Esc cancels"));
+        assert!(!row(&terminal, 0).contains("Loading command"));
+
+        app.search_input = Some(tui_input::Input::default());
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(row(&terminal, 5).starts_with('/'));
+        assert!(row(&terminal, 0).contains("Loading command"));
+
+        app.search_input = None;
+        app.escape();
+        app.poll_activity(now + Duration::from_secs(1));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(row(&terminal, 5).contains(": command"));
     }
 
     #[test]

@@ -5,6 +5,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ## Unreleased
 
+### Fixed
+
+- Slow commands entered at the `:` prompt show progress and the Esc shortcut
+  in the footer where the command was typed.
+
 ## 1.5.0 - 2026-12-17
 
 ### Added

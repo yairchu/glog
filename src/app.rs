@@ -5295,7 +5295,7 @@ impl App {
     }
 
     /// Whether a prompt, menu, or help is taking input over the view.
-    fn overlay_open(&self) -> bool {
+    pub(crate) fn overlay_open(&self) -> bool {
         self.command_input.is_some()
             || self.search_input.is_some()
             || self.help.is_some()
