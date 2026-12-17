@@ -5,6 +5,7 @@ use std::{fmt, ops::Range};
 pub struct Query {
     pattern: String,
     matcher: Matcher,
+    patch: bool,
 }
 
 #[derive(Clone)]
@@ -177,6 +178,7 @@ impl Query {
         Ok(Self {
             pattern,
             matcher: Matcher::Regex(matcher),
+            patch: false,
         })
     }
 
@@ -190,7 +192,17 @@ impl Query {
         Self {
             pattern,
             matcher: Matcher::Literal { folded, exact },
+            patch: false,
         }
+    }
+
+    pub fn for_patch(mut self) -> Self {
+        self.patch = true;
+        self
+    }
+
+    pub fn is_patch(&self) -> bool {
+        self.patch
     }
 
     pub fn saved(&self) -> Saved {

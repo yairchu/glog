@@ -145,6 +145,7 @@ struct SearchableShowLine<'a> {
     source: usize,
     text: &'a str,
     unresolved_file: Option<(usize, &'a [u8])>,
+    file: Option<&'a FileSection>,
 }
 
 struct HunkSearch {
@@ -3794,7 +3795,8 @@ impl App {
             }
             let mut text = line;
             let mut unresolved_file = None;
-            if let Some(&(index, file)) = files.peek().filter(|(_, file)| file.start <= source) {
+            let file_entry = files.peek().filter(|(_, file)| file.start <= source);
+            if let Some(&(index, file)) = file_entry {
                 if self.file_filters.hides(file) {
                     continue;
                 }
@@ -3815,6 +3817,7 @@ impl App {
                     source,
                     text: diff::stash_section(text).map_or(text, |layer| layer.label()),
                     unresolved_file,
+                    file: file_entry.map(|(_, file)| *file),
                 });
             }
             if let Some((path, child)) = children.get(&(source + 1)) {
@@ -3825,6 +3828,24 @@ impl App {
             }
         }
         result
+    }
+
+    pub(crate) fn show_search_offset(
+        &self,
+        index: usize,
+        query: &crate::search::Query,
+    ) -> Option<usize> {
+        if !query.is_patch() {
+            return Some(0);
+        }
+        if let Some((path, child_index)) = self.submodule_rows.get(&index) {
+            // Nested patch rows gain two columns of indentation per level.
+            return self.submodules[path]
+                .show_search_offset(*child_index, query)
+                .map(|offset| offset + 2);
+        }
+        let row = self.show_rows.get(index)?;
+        self.show_files[row.patch_file()?].change_offset(row.source, &crate::ansi::plain(&row.text))
     }
 
     fn show_location(&self, row: usize) -> (Vec<Vec<u8>>, usize) {
@@ -5532,6 +5553,18 @@ impl App {
                 .skip_while(|&index| resume.is_some_and(|resume| index != resume))
             {
                 let line = &lines[index];
+                if query.is_patch() {
+                    let text = crate::ansi::plain(line.text);
+                    if line
+                        .file
+                        .and_then(|file| file.change_offset(line.source, &text))
+                        .is_some_and(|offset| query.matches(&text[offset..]))
+                    {
+                        outcome = Some((line.route.clone(), line.source, true));
+                        break;
+                    }
+                    continue;
+                }
                 let mut text = line.text;
                 if let Some((file, _)) = line.unresolved_file.filter(|&(_, path)| {
                     crate::hunk_scopes::supports(path)
