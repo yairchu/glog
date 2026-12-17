@@ -2928,7 +2928,7 @@ pub(crate) fn highlight_matches(
     highlight_matches_at(line, query, current, 0)
 }
 
-fn highlight_matches_at(
+pub(crate) fn highlight_matches_at(
     line: Line<'static>,
     query: &crate::search::Query,
     current: bool,

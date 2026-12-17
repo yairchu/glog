@@ -6,6 +6,7 @@ pub struct Query {
     pattern: String,
     matcher: Matcher,
     patch: bool,
+    grep: bool,
 }
 
 #[derive(Clone)]
@@ -179,6 +180,7 @@ impl Query {
             pattern,
             matcher: Matcher::Regex(matcher),
             patch: false,
+            grep: false,
         })
     }
 
@@ -193,6 +195,7 @@ impl Query {
             pattern,
             matcher: Matcher::Literal { folded, exact },
             patch: false,
+            grep: false,
         }
     }
 
@@ -203,6 +206,15 @@ impl Query {
 
     pub fn is_patch(&self) -> bool {
         self.patch
+    }
+
+    pub fn for_grep(mut self) -> Self {
+        self.grep = true;
+        self
+    }
+
+    pub fn is_grep(&self) -> bool {
+        self.grep
     }
 
     pub fn saved(&self) -> Saved {

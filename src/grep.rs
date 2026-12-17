@@ -390,7 +390,10 @@ pub fn load_app(args: &[String], cancel: &git::Cancel) -> Result<App, String> {
     // Wait for the first files, so that no matches and errors are reported
     // as before; the rest stream in while the view is shown.
     view.wait_for_files(cancel)?;
-    Ok(grep_app(view, query.and_then(crate::search::Seed::query)))
+    let query = query
+        .and_then(crate::search::Seed::query)
+        .map(crate::search::Query::for_grep);
+    Ok(grep_app(view, query))
 }
 
 pub(crate) struct LoadedQuote {
@@ -1513,8 +1516,20 @@ impl View {
     /// Whether a query matches a row, including the path its hits
     /// share, wherever the hit is drawn.
     fn matches(&self, row: Row, query: &crate::search::Query) -> bool {
+        if query.is_grep() {
+            return self
+                .hit(row)
+                .is_some_and(|hit| query.matches(&hit.text.to_string()));
+        }
         let (line, _, stand_ins) = self.line_with_filename(row, false);
         stand_ins.matches(&line.to_string(), query)
+    }
+
+    fn hit(&self, row: Row) -> Option<&Hit> {
+        let Kind::Match { file, hit } = self.nodes[row.node].kind else {
+            return None;
+        };
+        Some(&self.files[file].hits[hit])
     }
     /// A row's line, with where it shows path components, if it does, and
     /// the path a hit leaves out.
@@ -1998,7 +2013,16 @@ impl PagerView for View {
                 }
             }
             if let Some(query) = query {
-                line = stand_ins.highlight(line, query, current == Some(index));
+                let current = current == Some(index);
+                if query.is_grep() {
+                    if let Some(hit) = self.hit(row) {
+                        // The hit's spans are the suffix after the result label.
+                        let start = offsets[line.spans.len() - hit.text.spans.len()].1;
+                        line = crate::ui::highlight_matches_at(line, query, current, start);
+                    }
+                } else {
+                    line = stand_ins.highlight(line, query, current);
+                }
             }
             if let Some(range) = highlight {
                 line = ansi::style_ranges(
