@@ -687,6 +687,26 @@ mod tests {
     }
 
     #[test]
+    fn log_pickaxe_repeats_byte_patterns_on_utf8_lines() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "é\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        let cancel = git::Cancel::default();
+        let mut app = prompt_command("log -G '^..$'", None, &cancel).unwrap();
+        assert_eq!(app.commits.len(), 1);
+        app.mode = app::Mode::Show;
+        app.load_show();
+        app.repeat_search(false);
+        assert_eq!(app.search_match, Some((app::Mode::Show, app.show_cursor)));
+        assert_eq!(ansi::plain(&app.show_rows[app.show_cursor].text), "+é");
+    }
+
+    #[test]
     fn log_skips_seeding_multiline_pickaxe_matches() {
         use git::tests::{git, CurrentDirGuard, TestDirectory};
         let directory = TestDirectory::new();

@@ -17,6 +17,7 @@ enum Matcher {
         exact: bool,
     },
     Regex(regex::Regex),
+    GitRegex(regex::bytes::Regex),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +79,21 @@ impl Seed {
         } else {
             Case::Sensitive
         };
-        Query::compile(self.pattern, self.regex, case).ok()
+        if !self.regex {
+            return Some(Query::text(self.pattern, case));
+        }
+        // Git runs log in the C locale, where a regex dot consumes one byte.
+        let matcher = regex::bytes::RegexBuilder::new(&self.pattern)
+            .unicode(false)
+            .case_insensitive(self.ignore_case)
+            .build()
+            .ok()?;
+        Some(Query {
+            pattern: self.pattern,
+            matcher: Matcher::GitRegex(matcher),
+            patch: false,
+            grep: false,
+        })
     }
 }
 
@@ -146,7 +161,7 @@ impl Query {
     pub fn saved(&self) -> Saved {
         Saved {
             pattern: self.pattern.clone(),
-            regex: matches!(self.matcher, Matcher::Regex(_)),
+            regex: matches!(self.matcher, Matcher::Regex(_) | Matcher::GitRegex(_)),
         }
     }
 
@@ -155,7 +170,7 @@ impl Query {
     pub fn literal(&self) -> Option<&str> {
         match &self.matcher {
             Matcher::Literal { folded, .. } => Some(folded),
-            Matcher::Regex(_) => None,
+            Matcher::Regex(_) | Matcher::GitRegex(_) => None,
         }
     }
 
@@ -165,6 +180,7 @@ impl Query {
             Matcher::Literal { exact: true, .. } => text.contains(&self.pattern),
             Matcher::Literal { folded, .. } => text.to_lowercase().contains(folded),
             Matcher::Regex(expression) => expression.is_match(text),
+            Matcher::GitRegex(expression) => expression.is_match(text.as_bytes()),
         }
     }
 
@@ -177,6 +193,16 @@ impl Query {
                 .collect(),
             Matcher::Literal { folded, .. } => literal_ranges(text, folded),
             Matcher::Regex(expression) => expression.find_iter(text).map(|m| m.range()).collect(),
+            Matcher::GitRegex(expression) => expression
+                .find_iter(text.as_bytes())
+                .filter(|matched| !matched.is_empty())
+                .map(|matched| {
+                    // A byte match can end inside a character. Highlight the
+                    // whole character so rendering can slice the UTF-8 text.
+                    text.floor_char_boundary(matched.start())
+                        ..text.ceil_char_boundary(matched.end())
+                })
+                .collect(),
         }
     }
 }
@@ -333,6 +359,22 @@ fn literal_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_byte_matches_highlight_whole_utf8_characters() {
+        let seed = |pattern: &str| {
+            Seed {
+                pattern: pattern.into(),
+                regex: true,
+                ignore_case: false,
+            }
+            .query()
+            .unwrap()
+        };
+        assert_eq!(seed("^.").ranges("é"), vec![0..2]);
+        assert!(seed("^é$").matches("é"));
+        assert!(!seed("^.$").matches("é"));
+    }
 
     #[test]
     fn smart_case_matches_case_only_for_typed_uppercase() {
