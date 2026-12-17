@@ -21,6 +21,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Fixed
 
+- Patch hunk headers use the scope at the first displayed line, including
+  unchanged context.
 - Cancelling a `?` search no longer reverses the direction of `n` and `N`.
 - Slow commands entered at the `:` prompt show progress and the Esc shortcut
   in the footer where the command was typed.
