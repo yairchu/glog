@@ -5441,7 +5441,11 @@ impl App {
             self.search_input = None;
             return;
         }
-        let Ok(query) = crate::search::Query::compile(pattern, self.search_input_regex) else {
+        let Ok(query) = crate::search::Query::compile(
+            pattern,
+            self.search_input_regex,
+            crate::search::Case::Smart,
+        ) else {
             return;
         };
         self.search_input = None;
@@ -5969,7 +5973,7 @@ mod tests {
         target.hash = hash.to_owned();
         target.short_hash = hash[..7].to_owned();
         for format in ["%h %s", "%s"] {
-            for query in [hash.to_owned(), hash[..12].to_uppercase()] {
+            for query in [hash.to_owned(), hash[..12].to_owned()] {
                 for reverse in [false, true] {
                     let mut app = App::new(vec![commit("first"), target.clone(), commit("last")]);
                     app.log_format = crate::log_format::LogFormat::parse(format).unwrap();

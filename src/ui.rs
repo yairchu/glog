@@ -240,7 +240,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_input_prompt(frame, chunks[2], input, prefix, "Ctrl-R toggles regex");
         let error = app
             .search_input_regex
-            .then(|| crate::search::Query::compile(input.value().to_owned(), true).err())
+            .then(|| {
+                crate::search::Query::compile(
+                    input.value().to_owned(),
+                    true,
+                    crate::search::Case::Smart,
+                )
+                .err()
+            })
             .flatten();
         if let Some(error) = error.filter(|_| chunks[2].y > frame.area().y) {
             let above = Rect {
@@ -4609,7 +4616,7 @@ mod tests {
         commit.author = "copilot-swe-agent[bot]".into();
         commit.subject = "subject".into();
         let mut app = App::new(vec![commit]);
-        app.search = Some("SWE-agent".into());
+        app.search = Some("swe-agent".into());
         app.search_match = Some((Mode::Log, 0));
         let mut terminal = Terminal::new(TestBackend::new(110, 4)).unwrap();
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -4629,7 +4636,7 @@ mod tests {
         commit.author = "Maximilianusvonhabsburgerlothringen Ferdinand".into();
         commit.subject = "subject".into();
         let mut app = App::new(vec![commit]);
-        app.search = Some("N F.".into());
+        app.search = Some("n F.".into());
         app.search_match = Some((Mode::Log, 0));
         let mut terminal = Terminal::new(TestBackend::new(110, 4)).unwrap();
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -5247,7 +5254,10 @@ mod show_wrapping_tests {
         app.mode = Mode::Show;
         app.show_text = "start\nabcdefghijklmno Élan42 tail\nend".into();
         app.ensure_show_rows();
-        app.search = Some(crate::search::Query::compile(r"élan\d+".into(), true).unwrap());
+        app.search = Some(
+            crate::search::Query::compile(r"élan\d+".into(), true, crate::search::Case::Smart)
+                .unwrap(),
+        );
         app.next_match(false);
         assert_eq!(app.show_cursor, 1);
 

@@ -9,8 +9,20 @@ pub struct Query {
 
 #[derive(Clone)]
 enum Matcher {
-    Literal(String),
+    Literal {
+        /// The lowercase pattern, which case-insensitive searches match.
+        folded: String,
+        exact: bool,
+    },
     Regex(regex::Regex),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Case {
+    /// Matches case only when the pattern has an uppercase letter.
+    Smart,
+    Sensitive,
+    Insensitive,
 }
 
 /// A search as kept in history, so recalling it restores its kind.
@@ -18,57 +30,6 @@ enum Matcher {
 pub struct Saved {
     pub pattern: String,
     pub regex: bool,
-}
-
-impl Saved {
-    pub fn literal(pattern: impl Into<String>) -> Self {
-        Self {
-            pattern: pattern.into(),
-            regex: false,
-        }
-    }
-
-    pub fn regex(pattern: impl Into<String>) -> Self {
-        Self {
-            pattern: pattern.into(),
-            regex: true,
-        }
-    }
-
-    /// The search a command's own pattern seeds, unless the pager can't
-    /// represent it.
-    pub fn seed(self) -> Option<Query> {
-        if self.pattern.is_empty() || self.pattern.contains('\n') {
-            return None;
-        }
-        Query::compile(self.pattern, self.regex).ok()
-    }
-}
-
-/// How Git reads a pattern.
-#[derive(Clone, Copy, Default)]
-pub enum Syntax {
-    #[default]
-    Basic,
-    Extended,
-    Fixed,
-}
-
-impl Syntax {
-    /// The equivalent pager search. Basic regexes treat `+?|(){}` as text
-    /// and their escaped forms as operators, so a pattern using any of them
-    /// stays literal, as do the rest only when they hold no operators.
-    pub fn search(self, pattern: impl Into<String>) -> Saved {
-        let pattern = pattern.into();
-        match self {
-            Self::Extended => Saved::regex(pattern),
-            Self::Fixed => Saved::literal(pattern),
-            Self::Basic if pattern.contains(['\\', '+', '?', '|', '(', ')', '{', '}']) => {
-                Saved::literal(pattern)
-            }
-            Self::Basic => Saved::regex(pattern),
-        }
-    }
 }
 
 /// Starts saved regex entries. Unlike a suffix or escape sequence, it can't
@@ -93,14 +54,70 @@ impl crate::prompt_history::Entry for Saved {
     }
 }
 
+/// A Git command's pattern, read as Git reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seed {
+    pub pattern: String,
+    pub regex: bool,
+    pub ignore_case: bool,
+}
+
+impl Seed {
+    /// The search the pattern seeds, unless the pager can't represent it.
+    pub fn query(self) -> Option<Query> {
+        if self.pattern.is_empty() || self.pattern.contains('\n') {
+            return None;
+        }
+        let case = if self.ignore_case {
+            Case::Insensitive
+        } else {
+            Case::Sensitive
+        };
+        Query::compile(self.pattern, self.regex, case).ok()
+    }
+}
+
+/// How Git reads a pattern.
+#[derive(Clone, Copy, Default)]
+pub enum Syntax {
+    #[default]
+    Basic,
+    Extended,
+    Fixed,
+}
+
+impl Syntax {
+    /// The equivalent pager search. Basic regexes treat `+?|(){}` as text
+    /// and their escaped forms as operators, so a pattern using any of them
+    /// stays literal, as do the rest only when they hold no operators.
+    pub fn seed(self, pattern: String, ignore_case: bool) -> Seed {
+        let regex = match self {
+            Self::Extended => true,
+            Self::Fixed => false,
+            Self::Basic => !pattern.contains(['\\', '+', '?', '|', '(', ')', '{', '}']),
+        };
+        Seed {
+            pattern,
+            regex,
+            ignore_case,
+        }
+    }
+}
+
 impl Query {
     /// Fails with a one-line description of an invalid regex.
-    pub fn compile(pattern: String, regex: bool) -> Result<Self, String> {
+    pub fn compile(pattern: String, regex: bool, case: Case) -> Result<Self, String> {
         if !regex {
-            return Ok(pattern.into());
+            return Ok(Self::text(pattern, case));
         }
+        let ignore_case = match case {
+            Case::Smart => !regex_has_uppercase(&pattern),
+            Case::Sensitive => false,
+            Case::Insensitive => true,
+        };
+        // Inline flags such as (?-i) still override this.
         let matcher = regex::RegexBuilder::new(&pattern)
-            .case_insensitive(true)
+            .case_insensitive(ignore_case)
             .build()
             .map_err(|error| {
                 let error = error.to_string();
@@ -113,6 +130,19 @@ impl Query {
         })
     }
 
+    pub fn text(pattern: String, case: Case) -> Self {
+        let exact = match case {
+            Case::Smart => pattern.chars().any(char::is_uppercase),
+            Case::Sensitive => true,
+            Case::Insensitive => false,
+        };
+        let folded = pattern.to_lowercase();
+        Self {
+            pattern,
+            matcher: Matcher::Literal { folded, exact },
+        }
+    }
+
     pub fn saved(&self) -> Saved {
         Saved {
             pattern: self.pattern.clone(),
@@ -121,32 +151,74 @@ impl Query {
     }
 
     /// The lowercase literal for optimizations that depend on exact text.
+    /// Matches contain it whether or not case matters.
     pub fn literal(&self) -> Option<&str> {
         match &self.matcher {
-            Matcher::Literal(text) => Some(text),
+            Matcher::Literal { folded, .. } => Some(folded),
             Matcher::Regex(_) => None,
         }
     }
 
     pub fn matches(&self, text: &str) -> bool {
         match &self.matcher {
-            Matcher::Literal(query) => !query.is_empty() && text.to_lowercase().contains(query),
+            _ if self.pattern.is_empty() => false,
+            Matcher::Literal { exact: true, .. } => text.contains(&self.pattern),
+            Matcher::Literal { folded, .. } => text.to_lowercase().contains(folded),
             Matcher::Regex(regex) => regex.is_match(text),
         }
     }
 
     pub fn ranges(&self, text: &str) -> Vec<Range<usize>> {
         match &self.matcher {
-            Matcher::Literal(query) => literal_ranges(text, query),
+            _ if self.pattern.is_empty() => Vec::new(),
+            Matcher::Literal { exact: true, .. } => text
+                .match_indices(&self.pattern)
+                .map(|(start, matched)| start..start + matched.len())
+                .collect(),
+            Matcher::Literal { folded, .. } => literal_ranges(text, folded),
             Matcher::Regex(regex) => regex.find_iter(text).map(|m| m.range()).collect(),
         }
     }
 }
 
+/// Whether a regex spells out an uppercase letter, unlike in escapes such as
+/// `\W` or `\p{Lu}`. An unparsable one has none, as it won't compile anyway.
+fn regex_has_uppercase(pattern: &str) -> bool {
+    use regex_syntax::ast::{self, Ast, ClassSetItem, Literal, LiteralKind};
+    struct Uppercase(bool);
+    fn typed(literal: &Literal) -> bool {
+        literal.kind == LiteralKind::Verbatim && literal.c.is_uppercase()
+    }
+    impl ast::Visitor for Uppercase {
+        type Output = bool;
+        type Err = ();
+        fn finish(self) -> Result<bool, ()> {
+            Ok(self.0)
+        }
+        fn visit_pre(&mut self, ast: &Ast) -> Result<(), ()> {
+            if let Ast::Literal(literal) = ast {
+                self.0 |= typed(literal);
+            }
+            Ok(())
+        }
+        fn visit_class_set_item_pre(&mut self, item: &ClassSetItem) -> Result<(), ()> {
+            match item {
+                ClassSetItem::Literal(literal) => self.0 |= typed(literal),
+                ClassSetItem::Range(range) => self.0 |= typed(&range.start) || typed(&range.end),
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+    ast::parse::Parser::new()
+        .parse(pattern)
+        .is_ok_and(|ast| ast::visit(&ast, Uppercase(false)).unwrap_or(false))
+}
+
+/// A literal search with smart case, as typed at the prompt.
 impl From<String> for Query {
     fn from(pattern: String) -> Self {
-        let matcher = Matcher::Literal(pattern.to_lowercase());
-        Self { pattern, matcher }
+        Self::text(pattern, Case::Smart)
     }
 }
 
@@ -198,4 +270,22 @@ fn literal_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
             boundaries[first].1..boundaries[after].1
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smart_case_matches_case_only_for_typed_uppercase() {
+        let smart = |pattern: &str, regex| {
+            let query = Query::compile(pattern.into(), regex, Case::Smart).unwrap();
+            query.matches("ab")
+        };
+        assert!(smart("ab", false) && !smart("aB", false));
+        assert!(smart("a", true) && !smart("A", true) && !smart("[A-Z]", true));
+        // Uppercase escapes and classes name no letter.
+        assert!(smart(r"a\S", true) && smart(r"\p{Ll}\x42", true));
+        assert!(smart("(?i)AB", true) && !smart("(?-i)Ab", true));
+    }
 }

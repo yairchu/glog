@@ -12,7 +12,12 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   recalled searches keep their kind.
 - `log -G` and `log -S` set the `/` search to their pattern, so Show
   highlights the patch lines that matched. `grep` now sets it as a regex
-  where Git reads the pattern as one.
+  where Git reads the pattern as one. Like Git, these searches match case
+  unless given `-i`.
+
+### Changed
+
+- `/` and `?` searches match case when the pattern has an uppercase letter.
 
 ### Fixed
 

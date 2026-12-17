@@ -355,6 +355,7 @@ dependencies = [
  "pulldown-cmark",
  "ratatui",
  "regex",
+ "regex-syntax",
  "serde",
  "serde_json",
  "sha2",

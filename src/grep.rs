@@ -170,7 +170,7 @@ struct Arguments {
     git: Vec<String>,
     sources: Vec<Source>,
     color: bool,
-    query: Option<crate::search::Saved>,
+    query: Option<crate::search::Seed>,
 }
 
 enum PatternOption {
@@ -187,6 +187,7 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
     let mut has_pattern = false;
     let mut query = None;
     let mut syntax = crate::search::Syntax::default();
+    let mut ignore_case = false;
     let mut color = true;
     let mut index = 0;
     // Like Git, stop reading options at the first non-option argument.
@@ -200,7 +201,7 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                 "--max-depth" | "--max-count" | "--threads" => takes_value = !arg.contains('='),
                 "--cached" => sources[0] = Source::Index,
                 "--untracked" | "--exclude-standard" | "--no-exclude-standard" |
-                "--recursive" | "--no-recursive" | "--ignore-case" | "--word-regexp" |
+                "--recursive" | "--no-recursive" | "--word-regexp" |
                 "--invert-match" | "--all-match" | "--and" | "--or" | "--not" |
                 "--line-number" | "--null" | "--full-name" => {}
                 "--extended-regexp" | "--perl-regexp" => {
@@ -208,6 +209,7 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                 }
                 "--basic-regexp" => syntax = crate::search::Syntax::Basic,
                 "--fixed-strings" => syntax = crate::search::Syntax::Fixed,
+                "--ignore-case" => ignore_case = true,
                 "--color" => color = !arg.eq_ignore_ascii_case("--color=never"),
                 "--no-color" => color = false,
                 _ => return Err(format!("unsupported grep option {arg:?}; use matching options such as -i, -w, -F, -e, --cached, or --untracked; glog supplies the results layout")),
@@ -229,7 +231,8 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                     'E' | 'P' => syntax = crate::search::Syntax::Extended,
                     'G' => syntax = crate::search::Syntax::Basic,
                     'F' => syntax = crate::search::Syntax::Fixed,
-                    'i' | 'w' | 'v' | 'I' | 'n' | 'H' | 'z' | 'r' => {}
+                    'i' => ignore_case = true,
+                    'w' | 'v' | 'I' | 'n' | 'H' | 'z' | 'r' => {}
                     _ => return Err(format!("unsupported grep option {arg:?}; glog displays matching lines in a file tree")),
                 }
             }
@@ -315,7 +318,7 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
         sources,
         color,
         // As in Git, the last syntax option applies to every pattern.
-        query: query.map(|pattern| syntax.search(pattern)),
+        query: query.map(|pattern| syntax.seed(pattern, ignore_case)),
     })
 }
 
@@ -352,7 +355,7 @@ pub fn load_app(args: &[String], cancel: &git::Cancel) -> Result<App, String> {
     // Wait for the first files, so that no matches and errors are reported
     // as before; the rest stream in while the view is shown.
     view.wait_for_files(cancel)?;
-    Ok(grep_app(view, query.and_then(crate::search::Saved::seed)))
+    Ok(grep_app(view, query.and_then(crate::search::Seed::query)))
 }
 
 pub(crate) struct LoadedQuote {
@@ -363,7 +366,14 @@ pub(crate) struct LoadedQuote {
 
 impl LoadedQuote {
     pub fn into_app(self) -> App {
-        let mut app = grep_app(self.view, Some(self.phrase.into()));
+        let mut app = grep_app(
+            self.view,
+            // Quotes match their exact text.
+            Some(crate::search::Query::text(
+                self.phrase,
+                crate::search::Case::Sensitive,
+            )),
+        );
         app.context = self.context.into();
         app
     }
@@ -2199,7 +2209,7 @@ mod tests {
         git(&["add", "."]);
         git(&["commit", "-qm", "add"]);
 
-        let mut app = load_app(&args(&["-F", "k"])).unwrap();
+        let mut app = load_app(&args(&["-i", "-F", "k"])).unwrap();
         select(app.grep_view.as_mut().unwrap(), |kind| {
             matches!(kind, Kind::Match { .. })
         });
@@ -2229,32 +2239,41 @@ mod tests {
         git(&["commit", "-qm", "add"]);
 
         for (options, expected) in [
-            (vec!["needle"], Some(("needle", true))),
+            (vec!["needle"], Some(("needle", true, false))),
             (
                 vec!["--", "needle", "--", "file.txt"],
-                Some(("needle", true)),
+                Some(("needle", true, false)),
             ),
-            (vec!["-i", "-e", "needle"], Some(("needle", true))),
-            (vec!["-ieneedle"], Some(("needle", true))),
-            (vec!["-F", "needle"], Some(("needle", false))),
+            (vec!["-i", "-e", "needle"], Some(("needle", true, true))),
+            (vec!["-ieneedle"], Some(("needle", true, true))),
+            (vec!["-F", "needle"], Some(("needle", false, false))),
             (vec!["-e", "needle", "-e", "between"], None),
-            (vec!["ne.dle"], Some(("ne.dle", true))),
-            (vec!["-e", "ne+dle", "-E"], Some(("ne+dle", true))),
-            (vec!["-E", "-e", "needle", "-F"], Some(("needle", false))),
+            (vec!["ne.dle"], Some(("ne.dle", true, false))),
+            (
+                vec!["-e", "ne+dle", "-E", "--ignore-case"],
+                Some(("ne+dle", true, true)),
+            ),
+            (
+                vec!["-E", "-e", "needle", "-F"],
+                Some(("needle", false, false)),
+            ),
             // Basic regex operators differ, so the pattern stays literal.
-            (vec![r"ne\(e\)dle"], Some((r"ne\(e\)dle", false))),
+            (vec![r"ne\(e\)dle"], Some((r"ne\(e\)dle", false, false))),
         ] {
-            let app = load_app(&args(&options));
-            let saved = app
-                .ok()
-                .and_then(|app| app.search)
-                .map(|query| query.saved());
-            let expected = expected.map(|(pattern, regex)| crate::search::Saved {
+            let expected = expected.map(|(pattern, regex, ignore_case)| crate::search::Seed {
                 pattern: pattern.into(),
                 regex,
+                ignore_case,
             });
-            assert_eq!(saved, expected, "{options:?}");
+            assert_eq!(
+                arguments(&args(&options)).unwrap().query,
+                expected,
+                "{options:?}"
+            );
         }
+        let app = load_app(&args(&["ne.dle"])).unwrap();
+        let search = app.search.as_ref().unwrap();
+        assert!(search.matches("needle") && !search.matches("NEEDLE"));
 
         let mut app = load_app(&args(&["needle"])).unwrap();
         select(app.grep_view.as_mut().unwrap(), |kind| {

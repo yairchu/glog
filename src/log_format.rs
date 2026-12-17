@@ -860,7 +860,7 @@ pub struct LogOptions {
     pub hidden_types: std::collections::BTreeSet<String>,
     pub watch: bool,
     /// What `-G` or `-S` looks for in patches.
-    pub search: Option<crate::search::Saved>,
+    pub search: Option<crate::search::Seed>,
 }
 
 /// Git consumes the following argument verbatim as a search pattern.
@@ -879,6 +879,7 @@ pub fn parse_args(args: &[String]) -> Result<(LogFormat, LogOptions, Vec<String>
     // Each `-G` or `-S` pattern, and whether it is a regex.
     let mut pickaxes = Vec::new();
     let mut pickaxe_regex = false;
+    let mut ignore_case = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         // Git consumes the next argument as a pattern even when it looks like
@@ -955,14 +956,16 @@ pub fn parse_args(args: &[String]) -> Result<(LogFormat, LogOptions, Vec<String>
                 pickaxes.push((false, pattern.to_owned()));
             }
             pickaxe_regex |= arg == "--pickaxe-regex";
+            ignore_case |= arg == "-i" || arg == "--regexp-ignore-case";
             git_args.push(arg.clone());
         }
     }
     // Git reads `-G` and `--pickaxe-regex` patterns as extended regexes.
     if let [(regex, pattern)] = pickaxes.as_slice() {
-        options.search = Some(crate::search::Saved {
+        options.search = Some(crate::search::Seed {
             pattern: pattern.clone(),
             regex: *regex || pickaxe_regex,
+            ignore_case,
         });
     }
     Ok((format, options, git_args))
@@ -1247,19 +1250,23 @@ pub(crate) mod tests {
     #[test]
     fn pickaxe_patterns_become_the_search() {
         for (args, expected) in [
-            (vec!["-G", "a+b"], Some(("a+b", true))),
-            (vec!["-Ga+b", "--", "-Sx"], Some(("a+b", true))),
-            (vec!["-S", "a+b"], Some(("a+b", false))),
-            (vec!["-Sa+b", "--pickaxe-regex"], Some(("a+b", true))),
-            (vec!["--grep", "-Gx", "-S", "a"], Some(("a", false))),
+            (vec!["-G", "a+b"], Some(("a+b", true, false))),
+            (vec!["-Ga+b", "--", "-Sx", "-i"], Some(("a+b", true, false))),
+            (vec!["-S", "a+b", "-i"], Some(("a+b", false, true))),
+            (vec!["-Sa+b", "--pickaxe-regex"], Some(("a+b", true, false))),
+            (
+                vec!["--grep", "-Gx", "-S", "a", "--regexp-ignore-case"],
+                Some(("a", false, true)),
+            ),
             (vec!["-G", "a", "-G", "b"], None),
         ] {
             let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
             let (_, options, git) = parse_args(&args).unwrap();
             assert_eq!(git, args);
-            let expected = expected.map(|(pattern, regex)| crate::search::Saved {
+            let expected = expected.map(|(pattern, regex, ignore_case)| crate::search::Seed {
                 pattern: pattern.into(),
                 regex,
+                ignore_case,
             });
             assert_eq!(options.search, expected, "{args:?}");
         }

@@ -268,7 +268,7 @@ fn launch(
     }
 
     app.exit_on_esc = exit_on_esc || log_options.exit_on_esc;
-    if let Some(query) = log_options.search.take().and_then(search::Saved::seed) {
+    if let Some(query) = log_options.search.take().and_then(search::Seed::query) {
         app.search = Some(query);
     }
     initialize_log_filters(&mut app, log_options);

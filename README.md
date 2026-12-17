@@ -577,9 +577,10 @@ so graph edges may span them.
 | mouse wheel | move selection | scroll patch |
 | `q`, `Ctrl-C` | quit | quit |
 
-While entering a `/` or `?` search, press `↑` to recall earlier searches for
-editing and `↓` to move forward again. Moving past the newest search restores
-what you were typing. Search history is shared between Log and Show for the
+Searches ignore case unless the pattern has an uppercase letter. While
+entering a `/` or `?` search, press Ctrl-R to use a regular expression, `↑` to
+recall earlier searches for editing, and `↓` to move forward again. Moving past
+the newest search restores what you were typing. Search history is shared between Log and Show for the
 current session; only submitted, nonempty queries are saved.
 
 Log annotates `fixup!`, `squash!`, and `amend!` subjects with the target's hash
