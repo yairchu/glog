@@ -2318,6 +2318,54 @@ mod tests {
     }
 
     #[test]
+    fn grep_repeats_whole_word_and_inverted_matches() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write(
+            "file.txt",
+            "needless needle\nneedle needless\nother\nlast\n",
+        )
+        .unwrap();
+        git(&["add", "."]);
+
+        for (options, expected, expected_highlight) in [
+            (vec!["-Fw", "needle"], "needle needless", "needle"),
+            (
+                vec!["--fixed-strings", "--word-regexp", "--no-color", "needle"],
+                "needle needless",
+                "needle",
+            ),
+            (vec!["-Fv", "needle"], "last", ""),
+            (
+                vec!["--fixed-strings", "--invert-match", "needle"],
+                "last",
+                "",
+            ),
+        ] {
+            let mut app = load_app(&args(&options)).unwrap();
+            key(&mut app, KeyCode::Char('n'));
+            let Some((Mode::Grep, row)) = app.search_match else {
+                panic!("expected a result for {options:?}: {:?}", app.status);
+            };
+            let view = app.grep_view.as_ref().unwrap();
+            assert!(view.line(view.rows[row]).to_string().ends_with(expected));
+
+            let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+            terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+            let highlighted: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .filter(|cell| cell.bg == Color::Yellow)
+                .map(|cell| cell.symbol())
+                .collect();
+            assert_eq!(highlighted, expected_highlight, "{options:?}");
+        }
+    }
+
+    #[test]
     fn grep_repeats_the_pattern_using_git_configuration() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
