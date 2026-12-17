@@ -2510,6 +2510,8 @@ mod tests {
             ["-G", r"^\(ab\)\1$"],
             ["-G", "^[[:alpha:]]*$"],
             ["-E", "^[[:alpha:]]+$"],
+            ["-E", "^[a&&b]"],
+            ["-G", "^[a&&b]"],
         ] {
             let app = load_app(&args(&options)).unwrap();
             assert_eq!(app.grep_view.as_ref().unwrap().files[0].hits.len(), 1);

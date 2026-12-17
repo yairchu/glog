@@ -79,13 +79,7 @@ impl Seed {
     }
 
     pub fn grep_query(self, whole_word: bool, invert: bool) -> Option<Query> {
-        let posix = matches!(self.syntax, Syntax::Basic | Syntax::Extended);
         let mut query = self.compile(whole_word)?;
-        // Git evaluates POSIX named classes in the active locale. The
-        // pager's classes are ASCII, so a repeat could skip Git's hits.
-        if posix && has_posix_class(query.as_ref()) {
-            return None;
-        }
         query.grep = true;
         query.grep_invert = invert;
         Some(query)
@@ -109,6 +103,9 @@ impl Seed {
             Case::Sensitive
         };
         let pattern_is_regex = self.syntax != Syntax::Fixed;
+        if pattern_is_regex && !simple_posix_regex(&pattern) {
+            return None;
+        }
         if !whole_word {
             return Query::compile(pattern, pattern_is_regex, case).ok();
         }
@@ -449,11 +446,13 @@ fn regex_has_uppercase(pattern: &str) -> bool {
         .is_ok_and(|ast| ast::visit(&ast, Uppercase(false)).unwrap_or(false))
 }
 
-fn has_posix_class(pattern: &str) -> bool {
-    use regex_syntax::ast::{self, ClassSetItem};
+/// Only import the common subset of Git's POSIX syntax and the pager's
+/// regex syntax. Successful compilation alone doesn't imply the same meaning.
+fn simple_posix_regex(pattern: &str) -> bool {
+    use regex_syntax::ast::{self, Ast, ClassSet, ClassSetItem, LiteralKind};
 
-    struct FindPosixClass;
-    impl ast::Visitor for FindPosixClass {
+    struct Simple;
+    impl ast::Visitor for Simple {
         type Output = ();
         type Err = ();
 
@@ -461,17 +460,48 @@ fn has_posix_class(pattern: &str) -> bool {
             Ok(())
         }
 
+        fn visit_pre(&mut self, ast: &Ast) -> Result<(), ()> {
+            match ast {
+                Ast::Empty(_) | Ast::Dot(_) | Ast::Concat(_) | Ast::Alternation(_) => Ok(()),
+                Ast::Literal(l) if matches!(l.kind, LiteralKind::Verbatim | LiteralKind::Meta) => {
+                    Ok(())
+                }
+                Ast::Assertion(a)
+                    if matches!(
+                        a.kind,
+                        ast::AssertionKind::StartLine | ast::AssertionKind::EndLine
+                    ) =>
+                {
+                    Ok(())
+                }
+                Ast::Group(g) if matches!(g.kind, ast::GroupKind::CaptureIndex(_)) => Ok(()),
+                Ast::Repetition(r) if r.greedy => Ok(()),
+                // Git treats &&, -- and ~~ as bracket contents, not set operations.
+                Ast::ClassBracketed(c) if matches!(c.kind, ClassSet::Item(_)) => Ok(()),
+                _ => Err(()),
+            }
+        }
+
+        // Named classes depend on Git's locale. Escapes and nested brackets
+        // also have different meanings inside POSIX bracket expressions.
         fn visit_class_set_item_pre(&mut self, item: &ClassSetItem) -> Result<(), ()> {
             match item {
-                ClassSetItem::Ascii(_) => Err(()),
-                _ => Ok(()),
+                ClassSetItem::Union(_) => Ok(()),
+                ClassSetItem::Literal(l) if l.kind == LiteralKind::Verbatim => Ok(()),
+                ClassSetItem::Range(r)
+                    if r.start.kind == LiteralKind::Verbatim
+                        && r.end.kind == LiteralKind::Verbatim =>
+                {
+                    Ok(())
+                }
+                _ => Err(()),
             }
         }
     }
 
     ast::parse::Parser::new()
         .parse(pattern)
-        .is_ok_and(|ast| ast::visit(&ast, FindPosixClass).is_err())
+        .is_ok_and(|ast| ast::visit(&ast, Simple).is_ok())
 }
 
 /// A literal search with smart case, as typed at the prompt.

@@ -10,10 +10,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 - Press Ctrl-R in the `/` or `?` prompt to search with a regular expression.
   Literal search is the default, `n` and `N` repeat either kind of search, and
   recalled searches keep their kind.
-- `log -G` and `log -S` set the `/` search to their pattern, so Show
-  highlights the patch lines that matched. `grep` now seeds the search with
-  supported regexes, including Perl-compatible patterns from `grep -P`.
-  Like Git, these searches match case unless given `-i`.
+- Literal `log -S` searches and simple `log -G` patterns set the `/` search
+  so Show highlights matching changes. `grep` also sets the search for
+  supported patterns, including Perl-compatible regexes from `grep -P`.
+  These searches match case unless given `-i`. Git still runs unsupported
+  patterns, including `-S --pickaxe-regex`, without setting the pager search.
 
 ### Changed
 

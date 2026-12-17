@@ -961,10 +961,11 @@ pub fn parse_args(args: &[String]) -> Result<(LogFormat, LogOptions, Vec<String>
         }
     }
     // Git reads `-G` and `--pickaxe-regex` patterns as extended regexes.
-    if let [(regex, pattern)] = pickaxes.as_slice() {
+    // Regex -S counts matches across the entire file. Show searches one row at a time.
+    if let ([(regex, pattern)], false) = (pickaxes.as_slice(), pickaxe_regex) {
         options.search = Some(crate::search::Seed {
             pattern: pattern.clone(),
-            syntax: if *regex || pickaxe_regex {
+            syntax: if *regex {
                 crate::search::Syntax::Extended
             } else {
                 crate::search::Syntax::Fixed
@@ -1257,7 +1258,7 @@ pub(crate) mod tests {
             (vec!["-G", "a+b"], Some(("a+b", true, false))),
             (vec!["-Ga+b", "--", "-Sx", "-i"], Some(("a+b", true, false))),
             (vec!["-S", "a+b", "-i"], Some(("a+b", false, true))),
-            (vec!["-Sa+b", "--pickaxe-regex"], Some(("a+b", true, false))),
+            (vec!["-Sa+b", "--pickaxe-regex"], None),
             (
                 vec!["--grep", "-Gx", "-S", "a", "--regexp-ignore-case"],
                 Some(("a", false, true)),

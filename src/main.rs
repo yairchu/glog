@@ -687,8 +687,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Show searches individual patch lines, while -S matches across file lines"]
-    fn log_pickaxe_repeats_a_match_spanning_changed_lines() {
+    fn log_skips_seeding_multiline_pickaxe_matches() {
         use git::tests::{git, CurrentDirGuard, TestDirectory};
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
@@ -698,15 +697,10 @@ mod tests {
         git(&["commit", "-qm", "add"]);
 
         let cancel = git::Cancel::default();
-        let mut app =
+        let app =
             prompt_command("log --pickaxe-regex -S 'foo[[:space:]]+bar'", None, &cancel).unwrap();
         assert_eq!(app.commits.len(), 1);
-        assert!(app.search.is_some());
-        app.mode = app::Mode::Show;
-        app.load_show();
-        app.repeat_search(false);
-        assert_eq!(app.search_match, Some((app::Mode::Show, app.show_cursor)));
-        assert_eq!(ansi::plain(&app.show_rows[app.show_cursor].text), "+foo");
+        assert!(app.search.is_none());
     }
 
     #[test]
