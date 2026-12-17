@@ -186,7 +186,7 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
     let mut sources = vec![Source::Worktree];
     let mut has_pattern = false;
     let mut query = None;
-    let mut syntax = crate::search::Syntax::default();
+    let mut syntax = None;
     let mut ignore_case = false;
     let mut color = true;
     let mut index = 0;
@@ -205,10 +205,10 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                 "--invert-match" | "--all-match" | "--and" | "--or" | "--not" |
                 "--line-number" | "--null" | "--full-name" => {}
                 "--extended-regexp" | "--perl-regexp" => {
-                    syntax = crate::search::Syntax::Extended;
+                    syntax = Some(crate::search::Syntax::Extended);
                 }
-                "--basic-regexp" => syntax = crate::search::Syntax::Basic,
-                "--fixed-strings" => syntax = crate::search::Syntax::Fixed,
+                "--basic-regexp" => syntax = Some(crate::search::Syntax::Basic),
+                "--fixed-strings" => syntax = Some(crate::search::Syntax::Fixed),
                 "--ignore-case" => ignore_case = true,
                 "--color" => color = !arg.eq_ignore_ascii_case("--color=never"),
                 "--no-color" => color = false,
@@ -228,9 +228,9 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                         attached_value = (!takes_value).then_some(suffix);
                         break;
                     }
-                    'E' | 'P' => syntax = crate::search::Syntax::Extended,
-                    'G' => syntax = crate::search::Syntax::Basic,
-                    'F' => syntax = crate::search::Syntax::Fixed,
+                    'E' | 'P' => syntax = Some(crate::search::Syntax::Extended),
+                    'G' => syntax = Some(crate::search::Syntax::Basic),
+                    'F' => syntax = Some(crate::search::Syntax::Fixed),
                     'i' => ignore_case = true,
                     'w' | 'v' | 'I' | 'n' | 'H' | 'z' | 'r' => {}
                     _ => return Err(format!("unsupported grep option {arg:?}; glog displays matching lines in a file tree")),
@@ -318,8 +318,43 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
         sources,
         color,
         // As in Git, the last syntax option applies to every pattern.
-        query: query.map(|pattern| syntax.seed(pattern, ignore_case)),
+        query: query.map(|pattern| {
+            syntax
+                .unwrap_or_else(configured_syntax)
+                .seed(pattern, ignore_case)
+        }),
     })
+}
+
+fn configured_syntax() -> crate::search::Syntax {
+    use crate::search::Syntax;
+
+    let pattern_type = git::read_command()
+        .args(["config", "--get", "grep.patternType"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success());
+    match pattern_type
+        .as_ref()
+        .map(|output| output.stdout.trim_ascii())
+    {
+        Some(b"basic") => Syntax::Basic,
+        Some(b"extended" | b"perl") => Syntax::Extended,
+        Some(b"fixed") => Syntax::Fixed,
+        _ => {
+            let extended = git::read_command()
+                .args(["config", "--type=bool", "--get", "grep.extendedRegexp"])
+                .output()
+                .is_ok_and(|output| {
+                    output.status.success() && output.stdout.trim_ascii() == b"true"
+                });
+            if extended {
+                Syntax::Extended
+            } else {
+                Syntax::Basic
+            }
+        }
+    }
 }
 
 /// Whether `arg` names an existing path as Git checks it before calling a
