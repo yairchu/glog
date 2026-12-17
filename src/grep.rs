@@ -171,6 +171,8 @@ struct Arguments {
     sources: Vec<Source>,
     color: bool,
     query: Option<crate::search::Seed>,
+    whole_word: bool,
+    invert: bool,
 }
 
 enum PatternOption {
@@ -188,6 +190,8 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
     let mut query = None;
     let mut syntax = None;
     let mut ignore_case = false;
+    let mut whole_word = false;
+    let mut invert = false;
     let mut color = true;
     let mut index = 0;
     // Like Git, stop reading options at the first non-option argument.
@@ -201,8 +205,7 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                 "--max-depth" | "--max-count" | "--threads" => takes_value = !arg.contains('='),
                 "--cached" => sources[0] = Source::Index,
                 "--untracked" | "--exclude-standard" | "--no-exclude-standard" |
-                "--recursive" | "--no-recursive" | "--word-regexp" |
-                "--invert-match" | "--all-match" | "--and" | "--or" | "--not" |
+                "--recursive" | "--no-recursive" | "--all-match" | "--and" | "--or" | "--not" |
                 "--line-number" | "--null" | "--full-name" => {}
                 "--extended-regexp" | "--perl-regexp" => {
                     syntax = Some(crate::search::Syntax::Extended);
@@ -210,6 +213,8 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                 "--basic-regexp" => syntax = Some(crate::search::Syntax::Basic),
                 "--fixed-strings" => syntax = Some(crate::search::Syntax::Fixed),
                 "--ignore-case" => ignore_case = true,
+                "--word-regexp" => whole_word = true,
+                "--invert-match" => invert = true,
                 "--color" => color = !arg.eq_ignore_ascii_case("--color=never"),
                 "--no-color" => color = false,
                 _ => return Err(format!("unsupported grep option {arg:?}; use matching options such as -i, -w, -F, -e, --cached, or --untracked; glog supplies the results layout")),
@@ -232,7 +237,9 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                     'G' => syntax = Some(crate::search::Syntax::Basic),
                     'F' => syntax = Some(crate::search::Syntax::Fixed),
                     'i' => ignore_case = true,
-                    'w' | 'v' | 'I' | 'n' | 'H' | 'z' | 'r' => {}
+                    'w' => whole_word = true,
+                    'v' => invert = true,
+                    'I' | 'n' | 'H' | 'z' | 'r' => {}
                     _ => return Err(format!("unsupported grep option {arg:?}; glog displays matching lines in a file tree")),
                 }
             }
@@ -317,6 +324,8 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
         git: output,
         sources,
         color,
+        whole_word,
+        invert,
         // As in Git, the last syntax option applies to every pattern.
         query: query.map(|pattern| {
             syntax
@@ -379,7 +388,10 @@ fn names_path(arg: &str) -> bool {
 pub fn load_app(args: &[String], cancel: &git::Cancel) -> Result<App, String> {
     let repository = git::Repository::main()?;
     let mut args = arguments(args)?;
-    let query = args.query.take();
+    let query = args
+        .query
+        .take()
+        .and_then(|seed| seed.grep_query(args.whole_word, args.invert));
     let mut command = git::read_command();
     // The worker spawns Git; pin the directory glog was launched from, which
     // pathspecs are relative to.
@@ -390,9 +402,6 @@ pub fn load_app(args: &[String], cancel: &git::Cancel) -> Result<App, String> {
     // Wait for the first files, so that no matches and errors are reported
     // as before; the rest stream in while the view is shown.
     view.wait_for_files(cancel)?;
-    let query = query
-        .and_then(crate::search::Seed::query)
-        .map(crate::search::Query::for_grep);
     Ok(grep_app(view, query))
 }
 
@@ -441,6 +450,8 @@ pub(crate) fn load_quote(
                 sources,
                 color: false,
                 query: None,
+                whole_word: false,
+                invert: false,
             },
             git::read_command_at(Some(&repository)),
             cancel,
@@ -1517,9 +1528,9 @@ impl View {
     /// share, wherever the hit is drawn.
     fn matches(&self, row: Row, query: &crate::search::Query) -> bool {
         if query.is_grep() {
-            return self
-                .hit(row)
-                .is_some_and(|hit| query.matches(&hit.text.to_string()));
+            return self.hit(row).is_some_and(|hit| {
+                query.is_inverted_grep() || query.matches(&hit.text.to_string())
+            });
         }
         let (line, _, stand_ins) = self.line_with_filename(row, false);
         stand_ins.matches(&line.to_string(), query)
@@ -2015,7 +2026,7 @@ impl PagerView for View {
             if let Some(query) = query {
                 let current = current == Some(index);
                 if query.is_grep() {
-                    if let Some(hit) = self.hit(row) {
+                    if let Some(hit) = self.hit(row).filter(|_| !query.is_inverted_grep()) {
                         // The hit's spans are the suffix after the result label.
                         let start = offsets[line.spans.len() - hit.text.spans.len()].1;
                         line = crate::ui::highlight_matches_at(line, query, current, start);

@@ -7,6 +7,7 @@ pub struct Query {
     matcher: Matcher,
     patch: bool,
     grep: bool,
+    grep_invert: bool,
 }
 
 #[derive(Clone)]
@@ -16,7 +17,10 @@ enum Matcher {
         folded: String,
         exact: bool,
     },
-    Regex(regex::Regex),
+    Regex {
+        expression: regex::Regex,
+        pattern_is_regex: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +80,34 @@ impl Seed {
             Case::Sensitive
         };
         Query::compile(self.pattern, self.regex, case).ok()
+    }
+
+    pub fn grep_query(self, whole_word: bool, invert: bool) -> Option<Query> {
+        let ignore_case = self.ignore_case;
+        let pattern_is_regex = self.regex;
+        let mut query = self.query()?;
+        if whole_word {
+            let inner = if pattern_is_regex {
+                query.pattern.clone()
+            } else {
+                regex::escape(&query.pattern)
+            };
+            // Git's word check looks at the adjacent characters even if
+            // the matched text itself begins or ends with punctuation.
+            let expression = regex::RegexBuilder::new(&format!(
+                r"(?-u:\b{{start-half}})(?:{inner})(?-u:\b{{end-half}})",
+            ))
+            .case_insensitive(ignore_case)
+            .build()
+            .ok()?;
+            query.matcher = Matcher::Regex {
+                expression,
+                pattern_is_regex,
+            };
+        }
+        query.grep = true;
+        query.grep_invert = invert;
+        Some(query)
     }
 }
 
@@ -178,9 +210,13 @@ impl Query {
             })?;
         Ok(Self {
             pattern,
-            matcher: Matcher::Regex(matcher),
+            matcher: Matcher::Regex {
+                expression: matcher,
+                pattern_is_regex: true,
+            },
             patch: false,
             grep: false,
+            grep_invert: false,
         })
     }
 
@@ -196,6 +232,7 @@ impl Query {
             matcher: Matcher::Literal { folded, exact },
             patch: false,
             grep: false,
+            grep_invert: false,
         }
     }
 
@@ -208,19 +245,24 @@ impl Query {
         self.patch
     }
 
-    pub fn for_grep(mut self) -> Self {
-        self.grep = true;
-        self
-    }
-
     pub fn is_grep(&self) -> bool {
         self.grep
+    }
+
+    pub fn is_inverted_grep(&self) -> bool {
+        self.grep_invert
     }
 
     pub fn saved(&self) -> Saved {
         Saved {
             pattern: self.pattern.clone(),
-            regex: matches!(self.matcher, Matcher::Regex(_)),
+            regex: matches!(
+                self.matcher,
+                Matcher::Regex {
+                    pattern_is_regex: true,
+                    ..
+                }
+            ),
         }
     }
 
@@ -229,7 +271,7 @@ impl Query {
     pub fn literal(&self) -> Option<&str> {
         match &self.matcher {
             Matcher::Literal { folded, .. } => Some(folded),
-            Matcher::Regex(_) => None,
+            Matcher::Regex { .. } => None,
         }
     }
 
@@ -238,7 +280,7 @@ impl Query {
             _ if self.pattern.is_empty() => false,
             Matcher::Literal { exact: true, .. } => text.contains(&self.pattern),
             Matcher::Literal { folded, .. } => text.to_lowercase().contains(folded),
-            Matcher::Regex(regex) => regex.is_match(text),
+            Matcher::Regex { expression, .. } => expression.is_match(text),
         }
     }
 
@@ -250,7 +292,9 @@ impl Query {
                 .map(|(start, matched)| start..start + matched.len())
                 .collect(),
             Matcher::Literal { folded, .. } => literal_ranges(text, folded),
-            Matcher::Regex(regex) => regex.find_iter(text).map(|m| m.range()).collect(),
+            Matcher::Regex { expression, .. } => {
+                expression.find_iter(text).map(|m| m.range()).collect()
+            }
         }
     }
 }
