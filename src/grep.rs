@@ -2270,8 +2270,7 @@ mod tests {
                 vec!["-E", "-e", "needle", "-F"],
                 Some(("needle", false, false)),
             ),
-            // Basic regex operators differ, so the pattern stays literal.
-            (vec![r"ne\(e\)dle"], Some((r"ne\(e\)dle", false, false))),
+            (vec![r"ne\(e\)dle"], Some(("ne(e)dle", true, false))),
         ] {
             let expected = expected.map(|(pattern, regex, ignore_case)| crate::search::Seed {
                 pattern: pattern.into(),

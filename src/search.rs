@@ -87,14 +87,12 @@ pub enum Syntax {
 }
 
 impl Syntax {
-    /// The equivalent pager search. Basic regexes treat `+?|(){}` as text
-    /// and their escaped forms as operators, so a pattern using any of them
-    /// stays literal, as do the rest only when they hold no operators.
+    /// The equivalent pager search.
     pub fn seed(self, pattern: String, ignore_case: bool) -> Seed {
-        let regex = match self {
-            Self::Extended => true,
-            Self::Fixed => false,
-            Self::Basic => !pattern.contains(['\\', '+', '?', '|', '(', ')', '{', '}']),
+        let (pattern, regex) = match self {
+            Self::Basic => (basic_to_extended(&pattern), true),
+            Self::Extended => (pattern, true),
+            Self::Fixed => (pattern, false),
         };
         Seed {
             pattern,
@@ -102,6 +100,58 @@ impl Syntax {
             ignore_case,
         }
     }
+}
+
+/// Git's basic regexes escape grouping and quantifier operators. Translate
+/// those escapes outside bracket expressions to the pager's regex syntax.
+fn basic_to_extended(pattern: &str) -> String {
+    const OPERATORS: &str = "+?|(){}";
+    let mut rest = pattern;
+    let mut translated = String::with_capacity(pattern.len());
+    while let Some(ch) = rest.chars().next() {
+        rest = &rest[ch.len_utf8()..];
+        match ch {
+            '\\' => {
+                if let Some(escaped) = rest.chars().next() {
+                    if !OPERATORS.contains(escaped) {
+                        translated.push(ch);
+                    }
+                    translated.push(escaped);
+                    rest = &rest[escaped.len_utf8()..];
+                } else {
+                    translated.push(ch);
+                }
+            }
+            '[' => {
+                translated.push(ch);
+                // A leading ] is literal, including after the negation.
+                let content = rest.strip_prefix('^').unwrap_or(rest);
+                let mut tail = content.strip_prefix(']').unwrap_or(content);
+                while let Some(index) = tail.find(['[', ']']) {
+                    let after = &tail[index..];
+                    tail = &after[1..];
+                    if after.starts_with(']') {
+                        break;
+                    }
+                    // A POSIX named class has its own closing bracket.
+                    if let Some(class) = tail.strip_prefix(':') {
+                        if let Some(end) = class.find(":]") {
+                            tail = &class[end + 2..];
+                        }
+                    }
+                }
+                translated.push_str(&rest[..rest.len() - tail.len()]);
+                rest = tail;
+            }
+            _ => {
+                if OPERATORS.contains(ch) {
+                    translated.push('\\');
+                }
+                translated.push(ch);
+            }
+        }
+    }
+    translated
 }
 
 impl Query {
