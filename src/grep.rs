@@ -2230,6 +2230,28 @@ mod tests {
     }
 
     #[test]
+    fn grep_repeats_the_pattern_using_git_configuration() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "needle[0-9]\nneedle42\n").unwrap();
+        git(&["add", "."]);
+        git(&["config", "grep.patternType", "fixed"]);
+
+        for (options, matched, unmatched) in [
+            (vec!["needle[0-9]"], "needle[0-9]", "needle42"),
+            (vec!["-E", "needle[0-9]"], "needle42", "needle[0-9]"),
+        ] {
+            let mut app = load_app(&args(&options)).unwrap();
+            let query = app.search.as_ref().unwrap();
+            assert!(query.matches(matched));
+            assert!(!query.matches(unmatched));
+            key(&mut app, KeyCode::Char('n'));
+            assert!(matches!(app.search_match, Some((Mode::Grep, _))));
+        }
+    }
+
+    #[test]
     fn grep_repeats_a_basic_regex_with_a_group() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
