@@ -2377,6 +2377,63 @@ mod tests {
     }
 
     #[test]
+    fn grep_repeats_perl_patterns_in_grep_blame_and_show() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "needle42\nNEEDLE42\nneedless\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        let pattern = "needle(?=42)";
+        let probe = git::read_command()
+            .args(["grep", "-P", "-q", pattern])
+            .output()
+            .unwrap();
+        if String::from_utf8_lossy(&probe.stderr).contains("compiled without support for") {
+            return;
+        }
+        assert!(probe.status.success(), "{probe:?}");
+
+        git(&["config", "grep.patternType", "perl"]);
+        for options in [
+            vec!["-Pi", pattern],
+            vec!["--perl-regexp", "--ignore-case", pattern],
+            vec!["-i", pattern],
+        ] {
+            let mut app = load_app(&args(&options)).unwrap();
+            key(&mut app, KeyCode::Char('n'));
+            let Some((Mode::Grep, row)) = app.search_match else {
+                panic!("expected a Perl regex match for {options:?}");
+            };
+            let view = app.grep_view.as_ref().unwrap();
+            assert!(view.line(view.rows[row]).to_string().ends_with("NEEDLE42"));
+
+            let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+            terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+            let highlighted: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .filter(|cell| cell.bg == Color::Yellow)
+                .map(|cell| cell.symbol())
+                .collect();
+            assert_eq!(highlighted, "NEEDLE");
+
+            key(&mut app, KeyCode::Char('B'));
+            assert_eq!(app.history, History::Blame);
+            key(&mut app, KeyCode::Char('n'));
+            assert_eq!(app.search_match, Some((Mode::Log, 0)));
+
+            key(&mut app, KeyCode::Enter);
+            assert_eq!(app.mode, Mode::Show);
+            key(&mut app, KeyCode::Char('n'));
+            assert!(matches!(app.search_match, Some((Mode::Show, _))));
+        }
+    }
+
+    #[test]
     fn grep_repeats_the_pattern_using_git_configuration() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
