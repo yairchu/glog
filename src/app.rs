@@ -593,13 +593,15 @@ pub struct App {
     pub show_scroll: Option<ShowScroll>,
     pub status: Option<String>,
     pub(crate) keyboard_layout_hint: Option<KeyboardLayoutHint>,
-    pub search: Option<String>,
+    pub search: Option<crate::search::Query>,
     pub search_input: Option<Input>,
     pub command_input: Option<Input>,
     /// While Tab cycles completions: all of them, and the one shown.
     completing: Option<(Vec<crate::help::Completion>, usize)>,
     prompt_candidates: crate::prompt_operands::Candidates,
     pub search_reverse: bool,
+    pub(crate) search_input_reverse: bool,
+    pub(crate) search_input_regex: bool,
     pub search_match: Option<(Mode, usize)>,
     // Several hidden gitlink lines share one visible summary row.
     show_search_location: Option<(Vec<Vec<u8>>, usize)>,
@@ -745,6 +747,8 @@ impl App {
             completing: None,
             prompt_candidates: Default::default(),
             search_reverse: false,
+            search_input_reverse: false,
+            search_input_regex: false,
             search_match: None,
             show_search_location: None,
             help: None,
@@ -5379,7 +5383,8 @@ impl App {
         self.search_input = Some(Input::default());
         self.history_index = self.histories.searches.entries.len();
         self.history_draft.reset();
-        self.search_reverse = reverse;
+        self.search_input_reverse = reverse;
+        self.search_input_regex = false;
     }
 
     pub fn recall_input(&mut self, older: bool) {
@@ -5413,8 +5418,21 @@ impl App {
     pub fn submit_search(&mut self) {
         if let Some(query) = self.search_input.take().map(String::from) {
             if !query.is_empty() {
-                self.histories.searches.record(&query);
+                let query = match crate::search::Query::compile(query, self.search_input_regex) {
+                    Ok(query) => query,
+                    Err(error) => {
+                        let error = error.to_string();
+                        let detail = error.lines().last().unwrap_or(&error);
+                        self.status = Some(format!(
+                            "Invalid regex: {}",
+                            detail.trim_start_matches("error: ")
+                        ));
+                        return;
+                    }
+                };
+                self.histories.searches.record(query.as_ref());
                 self.search = Some(query);
+                self.search_reverse = self.search_input_reverse;
                 self.search_match = None;
                 self.next_match(self.search_reverse);
             }
@@ -5472,7 +5490,7 @@ impl App {
         if self.mode != Mode::Show {
             return search.cached_scopes && self.update_search_scope_rows();
         }
-        let Some(query) = self.search.as_ref().map(|text| text.to_lowercase()) else {
+        let Some(query) = self.search.clone() else {
             return false;
         };
         // Resolving breadcrumbs spawns Git and parses sources, so a poll
@@ -5519,8 +5537,10 @@ impl App {
                                     app.scope_repository(),
                                 )
                             });
+                        // The breadcrumb prefilter only knows how to reject
+                        // files using words from a literal query.
                         let scopes =
-                            app.file_scopes(show_lines, repository.as_ref(), file, Some(&query));
+                            app.file_scopes(show_lines, repository.as_ref(), file, query.literal());
                         resolved.insert(key.clone(), scopes);
                     }
                     let row = line.source - self.nested(&line.route).show_files[file].start;
@@ -5528,7 +5548,7 @@ impl App {
                         text = header;
                     }
                 }
-                if crate::ansi::plain(text).to_lowercase().contains(&query) {
+                if query.matches(&crate::ansi::plain(text)) {
                     outcome = Some((line.route.clone(), line.source, true));
                     break;
                 }
@@ -5565,7 +5585,7 @@ impl App {
     }
 
     fn find_match(&mut self, reverse: bool) {
-        let Some(query) = self.search.as_ref().map(|s| s.to_lowercase()) else {
+        let Some(query) = self.search.clone() else {
             return;
         };
         match self.mode {
@@ -5923,7 +5943,7 @@ mod tests {
     fn log_search_wraps() {
         let mut app = App::new(vec![commit("first"), commit("needle"), commit("last")]);
         app.selected = 2;
-        app.search = Some("needle".to_owned());
+        app.search = Some("needle".into());
         app.next_match(false);
         assert_eq!(app.selected, 1);
         assert_eq!(app.search_match, Some((Mode::Log, 1)));
@@ -6176,7 +6196,7 @@ mod tests {
         app.toggle_show_file();
         assert_eq!(app.show_rows.len(), 4);
         assert_eq!(app.show_rows.last().unwrap().text, total);
-        app.search = Some("needle".to_owned());
+        app.search = Some("needle".into());
         app.next_match(false);
         assert_eq!(app.show_rows[app.show_cursor].text, "+needle");
         assert!(app

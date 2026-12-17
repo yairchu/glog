@@ -3238,7 +3238,7 @@ pub(crate) mod tests {
         app.apply_log_action(LogAction::Fold);
         assert_eq!(shown(&app), [vec![0], tail.clone()].concat());
 
-        app.search = Some(old.clone());
+        app.search = Some(old.clone().into());
         app.next_match(false);
         assert_eq!(app.selected, 5);
         assert_eq!(shown(&app), [vec![0, 3, 4, 5], tail.clone()].concat());

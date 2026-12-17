@@ -794,8 +794,8 @@ mod tests {
             .any(|(_, link)| *link == target));
         app.follow_link(&target);
         let preview = app.range_diff_view.as_mut().expect("binary file preview");
-        assert!(preview.find("89 00 11", false));
-        assert!(!preview.find("89 00 22", false));
+        assert!(preview.find(&"89 00 11".into(), false));
+        assert!(!preview.find(&"89 00 22".into(), false));
         input::handle(Event::Key(KeyEvent::from(KeyCode::Esc)), &mut app);
         assert_eq!(app.mode, Mode::Show);
         assert_eq!(app.commits[app.selected].hash, revision);
@@ -822,7 +822,7 @@ mod tests {
             line: None,
         });
         let preview = app.range_diff_view.as_mut().expect("binary file preview");
-        assert!(preview.find("73 6f 75 72 63 65 0a", false));
+        assert!(preview.find(&"73 6f 75 72 63 65 0a".into(), false));
     }
 
     #[test]
@@ -868,9 +868,9 @@ mod tests {
             line: None,
         });
         let preview = app.range_diff_view.as_mut().expect("binary file preview");
-        assert!(preview.find("ab ab ab", false));
-        assert!(preview.find("showing the first 4096 bytes.", false));
-        assert!(!preview.find("cd cd cd", false));
+        assert!(preview.find(&"ab ab ab".into(), false));
+        assert!(preview.find(&"showing the first 4096 bytes.".into(), false));
+        assert!(!preview.find(&"cd cd cd".into(), false));
     }
 
     #[test]
@@ -892,7 +892,7 @@ mod tests {
             line: None,
         });
         let preview = app.range_diff_view.as_mut().expect("binary file preview");
-        assert!(preview.find("ff fe fd fc", false));
+        assert!(preview.find(&"ff fe fd fc".into(), false));
     }
 
     #[test]
@@ -2000,7 +2000,7 @@ fi
                 .position(|row| row.text.contains("界 café"))
                 .unwrap();
             app.show_offset = app.show_row_starts[app.show_cursor] + 1;
-            app.search = Some(second[..12].to_owned());
+            app.search = Some((&second[..12]).into());
             terminal
                 .draw(|frame| crate::ui::draw(frame, &mut app))
                 .unwrap();
@@ -2069,7 +2069,7 @@ fi
             assert_eq!(app.show_cursor, origin_cursor);
             assert_eq!(app.show_offset, origin_offset);
             assert_eq!(app.pending_history, origin_pending);
-            assert_eq!(app.search.as_deref(), Some(&second[..12]));
+            assert_eq!(app.search.as_ref().map(AsRef::as_ref), Some(&second[..12]));
             assert_eq!(app.show_paths, vec!["only-third.txt"]);
             assert!(app.watch);
             assert!(!app.has_reference_back());

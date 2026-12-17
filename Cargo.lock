@@ -354,6 +354,7 @@ dependencies = [
  "mezura-core",
  "pulldown-cmark",
  "ratatui",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

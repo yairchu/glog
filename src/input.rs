@@ -126,6 +126,9 @@ fn apply(event: Event, app: &mut App) {
                 KeyCode::Enter if entering_command => app.submit_command(),
                 KeyCode::Esc => app.search_input = None,
                 KeyCode::Enter => app.submit_search(),
+                KeyCode::Char('r') if key.modifiers == KeyModifiers::CONTROL => {
+                    app.search_input_regex = !app.search_input_regex;
+                }
                 KeyCode::Up => app.recall_input(true),
                 KeyCode::Down => app.recall_input(false),
                 // Alt+Backspace can arrive as ESC followed by Ctrl+H (0x08).
@@ -1103,6 +1106,45 @@ mod tests {
     }
 
     #[test]
+    fn regex_search_repeats_in_both_directions_and_rejects_invalid_patterns() {
+        let commits = ["start", "Foo1", "foo[0-9]", "foo2"].map(|subject| {
+            let mut commit = crate::log_format::tests::commit();
+            commit.subject = subject.into();
+            commit
+        });
+        let mut app = App::new(Vec::from(commits));
+        let toggle_regex = || Event::Key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        let type_query = |app: &mut App, query: &str| {
+            for c in query.chars() {
+                handle(key(KeyCode::Char(c)), app);
+            }
+        };
+
+        handle(key(KeyCode::Char('/')), &mut app);
+        type_query(&mut app, "foo[0-9]");
+        handle(key(KeyCode::Enter), &mut app);
+        assert_eq!(app.selected, 2);
+
+        handle(key(KeyCode::Char('?')), &mut app);
+        handle(toggle_regex(), &mut app);
+        type_query(&mut app, "foo[0-9]");
+        handle(key(KeyCode::Enter), &mut app);
+        assert_eq!(app.selected, 1);
+        handle(key(KeyCode::Char('n')), &mut app);
+        assert_eq!(app.selected, 3);
+        handle(key(KeyCode::Char('N')), &mut app);
+        assert_eq!(app.selected, 1);
+
+        handle(key(KeyCode::Char('/')), &mut app);
+        handle(toggle_regex(), &mut app);
+        type_query(&mut app, "[");
+        handle(key(KeyCode::Enter), &mut app);
+        assert!(app.message().unwrap().starts_with("Invalid regex: "));
+        handle(key(KeyCode::Char('n')), &mut app);
+        assert_eq!(app.selected, 3);
+    }
+
+    #[test]
     fn search_history_can_be_recalled_edited_and_shared_between_views() {
         let mut app = App::new(Vec::new());
         handle(key(KeyCode::Char('/')), &mut app);
@@ -1114,11 +1156,11 @@ mod tests {
         handle(key(KeyCode::Char('?')), &mut app);
         handle(key(KeyCode::Up), &mut app);
         assert_eq!(app.search_query(), Some("first"));
-        assert!(app.search_reverse);
+        assert!(app.search_input_reverse);
         handle(key(KeyCode::Backspace), &mut app);
         handle(key(KeyCode::Char('!')), &mut app);
         handle(key(KeyCode::Enter), &mut app);
-        assert_eq!(app.search.as_deref(), Some("firs!"));
+        assert_eq!(app.search.as_ref().map(AsRef::as_ref), Some("firs!"));
         handle(key(KeyCode::Char('/')), &mut app);
         handle(key(KeyCode::Char('d')), &mut app);
         handle(key(KeyCode::Left), &mut app);
@@ -1169,7 +1211,7 @@ mod tests {
         let mut app = App::new(Vec::new());
         handle(key(KeyCode::Char('?')), &mut app);
         assert_eq!(app.search_query(), Some(""));
-        assert!(app.search_reverse);
+        assert!(app.search_input_reverse);
     }
 
     #[test]

@@ -146,13 +146,10 @@ impl PagerView for View {
         self.offset = self.max_offset();
         self.reveal = Some(Reveal::Cursor);
     }
-    /// Move the cursor to the next line containing the lowercase `query`.
-    fn find(&mut self, query: &str, reverse: bool) -> bool {
+    /// Move the cursor to the next line matching `query`.
+    fn find(&mut self, query: &crate::search::Query, reverse: bool) -> bool {
         for index in crate::pager::search_order(self.lines.len(), self.cursor, reverse) {
-            if ansi::plain(&self.lines[index])
-                .to_lowercase()
-                .contains(query)
-            {
+            if query.matches(&ansi::plain(&self.lines[index])) {
                 self.cursor = index;
                 self.reveal = Some(Reveal::Search);
                 return true;
@@ -164,7 +161,7 @@ impl PagerView for View {
         &mut self,
         frame: &mut Frame,
         mut area: Rect,
-        query: Option<&str>,
+        query: Option<&crate::search::Query>,
         current: Option<usize>,
     ) {
         if let Some(heading) = &self.heading {

@@ -1095,7 +1095,7 @@ mod tests {
         assert_eq!(app.show_cursor, 2);
         assert_eq!(app.show_offset, 1);
         assert_eq!(app.log_offset, 3);
-        assert_eq!(app.search.as_deref(), Some("base"));
+        assert_eq!(app.search.as_ref().map(AsRef::as_ref), Some("base"));
         press(&mut app, KeyCode::Backspace);
         assert_eq!(app.history, History::Branches);
 

@@ -511,14 +511,14 @@ impl LogFormat {
         self.row(commit, None).text()
     }
 
-    /// Whether a lowercase query matches the row's text, as laid out in
+    /// Whether a query matches the row's text, as laid out in
     /// columns or not, or the full values of any it shows shortened. Search
     /// leaves out the padding, which depends on the rows on screen.
     pub fn matches(
         &self,
         commit: &Commit,
         fixup: Option<&crate::fixups::Label>,
-        query: &str,
+        query: &crate::search::Query,
         in_columns: bool,
     ) -> bool {
         let columns = in_columns.then(|| Columns {
@@ -552,8 +552,8 @@ impl Row {
             .collect()
     }
 
-    /// Whether a lowercase query matches the row as drawn or what it stands for.
-    pub fn matches(&self, query: &str) -> bool {
+    /// Whether a query matches the row as drawn or what it stands for.
+    pub fn matches(&self, query: &crate::search::Query) -> bool {
         self.stand_ins.matches(&self.text(), query)
     }
 }

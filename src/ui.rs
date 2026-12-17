@@ -206,7 +206,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 .map(|(_, index)| index);
             let search = app.search.clone();
             if let Some(view) = app.pager_view() {
-                view.draw(frame, chunks[1], search.as_deref(), current);
+                view.draw(frame, chunks[1], search.as_ref(), current);
             }
         }
         Mode::Log => draw_log(frame, app, chunks[1]),
@@ -231,8 +231,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         return;
     }
     if let Some(input) = &app.search_input {
-        let prefix = if app.search_reverse { "?" } else { "/" };
-        draw_input_prompt(frame, chunks[2], input, prefix, "");
+        let prefix = match (app.search_input_reverse, app.search_input_regex) {
+            (false, false) => "/",
+            (true, false) => "?",
+            (false, true) => "/[regex] ",
+            (true, true) => "?[regex] ",
+        };
+        draw_input_prompt(frame, chunks[2], input, prefix, "Ctrl-R toggles regex");
         return;
     }
     if let Some(activity) = app.activity.text().filter(|_| activity_in_footer) {
@@ -1133,7 +1138,10 @@ const HELP_ROWS: &[HelpRow] = &[
     // Status has no search.
     (
         "/, ?",
-        &[(on(EVERY_VIEW, LIST | SHOW), "search forward / backward")],
+        &[(
+            on(EVERY_VIEW, LIST | SHOW),
+            "search forward / backward (Ctrl-R toggles regex in prompt)",
+        )],
     ),
     (
         "n, N",
@@ -1645,7 +1653,7 @@ fn draw_wrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut cursor = blame_cursor(app);
     let reveal_search = std::mem::take(&mut app.blame_wrap.reveal_search);
     let match_row = |app: &App, first_visible| {
-        let query = app.search.as_deref()?;
+        let query = app.search.as_ref()?;
         let (line, _) = blame_line(app, app.selected, first_visible);
         let height = paragraph(line.clone(), true, 0, 0).line_count(area.width);
         wrapped_match_rows(&line, query, area.width, height).map(|rows| rows.start)
@@ -1801,7 +1809,7 @@ fn draw_unwrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
             if reveal {
                 // Blame source text is already expanded for display.
                 let text = line_text(&body);
-                matched = app.search.as_deref().and_then(|query| {
+                matched = app.search.as_ref().and_then(|query| {
                     first_match(&text, query).map(|bytes| {
                         Span::raw(&text[..bytes.start]).width()
                             ..Span::raw(&text[..bytes.end]).width()
@@ -2342,7 +2350,7 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
     let request = app.show_scroll.take();
     let matched_rows = if app.show_wrap && matches!(request, Some(ShowScroll::Search)) {
         cursor_line.as_ref().and_then(|line| {
-            app.search.as_deref().and_then(|query| {
+            app.search.as_ref().and_then(|query| {
                 wrapped_match_rows(line, query, area.width, cursor_end - cursor_start)
             })
         })
@@ -2394,7 +2402,7 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
         let bytes = match request {
             Some(ShowScroll::Search) => app
                 .search
-                .as_deref()
+                .as_ref()
                 .and_then(|query| first_match(&text, query)),
             Some(ShowScroll::Cursor) if app.on_summary_path() => {
                 focused_path_range(app, app.show_cursor)
@@ -2739,7 +2747,7 @@ pub(crate) fn summary_line(text: &str) -> Line<'static> {
 // Probe in small chunks so a long minified line does not allocate a huge buffer.
 pub(crate) fn wrapped_match_rows(
     line: &Line<'_>,
-    query: &str,
+    query: &crate::search::Query,
     width: u16,
     height: usize,
 ) -> Option<std::ops::Range<usize>> {
@@ -2842,22 +2850,22 @@ impl StandIns {
     }
 
     /// Whether a lowercase query matches the drawn text or a text it stands for.
-    pub fn matches(&self, drawn: &str, query: &str) -> bool {
-        drawn.to_lowercase().contains(query)
-            || self
-                .0
-                .iter()
-                .any(|(_, text)| text.to_lowercase().contains(query))
+    pub fn matches(&self, drawn: &str, query: &crate::search::Query) -> bool {
+        query.matches(drawn) || self.0.iter().any(|(_, text)| query.matches(text))
     }
 
     /// Mark a range whole when its text matches, as part may be hidden, then
     /// the visible matches.
-    pub fn highlight(self, line: Line<'static>, query: &str, current: bool) -> Line<'static> {
-        let folded = query.to_lowercase();
+    pub fn highlight(
+        self,
+        line: Line<'static>,
+        query: &crate::search::Query,
+        current: bool,
+    ) -> Line<'static> {
         let hidden_matches: Vec<_> = self
             .0
             .into_iter()
-            .filter(|(_, text)| !query.is_empty() && text.to_lowercase().contains(&folded))
+            .filter(|(_, text)| query.matches(text))
             .map(|(range, _)| (range, match_style(current)))
             .collect();
         highlight_matches(ansi::style_ranges(line, hidden_matches), query, current)
@@ -2878,11 +2886,12 @@ fn placed_links(
     })
 }
 
-pub(crate) fn highlight_matches(line: Line<'static>, query: &str, current: bool) -> Line<'static> {
-    if query.is_empty() {
-        return line;
-    }
-    let ranges = match_ranges(&line_text(&line), query);
+pub(crate) fn highlight_matches(
+    line: Line<'static>,
+    query: &crate::search::Query,
+    current: bool,
+) -> Line<'static> {
+    let ranges = query.ranges(&line_text(&line));
     if ranges.is_empty() {
         return line;
     }
@@ -2890,42 +2899,12 @@ pub(crate) fn highlight_matches(line: Line<'static>, query: &str, current: bool)
     ansi::style_ranges(line, ranges.into_iter().map(|range| (range, highlight)))
 }
 
-/// The byte ranges of case-insensitive matches in the original text.
-fn match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
-    if query.is_empty() {
-        return Vec::new();
-    }
-    let folded_text = text.to_lowercase();
-    let folded_query = query.to_lowercase();
-    let mut matches = folded_text.match_indices(&folded_query).peekable();
-    if text.is_ascii() || matches.peek().is_none() {
-        return matches
-            .map(|(start, matched)| start..start + matched.len())
-            .collect();
-    }
-
-    // Lowercasing can expand or shrink individual characters. Map each
-    // lowered boundary back to the source, including matches inside expansions.
-    let mut boundaries = Vec::new();
-    let mut folded_offset = 0;
-    for (offset, ch) in text.char_indices() {
-        boundaries.push((folded_offset, offset));
-        folded_offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
-    }
-    boundaries.push((folded_offset, text.len()));
-    matches
-        .map(|(start, matched)| {
-            let end = start + matched.len();
-            let first = boundaries.partition_point(|&(folded, _)| folded <= start) - 1;
-            let after = boundaries.partition_point(|&(folded, _)| folded < end);
-            boundaries[first].1..boundaries[after].1
-        })
-        .collect()
-}
-
 /// Search navigation selects a logical line; views reveal its first occurrence.
-fn first_match(text: &str, query: &str) -> Option<std::ops::Range<usize>> {
-    match_ranges(text, query).into_iter().next()
+fn first_match(text: &str, query: &crate::search::Query) -> Option<std::ops::Range<usize>> {
+    query
+        .ranges(text)
+        .into_iter()
+        .find(|range| !range.is_empty())
 }
 
 fn match_style(current: bool) -> Style {
@@ -4536,7 +4515,7 @@ mod tests {
         press(KeyCode::Char('e'), KeyModifiers::CONTROL, &mut app);
         press(KeyCode::Char('!'), KeyModifiers::NONE, &mut app);
         press(KeyCode::Enter, KeyModifiers::NONE, &mut app);
-        assert_eq!(app.search.as_deref(), Some("界xbcde!"));
+        assert_eq!(app.search.as_ref().map(AsRef::as_ref), Some("界xbcde!"));
     }
 
     #[test]
@@ -4876,7 +4855,7 @@ mod tests {
         app.ensure_show_rows();
         app.show_cursor = 1;
         app.show_offset = 1;
-        app.search = Some("needle".to_owned());
+        app.search = Some("needle".into());
         app.search_match = Some((Mode::Show, 1));
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
 
@@ -4986,7 +4965,7 @@ mod tests {
                 target: target.clone(),
             }],
         );
-        app.search = Some("link".to_owned());
+        app.search = Some("link".into());
         app.search_match = Some((Mode::Show, 1));
         app.show_cursor = 1;
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -5008,7 +4987,7 @@ mod tests {
         let mut app = App::new(Vec::new());
         app.mode = Mode::Show;
         app.show_text = "\x1b[48;2;0;48;0m+added".to_owned();
-        app.search = Some("added".to_owned());
+        app.search = Some("added".into());
         app.search_match = Some((Mode::Show, 0));
 
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -5030,7 +5009,7 @@ mod tests {
             Span::styled("dle", Style::default().fg(Color::Blue)),
         ]);
 
-        let highlighted = highlight_matches(line, "needle", true);
+        let highlighted = highlight_matches(line, &"needle".into(), true);
 
         assert_eq!(highlighted.spans.len(), 2);
         assert!(highlighted
@@ -5043,7 +5022,7 @@ mod tests {
 
     #[test]
     fn non_current_search_matches_are_secondary() {
-        let highlighted = highlight_matches(Line::from("needle"), "needle", false);
+        let highlighted = highlight_matches(Line::from("needle"), &"needle".into(), false);
 
         assert_eq!(highlighted.spans[0].style.fg, Some(Color::LightYellow));
         assert_eq!(highlighted.spans[0].style.bg, None);
@@ -5247,6 +5226,27 @@ mod show_wrapping_tests {
         );
     }
     #[test]
+    fn regex_search_reveals_and_highlights_the_matching_text_in_show() {
+        let mut terminal = Terminal::new(TestBackend::new(14, 6)).unwrap();
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Show;
+        app.show_text = "start\nabcdefghijklmno Élan42 tail\nend".into();
+        app.ensure_show_rows();
+        app.search = Some(crate::search::Query::compile(r"élan\d+".into(), true).unwrap());
+        app.next_match(false);
+        assert_eq!(app.show_cursor, 1);
+
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let highlighted: String = (1..5)
+            .flat_map(|y| (0..14).map(move |x| &buffer[(x, y)]))
+            .filter(|cell| cell.bg == Color::Yellow)
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(highlighted, "Élan42");
+    }
+
+    #[test]
     fn repeated_search_reveals_match_after_wrapped_lines() {
         let mut terminal = Terminal::new(TestBackend::new(10, 6)).unwrap();
         let mut app = App::new(Vec::new());
@@ -5254,7 +5254,7 @@ mod show_wrapping_tests {
         app.show_text =
             "needle 0\nabcdefghijklmno\nabcdefghijklmno\nneedle 3\nfour\nfive\nsix".to_owned();
         app.ensure_show_rows();
-        app.search = Some("needle".to_owned());
+        app.search = Some("needle".into());
         app.search_match = Some((Mode::Show, 0));
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         app.repeat_search(false);
@@ -5634,7 +5634,7 @@ mod release_review_tests {
             app.mode = Mode::Show;
             app.show_text = format!("start\n{prefix}needle\nafter");
             terminal.draw(|frame| draw(frame, &mut app)).unwrap();
-            app.search = Some("needle".to_owned());
+            app.search = Some("needle".into());
             app.repeat_search(false);
             terminal.draw(|frame| draw(frame, &mut app)).unwrap();
             assert!(

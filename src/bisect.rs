@@ -1457,7 +1457,7 @@ mod tests {
         assert!(git::load_log(&["-1".into(), tip.clone()]).unwrap()[0]
             .decorations
             .contains("HEAD -> main"));
-        assert!(app.log_format.matches(top, None, "culprit", true));
+        assert!(app.log_format.matches(top, None, &"culprit".into(), true));
         let mut terminal = Terminal::new(TestBackend::new(220, 24)).unwrap();
         terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
         let mut aligned = None;

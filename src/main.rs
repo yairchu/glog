@@ -32,6 +32,7 @@ mod path_groups;
 mod prompt_history;
 mod prompt_operands;
 mod range_diff;
+mod search;
 mod stash;
 mod status;
 mod summary_paths;

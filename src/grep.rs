@@ -703,7 +703,7 @@ fn grep_app(view: View, query: Option<String>) -> App {
     app.history = History::Grep;
     app.set_repository(view.repository.clone());
     app.grep_view = Some(view);
-    app.search = query;
+    app.search = query.map(Into::into);
     app
 }
 
@@ -1456,9 +1456,9 @@ impl View {
     fn line(&self, row: Row) -> Line<'static> {
         self.line_with_filename(row, false).0
     }
-    /// Whether a lowercase query matches a row, including the path its hits
+    /// Whether a query matches a row, including the path its hits
     /// share, wherever the hit is drawn.
-    fn matches(&self, row: Row, query: &str) -> bool {
+    fn matches(&self, row: Row, query: &crate::search::Query) -> bool {
         let (line, _, stand_ins) = self.line_with_filename(row, false);
         stand_ins.matches(&line.to_string(), query)
     }
@@ -1766,7 +1766,7 @@ impl PagerView for View {
         self.reveal_path = self.path_pan == 0;
         self.cursor = self.rows.len().saturating_sub(1);
     }
-    fn find(&mut self, query: &str, reverse: bool) -> bool {
+    fn find(&mut self, query: &crate::search::Query, reverse: bool) -> bool {
         let rows = self.visible_rows(true);
         // Search skips group headers. A selected header sits just before
         // its first descendant, so a forward search includes that row.
@@ -1810,7 +1810,13 @@ impl PagerView for View {
         }
         false
     }
-    fn draw(&mut self, frame: &mut Frame, area: Rect, query: Option<&str>, current: Option<usize>) {
+    fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        query: Option<&crate::search::Query>,
+        current: Option<usize>,
+    ) {
         self.buttons.clear();
         self.fold_buttons.clear();
         let mut controls = vec![("[T all] ".to_owned(), Action::Reset, false)];
@@ -2110,7 +2116,7 @@ mod tests {
             view.line(view.rows[view.cursor]).to_string(),
             "  nested/ (1 file)"
         );
-        assert!(view.find("src/nested/a.txt", false));
+        assert!(view.find(&"src/nested/a.txt".into(), false));
         assert_eq!(
             view.line(view.rows[view.cursor]).to_string(),
             "  nested/a.txt"
@@ -2162,7 +2168,7 @@ mod tests {
         let view = app.grep_view.as_mut().unwrap();
         let paths: Vec<_> = view.files.iter().map(|file| file.path.as_slice()).collect();
         assert_eq!(paths, [b"src/one space.txt".as_slice(), b"src/two.txt"]);
-        assert!(view.find("one space", false));
+        assert!(view.find(&"one space".into(), false));
         key(&mut app, KeyCode::Char('H'));
         assert_eq!(app.mode, Mode::Log);
         assert_eq!(app.commits.len(), 1);
@@ -2221,7 +2227,11 @@ mod tests {
             (vec!["-e", "needle", "-e", "between"], None),
         ] {
             assert_eq!(
-                load_app(&args(&options)).unwrap().search.as_deref(),
+                load_app(&args(&options))
+                    .unwrap()
+                    .search
+                    .as_ref()
+                    .map(AsRef::as_ref),
                 expected
             );
         }
@@ -2233,7 +2243,7 @@ mod tests {
         app.search_reverse = true;
         key(&mut app, KeyCode::Char('B'));
         assert_eq!(app.history, History::Blame);
-        assert_eq!(app.search.as_deref(), Some("needle"));
+        assert_eq!(app.search.as_ref().map(AsRef::as_ref), Some("needle"));
         assert!(app.search_reverse);
         assert_eq!(app.selected, 0);
         key(&mut app, KeyCode::Char('N'));
@@ -2471,12 +2481,12 @@ mod tests {
             !has_hit(&view, 0),
             "filter reset does not expand folded files"
         );
-        assert!(view.find("needle two", false));
+        assert!(view.find(&"needle two".into(), false));
         assert!(matches!(
             view.nodes[view.rows[view.cursor].node].kind,
             Kind::Match { file: 0, hit: 1 }
         ));
-        assert!(view.find("needle one", true));
+        assert!(view.find(&"needle one".into(), true));
     }
 
     #[test]
@@ -3046,7 +3056,7 @@ mod tests {
         .unwrap();
         let mut terminal = Terminal::new(TestBackend::new(60, 5)).unwrap();
         terminal
-            .draw(|frame| view.draw(frame, frame.area(), Some("needle"), None))
+            .draw(|frame| view.draw(frame, frame.area(), Some(&"needle".into()), None))
             .unwrap();
         let marked: String = (0..60)
             .filter_map(|x| {
@@ -3057,7 +3067,7 @@ mod tests {
             })
             .collect();
         assert_eq!(marked, "needle");
-        assert!(view.matches(view.rows[1], "needle.ts"));
+        assert!(view.matches(view.rows[1], &"needle.ts".into()));
     }
 
     #[test]
@@ -3071,7 +3081,7 @@ mod tests {
         .unwrap();
         let mut terminal = Terminal::new(TestBackend::new(12, 5)).unwrap();
         terminal
-            .draw(|frame| view.draw(frame, frame.area(), Some("a.rs"), Some(0)))
+            .draw(|frame| view.draw(frame, frame.area(), Some(&"a.rs".into()), Some(0)))
             .unwrap();
         assert!(view.horizontal > 0);
         let highlighted: String = (0..12)
@@ -3162,7 +3172,7 @@ mod tests {
         );
         view.click(button.x, button.y);
         assert_eq!(view.rows.len(), 1);
-        assert!(view.find("界/sub/b.rs", false));
+        assert!(view.find(&"界/sub/b.rs".into(), false));
         assert!(matches!(
             view.nodes[view.rows[view.cursor].node].kind,
             Kind::Match { file: 1, hit: 0 }
@@ -3283,7 +3293,7 @@ mod tests {
         view.toggle_fold(folder);
         view.rebuild();
         select(&mut view, |kind| matches!(kind, Kind::Directory(_)));
-        assert!(view.find("alpha", true));
+        assert!(view.find(&"alpha".into(), true));
         assert_eq!(found(&view), (0, 0), "backward from the folder");
         view.collapsed.clear();
         let file = view
@@ -3294,7 +3304,7 @@ mod tests {
         view.toggle_fold(file);
         view.rebuild();
         select(&mut view, |kind| matches!(kind, Kind::File(1)));
-        assert!(view.find("alpha", false));
+        assert!(view.find(&"alpha".into(), false));
         assert_eq!(found(&view), (1, 0), "forward into the file");
     }
 
@@ -3312,7 +3322,7 @@ mod tests {
             ref kind => panic!("{kind:?}"),
         };
         select(&mut view, |kind| matches!(kind, Kind::Match { hit: 0, .. }));
-        assert!(view.find("a.rs", false));
+        assert!(view.find(&"a.rs".into(), false));
         assert_eq!(found(&view), (0, 1), "the cursor row shows the path");
     }
 

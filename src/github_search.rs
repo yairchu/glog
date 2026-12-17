@@ -750,7 +750,7 @@ mod tests {
     fn fragments_locate_matches_in_crlf_files() {
         let mut app = app_from_json(&results()).unwrap();
         let view = app.grep_view.as_mut().unwrap();
-        assert!(view.find("café", false));
+        assert!(view.find(&"café".into(), false));
         let target = view.github_target().unwrap();
         let crlf = CONTENTS.replace('\n', "\r\n");
         assert_eq!(target.location.in_file(&crlf), Some(3));
@@ -761,15 +761,15 @@ mod tests {
         let mut app = app_from_json(&results()).unwrap();
         let view = app.grep_view.as_mut().unwrap();
         assert_eq!(view.match_count(), 3);
-        assert!(view.find("café", false));
+        assert!(view.find(&"café".into(), false));
         let target = view.github_target().unwrap();
         assert_eq!(target.location.line(), None);
         assert_eq!(target.location.in_file(CONTENTS), Some(3));
         assert_eq!(target.location.in_file(&CONTENTS.repeat(2)), None);
-        assert!(view.find("needle tail", false));
+        assert!(view.find(&"needle tail".into(), false));
         let target = view.github_target().unwrap();
         assert_eq!(target.location.in_file(CONTENTS), Some(4));
-        assert!(view.find("(file match)", false));
+        assert!(view.find(&"(file match)".into(), false));
         let target = view.github_target().unwrap();
         assert_eq!(target.file.repository.name, "owner/two");
         assert_eq!(target.location.in_file(CONTENTS), None);
@@ -801,10 +801,10 @@ mod tests {
         let mut app = app_from_json(&output).unwrap();
         let view = app.grep_view.as_mut().unwrap();
         assert_eq!(view.match_count(), 2);
-        assert!(view.find("(file match)", false));
+        assert!(view.find(&"(file match)".into(), false));
         let names: Vec<_> = std::iter::from_fn(|| {
             let name = view.github_target()?.file.repository.name.clone();
-            view.find("(file match)", false);
+            view.find(&"(file match)".into(), false);
             Some(name)
         })
         .take(2)

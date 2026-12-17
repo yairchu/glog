@@ -14,9 +14,15 @@ pub trait PagerView {
     fn wheel(&mut self, delta: isize);
     fn top(&mut self);
     fn bottom(&mut self);
-    /// Move the cursor to the next line containing the lowercase `query`.
-    fn find(&mut self, query: &str, reverse: bool) -> bool;
-    fn draw(&mut self, frame: &mut Frame, area: Rect, query: Option<&str>, current: Option<usize>);
+    /// Move the cursor to the next line matching `query`.
+    fn find(&mut self, query: &crate::search::Query, reverse: bool) -> bool;
+    fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        query: Option<&crate::search::Query>,
+        current: Option<usize>,
+    );
 }
 
 /// Horizontal position in an unwrapped text viewport.
