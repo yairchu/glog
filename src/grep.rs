@@ -45,7 +45,7 @@ impl Hit {
     pub(crate) fn new(location: Location, text: &str) -> Self {
         Self {
             location,
-            text: ansi::normalized_line(text),
+            text: ansi::parse_line(text),
         }
     }
 
@@ -187,6 +187,7 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
     let mut output = Vec::new();
     let mut sources = vec![Source::Worktree];
     let mut has_pattern = false;
+    let mut has_negation = false;
     let mut query = None;
     let mut syntax = None;
     let mut ignore_case = false;
@@ -205,8 +206,9 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                 "--max-depth" | "--max-count" | "--threads" => takes_value = !arg.contains('='),
                 "--cached" => sources[0] = Source::Index,
                 "--untracked" | "--exclude-standard" | "--no-exclude-standard" |
-                "--recursive" | "--no-recursive" | "--all-match" | "--and" | "--or" | "--not" |
+                "--recursive" | "--no-recursive" | "--all-match" | "--and" | "--or" |
                 "--line-number" | "--null" | "--full-name" => {}
+                "--not" => has_negation = true,
                 "--extended-regexp" => syntax = Some(crate::search::Syntax::Extended),
                 "--perl-regexp" => syntax = Some(crate::search::Syntax::Perl),
                 "--basic-regexp" => syntax = Some(crate::search::Syntax::Basic),
@@ -327,7 +329,7 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
         whole_word,
         invert,
         // As in Git, the last syntax option applies to every pattern.
-        query: query.map(|pattern| {
+        query: query.filter(|_| !has_negation).map(|pattern| {
             syntax
                 .unwrap_or_else(configured_syntax)
                 .seed(pattern, ignore_case)
@@ -2455,6 +2457,45 @@ mod tests {
             key(&mut app, KeyCode::Char('n'));
             assert!(matches!(app.search_match, Some((Mode::Grep, _))));
         }
+    }
+
+    #[test]
+    fn grep_repeats_matches_on_whitespace_only_lines() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "  \ntext\n   \n").unwrap();
+        git(&["add", "."]);
+
+        let mut app = load_app(&args(&["-E", "^ +$"])).unwrap();
+        select(app.grep_view.as_mut().unwrap(), |kind| {
+            matches!(kind, Kind::Match { hit: 0, .. })
+        });
+        for (repeat, expected) in [('n', 3), ('n', 1), ('N', 3)] {
+            key(&mut app, KeyCode::Char(repeat));
+            let (mode, index) = app.search_match.expect("repeat should find a match");
+            assert_eq!(mode, Mode::Grep);
+            let view = app.grep_view.as_ref().unwrap();
+            assert!(matches!(
+                view.hit(view.rows[index]).unwrap().location,
+                Location::Line(line) if line == expected
+            ));
+        }
+    }
+
+    #[test]
+    fn grep_with_not_displays_results_without_seeding_a_search() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "needle\nbetween\n").unwrap();
+        git(&["add", "."]);
+
+        let app = load_app(&args(&["--not", "-e", "needle"])).unwrap();
+        assert!(app.search.is_none());
+        let view = app.grep_view.unwrap();
+        assert_eq!(view.files[0].hits.len(), 1);
+        assert!(matches!(view.files[0].hits[0].location, Location::Line(2)));
     }
 
     #[test]
