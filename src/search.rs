@@ -14,10 +14,61 @@ enum Matcher {
 }
 
 /// A search as kept in history, so recalling it restores its kind.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Saved {
     pub pattern: String,
     pub regex: bool,
+}
+
+impl Saved {
+    pub fn literal(pattern: impl Into<String>) -> Self {
+        Self {
+            pattern: pattern.into(),
+            regex: false,
+        }
+    }
+
+    pub fn regex(pattern: impl Into<String>) -> Self {
+        Self {
+            pattern: pattern.into(),
+            regex: true,
+        }
+    }
+
+    /// The search a command's own pattern seeds, unless the pager can't
+    /// represent it.
+    pub fn seed(self) -> Option<Query> {
+        if self.pattern.is_empty() || self.pattern.contains('\n') {
+            return None;
+        }
+        Query::compile(self.pattern, self.regex).ok()
+    }
+}
+
+/// How Git reads a pattern.
+#[derive(Clone, Copy, Default)]
+pub enum Syntax {
+    #[default]
+    Basic,
+    Extended,
+    Fixed,
+}
+
+impl Syntax {
+    /// The equivalent pager search. Basic regexes treat `+?|(){}` as text
+    /// and their escaped forms as operators, so a pattern using any of them
+    /// stays literal, as do the rest only when they hold no operators.
+    pub fn search(self, pattern: impl Into<String>) -> Saved {
+        let pattern = pattern.into();
+        match self {
+            Self::Extended => Saved::regex(pattern),
+            Self::Fixed => Saved::literal(pattern),
+            Self::Basic if pattern.contains(['\\', '+', '?', '|', '(', ')', '{', '}']) => {
+                Saved::literal(pattern)
+            }
+            Self::Basic => Saved::regex(pattern),
+        }
+    }
 }
 
 /// Starts saved regex entries. Unlike a suffix or escape sequence, it can't

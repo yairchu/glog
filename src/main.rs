@@ -207,7 +207,7 @@ fn launch(
         return Err("Set color-moved options when starting glog".into());
     }
     let command_args = command_args.as_slice();
-    let (log_format, log_options, git_args) = if command == Command::Log {
+    let (log_format, mut log_options, git_args) = if command == Command::Log {
         log_format::parse_args(command_args)?
     } else {
         (
@@ -268,6 +268,9 @@ fn launch(
     }
 
     app.exit_on_esc = exit_on_esc || log_options.exit_on_esc;
+    if let Some(query) = log_options.search.take().and_then(search::Saved::seed) {
+        app.search = Some(query);
+    }
     initialize_log_filters(&mut app, log_options);
 
     if command == Command::Log {
@@ -647,6 +650,22 @@ mod tests {
         // Other prompts, including log arguments that mention help, run.
         assert_eq!(help("log help"), None);
         assert_eq!(help("grep help"), None);
+    }
+
+    #[test]
+    fn log_pickaxe_seeds_the_search() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "needle42\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+        let cancel = git::Cancel::default();
+        let app = prompt_command("log -G 'needle[0-9]+'", None, &cancel).unwrap();
+        let search = app.search.as_ref().unwrap();
+        assert!(search.saved().regex);
+        assert!(search.matches("+needle42"));
     }
 
     #[test]

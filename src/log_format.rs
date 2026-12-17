@@ -859,6 +859,8 @@ pub struct LogOptions {
     pub hide_merges: bool,
     pub hidden_types: std::collections::BTreeSet<String>,
     pub watch: bool,
+    /// What `-G` or `-S` looks for in patches.
+    pub search: Option<crate::search::Saved>,
 }
 
 /// Git consumes the following argument verbatim as a search pattern.
@@ -874,17 +876,22 @@ pub fn parse_args(args: &[String]) -> Result<(LogFormat, LogOptions, Vec<String>
     let mut format = LogFormat::default();
     let mut git_args = Vec::new();
     let mut options = LogOptions::default();
+    // Each `-G` or `-S` pattern, and whether it is a regex.
+    let mut pickaxes = Vec::new();
+    let mut pickaxe_regex = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         // Git consumes the next argument as a pattern even when it looks like
         // a display flag or the pathspec separator.
         if takes_pattern(arg) {
+            let pattern = args
+                .next()
+                .ok_or_else(|| format!("{arg} requires a pattern"))?;
+            if arg == "-G" || arg == "-S" {
+                pickaxes.push((arg == "-G", pattern.clone()));
+            }
             git_args.push(arg.clone());
-            git_args.push(
-                args.next()
-                    .ok_or_else(|| format!("{arg} requires a pattern"))?
-                    .clone(),
-            );
+            git_args.push(pattern.clone());
             continue;
         }
         if arg == "--" {
@@ -942,8 +949,21 @@ pub fn parse_args(args: &[String]) -> Result<(LogFormat, LogOptions, Vec<String>
         } else if arg == "--no-graph" {
             return Err("--no-graph is not supported; glog always draws the graph".into());
         } else {
+            if let Some(pattern) = arg.strip_prefix("-G") {
+                pickaxes.push((true, pattern.to_owned()));
+            } else if let Some(pattern) = arg.strip_prefix("-S") {
+                pickaxes.push((false, pattern.to_owned()));
+            }
+            pickaxe_regex |= arg == "--pickaxe-regex";
             git_args.push(arg.clone());
         }
+    }
+    // Git reads `-G` and `--pickaxe-regex` patterns as extended regexes.
+    if let [(regex, pattern)] = pickaxes.as_slice() {
+        options.search = Some(crate::search::Saved {
+            pattern: pattern.clone(),
+            regex: *regex || pickaxe_regex,
+        });
     }
     Ok((format, options, git_args))
 }
@@ -1221,6 +1241,27 @@ pub(crate) mod tests {
                 .spans(&c)
                 .iter()
                 .all(|span| { span.style.fg != Some(Color::LightBlue) }));
+        }
+    }
+
+    #[test]
+    fn pickaxe_patterns_become_the_search() {
+        for (args, expected) in [
+            (vec!["-G", "a+b"], Some(("a+b", true))),
+            (vec!["-Ga+b", "--", "-Sx"], Some(("a+b", true))),
+            (vec!["-S", "a+b"], Some(("a+b", false))),
+            (vec!["-Sa+b", "--pickaxe-regex"], Some(("a+b", true))),
+            (vec!["--grep", "-Gx", "-S", "a"], Some(("a", false))),
+            (vec!["-G", "a", "-G", "b"], None),
+        ] {
+            let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+            let (_, options, git) = parse_args(&args).unwrap();
+            assert_eq!(git, args);
+            let expected = expected.map(|(pattern, regex)| crate::search::Saved {
+                pattern: pattern.into(),
+                regex,
+            });
+            assert_eq!(options.search, expected, "{args:?}");
         }
     }
 
