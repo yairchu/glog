@@ -2371,10 +2371,11 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
         .saturating_sub(height);
     let request = app.show_scroll.take();
     let matched_rows = if app.show_wrap && matches!(request, Some(ShowScroll::Search)) {
-        cursor_line.as_ref().and_then(|line| {
-            app.search.as_ref().and_then(|query| {
-                wrapped_match_rows(line, query, area.width, cursor_end - cursor_start)
-            })
+        app.search.as_ref().and_then(|query| {
+            let offset = app.show_search_offset(app.show_cursor, query)?;
+            let text = line_text(&show_row_line(app.show_rows.get(app.show_cursor)?));
+            let range = first_match_at(&text, query, offset)?;
+            wrapped_range_rows(text, range, area.width, cursor_end - cursor_start)
         })
     } else {
         None
@@ -2422,10 +2423,10 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
         // like them on screen.
         let text = line_text(&show_row_line(&app.show_rows[app.show_cursor]));
         let bytes = match request {
-            Some(ShowScroll::Search) => app
-                .search
-                .as_ref()
-                .and_then(|query| first_match(&text, query)),
+            Some(ShowScroll::Search) => app.search.as_ref().and_then(|query| {
+                let offset = app.show_search_offset(app.show_cursor, query)?;
+                first_match_at(&text, query, offset)
+            }),
             Some(ShowScroll::Cursor) if app.on_summary_path() => {
                 focused_path_range(app, app.show_cursor)
             }
@@ -2664,8 +2665,10 @@ fn drawn_show_line(app: &App, index: usize, selected: bool) -> (Line<'static>, C
         .and_then(|span| span.style.bg)
         .unwrap_or(Color::DarkGray);
     if let Some(query) = &app.search {
-        let current = app.search_match == Some((Mode::Show, index));
-        line = highlight_matches(line, query, current);
+        if let Some(offset) = app.show_search_offset(index, query) {
+            let current = app.search_match == Some((Mode::Show, index));
+            line = highlight_matches_at(line, query, current, offset);
+        }
     }
     // Path focus belongs to the logical summary row, even when its component
     // wraps beyond the screen row carrying the cursor background.
@@ -2773,13 +2776,22 @@ pub(crate) fn wrapped_match_rows(
     width: u16,
     height: usize,
 ) -> Option<std::ops::Range<usize>> {
+    let text = line_text(line);
+    let range = first_match(&text, query)?;
+    wrapped_range_rows(text, range, width, height)
+}
+
+fn wrapped_range_rows(
+    text: String,
+    range: std::ops::Range<usize>,
+    width: u16,
+    height: usize,
+) -> Option<std::ops::Range<usize>> {
     use ratatui::{buffer::Buffer, widgets::Widget};
 
     if width == 0 {
         return None;
     }
-    let text = line_text(line);
-    let range = first_match(&text, query)?;
     let marker = Style::default().bg(Color::Yellow);
     let mut marked = ansi::style_ranges(Line::raw(text), std::iter::once((range, marker)));
     marked.spans = ansi::display_spans(marked.spans);
@@ -2913,12 +2925,29 @@ pub(crate) fn highlight_matches(
     query: &crate::search::Query,
     current: bool,
 ) -> Line<'static> {
-    let ranges = query.ranges(&line_text(&line));
+    highlight_matches_at(line, query, current, 0)
+}
+
+pub(crate) fn highlight_matches_at(
+    line: Line<'static>,
+    query: &crate::search::Query,
+    current: bool,
+    offset: usize,
+) -> Line<'static> {
+    let text = line_text(&line);
+    let ranges = text
+        .get(offset..)
+        .map_or_else(Vec::new, |body| query.ranges(body));
     if ranges.is_empty() {
         return line;
     }
     let highlight = match_style(current);
-    ansi::style_ranges(line, ranges.into_iter().map(|range| (range, highlight)))
+    ansi::style_ranges(
+        line,
+        ranges
+            .into_iter()
+            .map(|range| (range.start + offset..range.end + offset, highlight)),
+    )
 }
 
 /// Search navigation selects a logical line; views reveal its first occurrence.
@@ -2927,6 +2956,15 @@ fn first_match(text: &str, query: &crate::search::Query) -> Option<std::ops::Ran
         .ranges(text)
         .into_iter()
         .find(|range| !range.is_empty())
+}
+
+fn first_match_at(
+    text: &str,
+    query: &crate::search::Query,
+    offset: usize,
+) -> Option<std::ops::Range<usize>> {
+    let range = first_match(text.get(offset..)?, query)?;
+    Some(range.start + offset..range.end + offset)
 }
 
 fn match_style(current: bool) -> Style {

@@ -4,6 +4,7 @@ use crate::ansi;
 pub struct FileSection {
     pub start: usize,
     pub end: usize,
+    first_hunk: Option<(usize, usize)>,
     // Display text is separate from the lossless identity used for folds and I/O.
     pub path: String,
     // Rename or copy label, like `src/{old.rs => new.rs}`.
@@ -21,6 +22,16 @@ pub struct FileSection {
 }
 
 impl FileSection {
+    /// The byte offset of source text on a changed hunk line.
+    pub fn change_offset(&self, source: usize, text: &str) -> Option<usize> {
+        let (first, parents) = self.first_hunk?;
+        let prefix = text.as_bytes().get(..parents)?;
+        (source > first
+            && prefix.iter().all(|b| matches!(b, b' ' | b'+' | b'-'))
+            && prefix.iter().any(|b| matches!(b, b'+' | b'-')))
+        .then_some(parents)
+    }
+
     pub fn summary_path(&self) -> &str {
         self.summary_label.as_deref().unwrap_or(&self.path)
     }
@@ -90,11 +101,13 @@ pub fn file_sections(text: &str) -> Vec<FileSection> {
             let mut additions = 0;
             let mut deletions = 0;
             let mut parents = 1;
-            for line in &visible[body_start..] {
+            let mut first_hunk = None;
+            for (index, line) in visible.iter().enumerate().skip(body_start) {
                 if line.starts_with("@@") {
                     // A combined hunk has one prefix column per parent and
                     // one more @ in its header than it has parents.
                     parents = line.bytes().take_while(|&byte| byte == b'@').count() - 1;
+                    first_hunk.get_or_insert((*start + index, parents));
                     continue;
                 }
                 let prefix = &line.as_bytes()[..parents.min(line.len())];
@@ -109,6 +122,7 @@ pub fn file_sections(text: &str) -> Vec<FileSection> {
             FileSection {
                 start: *start,
                 end,
+                first_hunk,
                 submodule: submodule_change(&visible),
                 lockfile: is_lockfile(&path),
                 added: visible[..body_start]

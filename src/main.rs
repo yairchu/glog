@@ -269,7 +269,7 @@ fn launch(
 
     app.exit_on_esc = exit_on_esc || log_options.exit_on_esc;
     if let Some(query) = log_options.search.take().and_then(search::Seed::query) {
-        app.search = Some(query);
+        app.search = Some(query.for_patch());
     }
     initialize_log_filters(&mut app, log_options);
 
@@ -650,6 +650,100 @@ mod tests {
         // Other prompts, including log arguments that mention help, run.
         assert_eq!(help("log help"), None);
         assert_eq!(help("grep help"), None);
+    }
+
+    #[test]
+    fn log_pickaxe_repeats_an_anchored_pattern_in_show() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "needle42\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+        let cancel = git::Cancel::default();
+        let mut app = prompt_command("log -G '^needle[0-9]+$'", None, &cancel).unwrap();
+        app.mode = app::Mode::Show;
+        app.load_show();
+        app.repeat_search(false);
+        assert_eq!(app.search_match, Some((app::Mode::Show, app.show_cursor)));
+        assert_eq!(
+            ansi::plain(&app.show_rows[app.show_cursor].text),
+            "+needle42"
+        );
+
+        use ratatui::{backend::TestBackend, style::Color, Terminal};
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+        let highlighted: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .filter(|cell| cell.bg == Color::Yellow)
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(highlighted, "needle42");
+    }
+
+    #[test]
+    fn log_skips_seeding_dot_matches_on_undecodable_patch_lines() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", b"\xff\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        let cancel = git::Cancel::default();
+        let app = prompt_command("log -G '^.$'", None, &cancel).unwrap();
+        assert_eq!(app.commits.len(), 1);
+        assert!(app.search.is_none());
+    }
+
+    #[test]
+    fn log_skips_seeding_multiline_pickaxe_matches() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "foo\nbar\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        let cancel = git::Cancel::default();
+        let app =
+            prompt_command("log --pickaxe-regex -S 'foo[[:space:]]+bar'", None, &cancel).unwrap();
+        assert_eq!(app.commits.len(), 1);
+        assert!(app.search.is_none());
+    }
+
+    #[test]
+    fn log_leaves_pickaxe_matches_with_different_pager_semantics_to_git() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "needle\nabc\nÄ\nä\né\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        let cancel = git::Cancel::default();
+        for command in [
+            "log -G 'n|needle'",
+            "log -G '(ab)?(abc)?'",
+            "log -G 'é+'",
+            "log -i -S Ä",
+        ] {
+            let app = prompt_command(command, None, &cancel).unwrap();
+            assert_eq!(app.commits.len(), 1, "{command}");
+            assert!(app.search.is_none(), "{command}");
+        }
+
+        let app = prompt_command("log -i -G '^NEEDLE$'", None, &cancel).unwrap();
+        assert_eq!(app.commits.len(), 1);
+        assert!(app.search.unwrap().matches("needle"));
     }
 
     #[test]

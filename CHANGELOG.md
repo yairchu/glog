@@ -10,10 +10,12 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 - Press Ctrl-R in the `/` or `?` prompt to search with a regular expression.
   Literal search is the default, `n` and `N` repeat either kind of search, and
   recalled searches keep their kind.
-- `log -G` and `log -S` set the `/` search to their pattern, so Show
-  highlights the patch lines that matched. `grep` now sets it as a regex
-  where Git reads the pattern as one. Like Git, these searches match case
-  unless given `-i`.
+- Literal `log -S` searches without `-i` and simple `log -G` patterns set
+  the `/` search so Show highlights matching changes. Regexes with a
+  wildcard dot or a negated character class stay in Git. In Grep, `n` and `N`
+  visit Git’s results until you enter a pager search. A single case-sensitive
+  literal pattern carries into Blame and Show when used without word matching
+  or negation.
 
 ### Changed
 
@@ -21,6 +23,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Fixed
 
+- Patch hunk headers use the scope at the first displayed line, including
+  unchanged context.
 - Cancelling a `?` search no longer reverses the direction of `n` and `N`.
 - Slow commands entered at the `:` prompt show progress and the Esc shortcut
   in the footer where the command was typed.

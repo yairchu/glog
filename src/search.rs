@@ -5,6 +5,8 @@ use std::{fmt, ops::Range};
 pub struct Query {
     pattern: String,
     matcher: Matcher,
+    patch: bool,
+    grep: bool,
 }
 
 #[derive(Clone)]
@@ -15,6 +17,7 @@ enum Matcher {
         exact: bool,
     },
     Regex(regex::Regex),
+    GitRegex(regex::bytes::Regex),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,7 +25,6 @@ pub enum Case {
     /// Matches case only when the pattern has an uppercase letter.
     Smart,
     Sensitive,
-    Insensitive,
 }
 
 /// A search as kept in history, so recalling it restores its kind.
@@ -64,43 +66,31 @@ pub struct Seed {
 
 impl Seed {
     /// The search the pattern seeds, unless the pager can't represent it.
+    /// Git's case folding depends on the command and locale.
     pub fn query(self) -> Option<Query> {
-        if self.pattern.is_empty() || self.pattern.contains('\n') {
+        if (self.ignore_case && !self.regex)
+            || self.pattern.is_empty()
+            // A replacement character can come from decoding the patch.
+            || self.pattern.contains(['\n', char::REPLACEMENT_CHARACTER])
+            || (self.regex && !simple_posix_regex(&self.pattern))
+        {
             return None;
         }
-        let case = if self.ignore_case {
-            Case::Insensitive
-        } else {
-            Case::Sensitive
-        };
-        Query::compile(self.pattern, self.regex, case).ok()
-    }
-}
-
-/// How Git reads a pattern.
-#[derive(Clone, Copy, Default)]
-pub enum Syntax {
-    #[default]
-    Basic,
-    Extended,
-    Fixed,
-}
-
-impl Syntax {
-    /// The equivalent pager search. Basic regexes treat `+?|(){}` as text
-    /// and their escaped forms as operators, so a pattern using any of them
-    /// stays literal, as do the rest only when they hold no operators.
-    pub fn seed(self, pattern: String, ignore_case: bool) -> Seed {
-        let regex = match self {
-            Self::Extended => true,
-            Self::Fixed => false,
-            Self::Basic => !pattern.contains(['\\', '+', '?', '|', '(', ')', '{', '}']),
-        };
-        Seed {
-            pattern,
-            regex,
-            ignore_case,
+        if !self.regex {
+            return Some(Query::text(self.pattern, Case::Sensitive));
         }
+        // Git runs log in the C locale, where regexes operate on bytes.
+        let matcher = regex::bytes::RegexBuilder::new(&self.pattern)
+            .unicode(false)
+            .case_insensitive(self.ignore_case)
+            .build()
+            .ok()?;
+        Some(Query {
+            pattern: self.pattern,
+            matcher: Matcher::GitRegex(matcher),
+            patch: false,
+            grep: false,
+        })
     }
 }
 
@@ -113,7 +103,6 @@ impl Query {
         let ignore_case = match case {
             Case::Smart => !regex_has_uppercase(&pattern),
             Case::Sensitive => false,
-            Case::Insensitive => true,
         };
         // Inline flags such as (?-i) still override this.
         let matcher = regex::RegexBuilder::new(&pattern)
@@ -127,6 +116,8 @@ impl Query {
         Ok(Self {
             pattern,
             matcher: Matcher::Regex(matcher),
+            patch: false,
+            grep: false,
         })
     }
 
@@ -134,19 +125,38 @@ impl Query {
         let exact = match case {
             Case::Smart => pattern.chars().any(char::is_uppercase),
             Case::Sensitive => true,
-            Case::Insensitive => false,
         };
         let folded = pattern.to_lowercase();
         Self {
             pattern,
             matcher: Matcher::Literal { folded, exact },
+            patch: false,
+            grep: false,
         }
+    }
+
+    pub fn for_patch(mut self) -> Self {
+        self.patch = true;
+        self
+    }
+
+    pub fn is_patch(&self) -> bool {
+        self.patch
+    }
+
+    pub fn is_grep(&self) -> bool {
+        self.grep
+    }
+
+    pub fn for_grep(mut self) -> Self {
+        self.grep = true;
+        self
     }
 
     pub fn saved(&self) -> Saved {
         Saved {
             pattern: self.pattern.clone(),
-            regex: matches!(self.matcher, Matcher::Regex(_)),
+            regex: matches!(self.matcher, Matcher::Regex(_) | Matcher::GitRegex(_)),
         }
     }
 
@@ -155,7 +165,7 @@ impl Query {
     pub fn literal(&self) -> Option<&str> {
         match &self.matcher {
             Matcher::Literal { folded, .. } => Some(folded),
-            Matcher::Regex(_) => None,
+            Matcher::Regex(_) | Matcher::GitRegex(_) => None,
         }
     }
 
@@ -164,7 +174,8 @@ impl Query {
             _ if self.pattern.is_empty() => false,
             Matcher::Literal { exact: true, .. } => text.contains(&self.pattern),
             Matcher::Literal { folded, .. } => text.to_lowercase().contains(folded),
-            Matcher::Regex(regex) => regex.is_match(text),
+            Matcher::Regex(expression) => expression.is_match(text),
+            Matcher::GitRegex(expression) => expression.is_match(text.as_bytes()),
         }
     }
 
@@ -176,7 +187,17 @@ impl Query {
                 .map(|(start, matched)| start..start + matched.len())
                 .collect(),
             Matcher::Literal { folded, .. } => literal_ranges(text, folded),
-            Matcher::Regex(regex) => regex.find_iter(text).map(|m| m.range()).collect(),
+            Matcher::Regex(expression) => expression.find_iter(text).map(|m| m.range()).collect(),
+            Matcher::GitRegex(expression) => expression
+                .find_iter(text.as_bytes())
+                .filter(|matched| !matched.is_empty())
+                .map(|matched| {
+                    // A byte match can end inside a character. Highlight the
+                    // whole character so rendering can slice the UTF-8 text.
+                    text.floor_char_boundary(matched.start())
+                        ..text.ceil_char_boundary(matched.end())
+                })
+                .collect(),
         }
     }
 }
@@ -213,6 +234,97 @@ fn regex_has_uppercase(pattern: &str) -> bool {
     ast::parse::Parser::new()
         .parse(pattern)
         .is_ok_and(|ast| ast::visit(&ast, Uppercase(false)).unwrap_or(false))
+}
+
+/// Only import the common subset of Git's POSIX syntax and the pager's
+/// regex syntax. Successful compilation alone doesn't imply the same meaning.
+fn simple_posix_regex(pattern: &str) -> bool {
+    use regex_syntax::ast::{self, Ast, ClassSet, ClassSetItem, LiteralKind};
+
+    struct Simple {
+        variable_repeat: bool,
+    }
+    impl ast::Visitor for Simple {
+        type Output = ();
+        type Err = ();
+
+        fn finish(self) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn visit_pre(&mut self, ast: &Ast) -> Result<(), ()> {
+            match ast {
+                Ast::Empty(_) | Ast::Concat(_) => Ok(()),
+                Ast::Literal(l) if matches!(l.kind, LiteralKind::Verbatim | LiteralKind::Meta) => {
+                    Ok(())
+                }
+                Ast::Assertion(a)
+                    if matches!(
+                        a.kind,
+                        ast::AssertionKind::StartLine | ast::AssertionKind::EndLine
+                    ) =>
+                {
+                    Ok(())
+                }
+                Ast::Group(g) if matches!(g.kind, ast::GroupKind::CaptureIndex(_)) => Ok(()),
+                // POSIX chooses the longest match at a given start. A lone
+                // greedy variable repeat of a fixed-width atom can do the same.
+                Ast::Repetition(r) => {
+                    let fixed_width_atom = match r.ast.as_ref() {
+                        // The C locale repeats the last byte of a multibyte
+                        // literal, while the pager repeats the character.
+                        Ast::Literal(l) => l.c.is_ascii(),
+                        Ast::ClassBracketed(_) => true,
+                        _ => false,
+                    };
+                    if !r.greedy || !fixed_width_atom {
+                        return Err(());
+                    }
+                    use ast::{RepetitionKind::Range, RepetitionRange::Exactly};
+                    if matches!(r.op.kind, Range(Exactly(_))) {
+                        return Ok(());
+                    }
+                    if std::mem::replace(&mut self.variable_repeat, true) {
+                        return Err(());
+                    }
+                    Ok(())
+                }
+                // A wildcard or negated class can consume arbitrary source bytes.
+                // Show decodes the patch as UTF-8, which can replace those bytes.
+                // Git also treats &&, -- and ~~ as literal bracket contents.
+                Ast::ClassBracketed(c) if !c.negated && matches!(c.kind, ClassSet::Item(_)) => {
+                    Ok(())
+                }
+                _ => Err(()),
+            }
+        }
+
+        // Named classes depend on Git's locale. Escapes and nested brackets
+        // also have different meanings inside POSIX bracket expressions.
+        fn visit_class_set_item_pre(&mut self, item: &ClassSetItem) -> Result<(), ()> {
+            match item {
+                ClassSetItem::Union(_) => Ok(()),
+                ClassSetItem::Literal(l) if l.kind == LiteralKind::Verbatim => Ok(()),
+                ClassSetItem::Range(r)
+                    if r.start.kind == LiteralKind::Verbatim
+                        && r.end.kind == LiteralKind::Verbatim =>
+                {
+                    Ok(())
+                }
+                _ => Err(()),
+            }
+        }
+    }
+
+    ast::parse::Parser::new().parse(pattern).is_ok_and(|ast| {
+        ast::visit(
+            &ast,
+            Simple {
+                variable_repeat: false,
+            },
+        )
+        .is_ok()
+    })
 }
 
 /// A literal search with smart case, as typed at the prompt.
@@ -275,6 +387,25 @@ fn literal_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_git_patterns_exclude_matches_that_depend_on_undecodable_bytes() {
+        let seed = |pattern: &str, regex| {
+            Seed {
+                pattern: pattern.into(),
+                regex,
+                ignore_case: false,
+            }
+            .query()
+        };
+        assert!(seed("^.$", true).is_none());
+        assert!(seed("^[^a]$", true).is_none());
+        assert!(seed("�", true).is_none());
+        assert!(seed("�", false).is_none());
+        assert!(seed("^é$", true).unwrap().matches("é"));
+        assert!(seed(r"^\.$", true).unwrap().matches("."));
+        assert!(seed("^[a-z]+$", true).unwrap().matches("abc"));
+    }
 
     #[test]
     fn smart_case_matches_case_only_for_typed_uppercase() {

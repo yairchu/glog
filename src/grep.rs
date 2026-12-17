@@ -45,7 +45,7 @@ impl Hit {
     pub(crate) fn new(location: Location, text: &str) -> Self {
         Self {
             location,
-            text: ansi::normalized_line(text),
+            text: ansi::parse_line(text),
         }
     }
 
@@ -170,7 +170,7 @@ struct Arguments {
     git: Vec<String>,
     sources: Vec<Source>,
     color: bool,
-    query: Option<crate::search::Seed>,
+    query: Option<String>,
 }
 
 enum PatternOption {
@@ -185,9 +185,9 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
     let mut output = Vec::new();
     let mut sources = vec![Source::Worktree];
     let mut has_pattern = false;
+    let mut restricted = false;
     let mut query = None;
-    let mut syntax = crate::search::Syntax::default();
-    let mut ignore_case = false;
+    let mut fixed = None;
     let mut color = true;
     let mut index = 0;
     // Like Git, stop reading options at the first non-option argument.
@@ -201,15 +201,11 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                 "--max-depth" | "--max-count" | "--threads" => takes_value = !arg.contains('='),
                 "--cached" => sources[0] = Source::Index,
                 "--untracked" | "--exclude-standard" | "--no-exclude-standard" |
-                "--recursive" | "--no-recursive" | "--word-regexp" |
-                "--invert-match" | "--all-match" | "--and" | "--or" | "--not" |
+                "--recursive" | "--no-recursive" | "--all-match" | "--and" | "--or" |
                 "--line-number" | "--null" | "--full-name" => {}
-                "--extended-regexp" | "--perl-regexp" => {
-                    syntax = crate::search::Syntax::Extended;
-                }
-                "--basic-regexp" => syntax = crate::search::Syntax::Basic,
-                "--fixed-strings" => syntax = crate::search::Syntax::Fixed,
-                "--ignore-case" => ignore_case = true,
+                "--not" | "--word-regexp" | "--invert-match" | "--ignore-case" => restricted = true,
+                "--extended-regexp" | "--perl-regexp" | "--basic-regexp" => fixed = Some(false),
+                "--fixed-strings" => fixed = Some(true),
                 "--color" => color = !arg.eq_ignore_ascii_case("--color=never"),
                 "--no-color" => color = false,
                 _ => return Err(format!("unsupported grep option {arg:?}; use matching options such as -i, -w, -F, -e, --cached, or --untracked; glog supplies the results layout")),
@@ -228,11 +224,10 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                         attached_value = (!takes_value).then_some(suffix);
                         break;
                     }
-                    'E' | 'P' => syntax = crate::search::Syntax::Extended,
-                    'G' => syntax = crate::search::Syntax::Basic,
-                    'F' => syntax = crate::search::Syntax::Fixed,
-                    'i' => ignore_case = true,
-                    'w' | 'v' | 'I' | 'n' | 'H' | 'z' | 'r' => {}
+                    'E' | 'P' | 'G' => fixed = Some(false),
+                    'F' => fixed = Some(true),
+                    'i' | 'w' | 'v' => restricted = true,
+                    'I' | 'n' | 'H' | 'z' | 'r' => {}
                     _ => return Err(format!("unsupported grep option {arg:?}; glog displays matching lines in a file tree")),
                 }
             }
@@ -317,9 +312,29 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
         git: output,
         sources,
         color,
-        // As in Git, the last syntax option applies to every pattern.
-        query: query.map(|pattern| syntax.seed(pattern, ignore_case)),
+        // Regexes can depend on source boundaries, and Git's case folding
+        // depends on its locale. Both can diverge from pager searches.
+        query: query.filter(|pattern| {
+            !restricted
+                && !pattern.is_empty()
+                && !pattern.contains('\n')
+                && (!pattern.contains(GIT_REGEX_SPECIAL) || fixed.unwrap_or_else(configured_fixed))
+        }),
     })
+}
+
+/// Characters that can be special outside brackets in any of Git's basic,
+/// extended or Perl regex syntaxes. Others, such as `-` or `#`, match
+/// themselves in all of them.
+const GIT_REGEX_SPECIAL: &[char] = &[
+    '.', '[', ']', '\\', '*', '^', '$', '+', '?', '(', ')', '{', '}', '|',
+];
+
+fn configured_fixed() -> bool {
+    git::read_command()
+        .args(["config", "--get", "grep.patternType"])
+        .output()
+        .is_ok_and(|output| output.status.success() && output.stdout.trim_ascii() == b"fixed")
 }
 
 /// Whether `arg` names an existing path as Git checks it before calling a
@@ -344,7 +359,9 @@ fn names_path(arg: &str) -> bool {
 pub fn load_app(args: &[String], cancel: &git::Cancel) -> Result<App, String> {
     let repository = git::Repository::main()?;
     let mut args = arguments(args)?;
-    let query = args.query.take();
+    let query = args.query.take().map(|pattern| {
+        crate::search::Query::text(pattern, crate::search::Case::Sensitive).for_grep()
+    });
     let mut command = git::read_command();
     // The worker spawns Git; pin the directory glog was launched from, which
     // pathspecs are relative to.
@@ -355,7 +372,7 @@ pub fn load_app(args: &[String], cancel: &git::Cancel) -> Result<App, String> {
     // Wait for the first files, so that no matches and errors are reported
     // as before; the rest stream in while the view is shown.
     view.wait_for_files(cancel)?;
-    Ok(grep_app(view, query.and_then(crate::search::Seed::query)))
+    Ok(grep_app(view, query))
 }
 
 pub(crate) struct LoadedQuote {
@@ -1477,9 +1494,21 @@ impl View {
     }
     /// Whether a query matches a row, including the path its hits
     /// share, wherever the hit is drawn.
-    fn matches(&self, row: Row, query: &crate::search::Query) -> bool {
+    fn matches(&self, row: Row, query: Option<&crate::search::Query>) -> bool {
+        // Git selected these rows. Only a new pager search needs to
+        // match the displayed text again.
+        let Some(query) = query.filter(|query| !query.is_grep()) else {
+            return self.hit(row).is_some();
+        };
         let (line, _, stand_ins) = self.line_with_filename(row, false);
         stand_ins.matches(&line.to_string(), query)
+    }
+
+    fn hit(&self, row: Row) -> Option<&Hit> {
+        let Kind::Match { file, hit } = self.nodes[row.node].kind else {
+            return None;
+        };
+        Some(&self.files[file].hits[hit])
     }
     /// A row's line, with where it shows path components, if it does, and
     /// the path a hit leaves out.
@@ -1749,43 +1778,7 @@ impl View {
         }
         already_focused && opens_file
     }
-}
-
-impl PagerView for View {
-    fn is_empty(&self) -> bool {
-        if self.file_list {
-            self.files.is_empty()
-        } else {
-            self.match_count() == 0
-        }
-    }
-    fn cursor(&self) -> usize {
-        self.cursor
-    }
-    fn page(&mut self, delta: isize) {
-        // Pages span the results area, which only the view knows.
-        self.move_by(delta.signum() * self.height.max(1) as isize);
-    }
-    fn wheel(&mut self, delta: isize) {
-        self.move_by(delta);
-    }
-    fn move_by(&mut self, delta: isize) {
-        self.reveal_path = self.path_pan == 0;
-        self.cursor = self
-            .cursor
-            .saturating_add_signed(delta)
-            .min(self.rows.len().saturating_sub(1));
-    }
-    fn top(&mut self) {
-        self.reveal_path = self.path_pan == 0;
-        self.cursor = 0;
-        self.offset = 0;
-    }
-    fn bottom(&mut self) {
-        self.reveal_path = self.path_pan == 0;
-        self.cursor = self.rows.len().saturating_sub(1);
-    }
-    fn find(&mut self, query: &crate::search::Query, reverse: bool) -> bool {
+    pub fn find_row(&mut self, query: Option<&crate::search::Query>, reverse: bool) -> bool {
         let rows = self.visible_rows(true);
         // Search skips group headers. A selected header sits just before
         // its first descendant, so a forward search includes that row.
@@ -1828,6 +1821,45 @@ impl PagerView for View {
             }
         }
         false
+    }
+}
+
+impl PagerView for View {
+    fn is_empty(&self) -> bool {
+        if self.file_list {
+            self.files.is_empty()
+        } else {
+            self.match_count() == 0
+        }
+    }
+    fn cursor(&self) -> usize {
+        self.cursor
+    }
+    fn page(&mut self, delta: isize) {
+        // Pages span the results area, which only the view knows.
+        self.move_by(delta.signum() * self.height.max(1) as isize);
+    }
+    fn wheel(&mut self, delta: isize) {
+        self.move_by(delta);
+    }
+    fn move_by(&mut self, delta: isize) {
+        self.reveal_path = self.path_pan == 0;
+        self.cursor = self
+            .cursor
+            .saturating_add_signed(delta)
+            .min(self.rows.len().saturating_sub(1));
+    }
+    fn top(&mut self) {
+        self.reveal_path = self.path_pan == 0;
+        self.cursor = 0;
+        self.offset = 0;
+    }
+    fn bottom(&mut self) {
+        self.reveal_path = self.path_pan == 0;
+        self.cursor = self.rows.len().saturating_sub(1);
+    }
+    fn find(&mut self, query: &crate::search::Query, reverse: bool) -> bool {
+        self.find_row(Some(query), reverse)
     }
     fn draw(
         &mut self,
@@ -1963,7 +1995,16 @@ impl PagerView for View {
                 }
             }
             if let Some(query) = query {
-                line = stand_ins.highlight(line, query, current == Some(index));
+                let current = current == Some(index);
+                if query.is_grep() {
+                    if let Some(hit) = self.hit(row) {
+                        // The hit's spans are the suffix after the result label.
+                        let start = offsets[line.spans.len() - hit.text.spans.len()].1;
+                        line = crate::ui::highlight_matches_at(line, query, current, start);
+                    }
+                } else {
+                    line = stand_ins.highlight(line, query, current);
+                }
             }
             if let Some(range) = highlight {
                 line = ansi::style_ranges(
@@ -2201,7 +2242,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_grep_hit_highlights_unicode_with_shifting_case_offsets() {
+    fn pager_search_carries_from_grep_with_unicode_case_offsets() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
         git(&["init", "-q"]);
@@ -2210,6 +2251,12 @@ mod tests {
         git(&["commit", "-qm", "add"]);
 
         let mut app = load_app(&args(&["-i", "-F", "k"])).unwrap();
+        assert!(app.search.is_none());
+        key(&mut app, KeyCode::Char('n'));
+        assert!(matches!(app.search_match, Some((Mode::Grep, _))));
+        key(&mut app, KeyCode::Char('/'));
+        key(&mut app, KeyCode::Char('k'));
+        key(&mut app, KeyCode::Enter);
         select(app.grep_view.as_mut().unwrap(), |kind| {
             matches!(kind, Kind::Match { .. })
         });
@@ -2230,6 +2277,150 @@ mod tests {
     }
 
     #[test]
+    fn grep_navigates_git_hits_without_importing_source_dependent_queries() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "needle42\nneedle\nother\nneedle\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        for (options, expected) in [
+            (vec!["-E", "^needle$"], "needle"),
+            (vec!["-Fw", "needle"], "needle"),
+            (
+                vec!["--fixed-strings", "--word-regexp", "--no-color", "needle"],
+                "needle",
+            ),
+            (vec!["-Fv", "needle42"], "other"),
+            (
+                vec!["--fixed-strings", "--invert-match", "needle42"],
+                "other",
+            ),
+        ] {
+            let mut app = load_app(&args(&options)).unwrap();
+            assert!(app.search.is_none(), "{options:?}");
+            key(&mut app, KeyCode::Char('n'));
+            let Some((Mode::Grep, row)) = app.search_match else {
+                panic!("expected a result for {options:?}");
+            };
+            let view = app.grep_view.as_ref().unwrap();
+            assert_eq!(view.hit(view.rows[row]).unwrap().text.to_string(), expected);
+            key(&mut app, KeyCode::Char('B'));
+            assert_eq!(app.history, History::Blame);
+            assert!(app.search.is_none());
+            key(&mut app, KeyCode::Enter);
+            assert_eq!(app.mode, Mode::Show);
+            assert!(app.search.is_none());
+        }
+    }
+
+    #[test]
+    fn grep_carries_literals_with_characters_git_regexes_match_as_is() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "call my-function#1 & ~x\n").unwrap();
+        git(&["add", "."]);
+
+        for options in [vec!["my-function#1 & ~x"], vec!["-E", "my-function#1 & ~x"]] {
+            let app = load_app(&args(&options)).unwrap();
+            let query = app.search.as_ref().expect("literal pattern carries");
+            assert!(query.matches("call my-function#1 & ~x"), "{options:?}");
+        }
+    }
+
+    #[test]
+    fn grep_repeats_the_pattern_using_git_configuration() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "needle[0-9]\nneedle42\n").unwrap();
+        git(&["add", "."]);
+        git(&["config", "grep.patternType", "fixed"]);
+
+        let app = load_app(&args(&["needle[0-9]"])).unwrap();
+        let query = app.search.as_ref().unwrap();
+        assert!(query.matches("needle[0-9]"));
+        assert!(!query.matches("needle42"));
+        let app = load_app(&args(&["-E", "needle[0-9]"])).unwrap();
+        assert!(app.search.is_none());
+    }
+
+    #[test]
+    fn grep_repeats_matches_on_whitespace_only_lines() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "  \ntext\n   \n").unwrap();
+        git(&["add", "."]);
+
+        let mut app = load_app(&args(&["-E", "^ +$"])).unwrap();
+        select(app.grep_view.as_mut().unwrap(), |kind| {
+            matches!(kind, Kind::Match { hit: 0, .. })
+        });
+        for (repeat, expected) in [('n', 3), ('n', 1), ('N', 3)] {
+            key(&mut app, KeyCode::Char(repeat));
+            let (mode, index) = app.search_match.expect("repeat should find a match");
+            assert_eq!(mode, Mode::Grep);
+            let view = app.grep_view.as_ref().unwrap();
+            assert!(matches!(
+                view.hit(view.rows[index]).unwrap().location,
+                Location::Line(line) if line == expected
+            ));
+        }
+    }
+
+    #[test]
+    fn grep_with_not_displays_results_without_seeding_a_search() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "needle\nbetween\n").unwrap();
+        git(&["add", "."]);
+
+        let app = load_app(&args(&["--not", "-e", "needle"])).unwrap();
+        assert!(app.search.is_none());
+        let view = app.grep_view.unwrap();
+        assert_eq!(view.files[0].hits.len(), 1);
+        assert!(matches!(view.files[0].hits[0].location, Location::Line(2)));
+    }
+
+    #[test]
+    fn grep_leaves_unsupported_regexes_unseeded() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "abab\n").unwrap();
+        git(&["add", "."]);
+
+        for options in [
+            ["-G", r"^\(ab\)\1$"],
+            ["-G", "^[[:alpha:]]*$"],
+            ["-E", "^[[:alpha:]]+$"],
+            ["-E", "^[a&&b]"],
+            ["-G", "^[a&&b]"],
+        ] {
+            let app = load_app(&args(&options)).unwrap();
+            assert_eq!(app.grep_view.as_ref().unwrap().files[0].hits.len(), 1);
+            assert!(app.search.is_none(), "{options:?}");
+        }
+    }
+
+    #[test]
+    fn grep_repeats_a_basic_regex_with_a_group() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "needle\n").unwrap();
+        git(&["add", "."]);
+
+        let mut app = load_app(&args(&["-G", r"ne\(e\)dle"])).unwrap();
+        key(&mut app, KeyCode::Char('n'));
+        assert!(matches!(app.search_match, Some((Mode::Grep, _))));
+    }
+
+    #[test]
     fn grep_seeds_the_single_pattern_and_carries_it_into_blame_and_show() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
@@ -2239,42 +2430,25 @@ mod tests {
         git(&["commit", "-qm", "add"]);
 
         for (options, expected) in [
-            (vec!["needle"], Some(("needle", true, false))),
-            (
-                vec!["--", "needle", "--", "file.txt"],
-                Some(("needle", true, false)),
-            ),
-            (vec!["-i", "-e", "needle"], Some(("needle", true, true))),
-            (vec!["-ieneedle"], Some(("needle", true, true))),
-            (vec!["-F", "needle"], Some(("needle", false, false))),
+            (vec!["needle"], Some("needle")),
+            (vec!["--", "needle", "--", "file.txt"], Some("needle")),
+            (vec!["-i", "-e", "needle"], None),
+            (vec!["-ieneedle"], None),
+            (vec!["--ignore-case", "needle"], None),
+            (vec!["-F", "ne.dle"], Some("ne.dle")),
             (vec!["-e", "needle", "-e", "between"], None),
-            (vec!["ne.dle"], Some(("ne.dle", true, false))),
-            (
-                vec!["-e", "ne+dle", "-E", "--ignore-case"],
-                Some(("ne+dle", true, true)),
-            ),
-            (
-                vec!["-E", "-e", "needle", "-F"],
-                Some(("needle", false, false)),
-            ),
-            // Basic regex operators differ, so the pattern stays literal.
-            (vec![r"ne\(e\)dle"], Some((r"ne\(e\)dle", false, false))),
+            (vec!["ne.dle"], None),
+            (vec!["-e", "ne+dle", "-E", "--ignore-case"], None),
+            (vec!["-E", "-e", "ne.dle", "-F"], Some("ne.dle")),
+            (vec![r"ne\(e\)dle"], None),
+            (vec!["-P", "needle(?=42)"], None),
         ] {
-            let expected = expected.map(|(pattern, regex, ignore_case)| crate::search::Seed {
-                pattern: pattern.into(),
-                regex,
-                ignore_case,
-            });
             assert_eq!(
-                arguments(&args(&options)).unwrap().query,
+                arguments(&args(&options)).unwrap().query.as_deref(),
                 expected,
                 "{options:?}"
             );
         }
-        let app = load_app(&args(&["ne.dle"])).unwrap();
-        let search = app.search.as_ref().unwrap();
-        assert!(search.matches("needle") && !search.matches("NEEDLE"));
-
         let mut app = load_app(&args(&["needle"])).unwrap();
         select(app.grep_view.as_mut().unwrap(), |kind| {
             matches!(kind, Kind::Match { .. })
@@ -3106,7 +3280,7 @@ mod tests {
             })
             .collect();
         assert_eq!(marked, "needle");
-        assert!(view.matches(view.rows[1], &"needle.ts".into()));
+        assert!(view.matches(view.rows[1], Some(&"needle.ts".into())));
     }
 
     #[test]

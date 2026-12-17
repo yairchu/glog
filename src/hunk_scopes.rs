@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use pulldown_cmark::{Event, HeadingLevel, Tag};
 use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator};
 
-use crate::{ansi, blame, git, hunk};
+use crate::{ansi, blame, git};
 
 /// A parser language with its compiled tags query.
 struct Grammar {
@@ -280,36 +280,17 @@ fn markdown_definitions(source: &str) -> Vec<Definition> {
 }
 
 fn targets(lines: &[&str]) -> Vec<(usize, Option<usize>, usize)> {
-    let headers: Vec<_> = lines
-        .iter()
+    lines
+        .windows(2)
         .enumerate()
-        .filter_map(|(row, line)| {
-            hunk::header(&ansi::plain(line)).map(|header| (row, header.old.len()))
-        })
-        .collect();
-    headers
-        .iter()
-        .enumerate()
-        .filter_map(|(index, &(start, parents))| {
-            let end = headers.get(index + 1).map_or(lines.len(), |&(row, _)| row);
-            let patch = &lines[start..end];
-            let mut deletion = None;
-            let mut addition = None;
-            for (row, line) in patch.iter().enumerate().skip(1) {
-                let plain = ansi::plain(line);
-                let Some(prefix) = plain.as_bytes().get(..parents) else {
-                    continue;
-                };
-                if prefix.contains(&b'-') {
-                    deletion.get_or_insert(row);
-                } else if prefix.contains(&b'+') {
-                    addition = Some(row);
-                    break;
-                }
+        .filter_map(|(row, pair)| {
+            if !ansi::plain(pair[0]).starts_with("@@") {
+                return None;
             }
-            let row = addition.or(deletion)?;
-            let (parent, line) = blame::patch_position(&patch.join("\n"), row)?;
-            Some((start, parent, line))
+            // Keep an empty first context row visible to str::lines.
+            let patch = format!("{}\n{}\n", pair[0], pair[1]);
+            let (parent, line) = blame::patch_position(&patch, 1)?;
+            Some((row, parent, line))
         })
         .collect()
 }
@@ -476,11 +457,27 @@ mod tests {
     }
 
     #[test]
+    fn hunk_scope_follows_leading_context_across_function_boundaries() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        let before = "def preceding():\n    value = 1\n    return value\n\n\ndef old_name():\n    return 2\n";
+        std::fs::write("example.py", before).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write("example.py", before.replace("old_name", "new_name")).unwrap();
+
+        let headers = resolved_headers(git::load_diff_app(&[]).unwrap());
+        assert_eq!(headers.len(), 1, "{headers:?}");
+        assert!(headers[0].ends_with("def preceding():"), "{headers:?}");
+    }
+
+    #[test]
     fn markdown_hunks_include_heading_ancestry_and_bullet_list_intro() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
         git(&["init", "-q"]);
-        let source = "Guide\n=====\n\n## Setup\n\nRun these *checks*:\n\n- First\n- Second\n\n```\n## Sample heading\n```\n\n## Usage\n\nBefore\n";
+        let source = "Guide\n=====\n\n## Setup\n\nRun these *checks*:\n\n- Overview\n- Check one\n- Check two\n- First\n- Second\n\n```\n## Sample heading\n```\n\n## Usage\n\nExample\nBefore\n";
         std::fs::write("guide.md", source).unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "base"]);
@@ -507,7 +504,7 @@ mod tests {
         git(&["init", "-q"]);
         let gap = "filler\n".repeat(10);
         let source = format!(
-            "# Guide\n\nTop old\n{gap}## Setup\n\n### First\n\nOne old\n{gap}Two old\n{gap}### Second\n\nThree old\n"
+            "# Guide\n\nTop old\n{gap}## Setup\n\n### First\n\nExample\nOne old\n{gap}Two old\n{gap}### Second\n\nExample\nThree old\n"
         );
         std::fs::write("guide.md", &source).unwrap();
         git(&["add", "."]);
@@ -527,7 +524,8 @@ mod tests {
         let _cwd = CurrentDirGuard::enter(directory.path());
         git(&["init", "-q"]);
         let gap = "filler\n\n".repeat(5);
-        let source = format!("## Setup\n\nRun these:\n\n- One old\n- Two\n\n{gap}Last old\n");
+        let source =
+            format!("## Setup\n\nRun these:\n\n- Overview\n- Check one\n- Check two\n- One old\n- Two\n\n{gap}Last old\n");
         std::fs::write("guide.md", &source).unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "base"]);

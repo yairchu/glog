@@ -757,8 +757,9 @@ group, and B opens a match in Blame. z folds the current group or a match's
 file, and Z folds/expands all.
 t hides the selected file extension; T clears filters. Click extension buttons
 to toggle filters. Left/right pan; / and ? search within results and reveal folds.
-A single inline pattern seeds the pager's text search. Use n or N in Grep,
-Blame, or Show to find that text again.
+Use n or N to visit Git's matches until you enter a pager search. A single
+case-sensitive literal pattern carries into Blame and Show when used without
+word matching or negation.
 Grep supplies the output layout; context, count, file-only, textconv, and
 submodule-recursion output modes are not supported.";
 
