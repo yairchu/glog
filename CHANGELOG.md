@@ -11,7 +11,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   Literal search is the default, `n` and `N` repeat either kind of search, and
   recalled searches keep their kind.
 - Literal `log -S` searches without `-i` and simple `log -G` patterns set
-  the `/` search so Show highlights matching changes. In Grep, `n` and `N`
+  the `/` search so Show highlights matching changes. Regexes with a
+  wildcard dot or a negated character class stay in Git. In Grep, `n` and `N`
   visit Git’s results until you enter a pager search. A single case-sensitive
   literal pattern carries into Blame and Show when used without word matching
   or negation.

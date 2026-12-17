@@ -70,7 +70,8 @@ impl Seed {
     pub fn query(self) -> Option<Query> {
         if (self.ignore_case && !self.regex)
             || self.pattern.is_empty()
-            || self.pattern.contains('\n')
+            // A replacement character can come from decoding the patch.
+            || self.pattern.contains(['\n', char::REPLACEMENT_CHARACTER])
             || (self.regex && !simple_posix_regex(&self.pattern))
         {
             return None;
@@ -78,7 +79,7 @@ impl Seed {
         if !self.regex {
             return Some(Query::text(self.pattern, Case::Sensitive));
         }
-        // Git runs log in the C locale, where a regex dot consumes one byte.
+        // Git runs log in the C locale, where regexes operate on bytes.
         let matcher = regex::bytes::RegexBuilder::new(&self.pattern)
             .unicode(false)
             .case_insensitive(self.ignore_case)
@@ -253,7 +254,7 @@ fn simple_posix_regex(pattern: &str) -> bool {
 
         fn visit_pre(&mut self, ast: &Ast) -> Result<(), ()> {
             match ast {
-                Ast::Empty(_) | Ast::Dot(_) | Ast::Concat(_) => Ok(()),
+                Ast::Empty(_) | Ast::Concat(_) => Ok(()),
                 Ast::Literal(l) if matches!(l.kind, LiteralKind::Verbatim | LiteralKind::Meta) => {
                     Ok(())
                 }
@@ -273,7 +274,7 @@ fn simple_posix_regex(pattern: &str) -> bool {
                         // The C locale repeats the last byte of a multibyte
                         // literal, while the pager repeats the character.
                         Ast::Literal(l) => l.c.is_ascii(),
-                        Ast::Dot(_) | Ast::ClassBracketed(_) => true,
+                        Ast::ClassBracketed(_) => true,
                         _ => false,
                     };
                     if !r.greedy || !fixed_width_atom {
@@ -288,8 +289,12 @@ fn simple_posix_regex(pattern: &str) -> bool {
                     }
                     Ok(())
                 }
-                // Git treats &&, -- and ~~ as bracket contents, not set operations.
-                Ast::ClassBracketed(c) if matches!(c.kind, ClassSet::Item(_)) => Ok(()),
+                // A wildcard or negated class can consume arbitrary source bytes.
+                // Show decodes the patch as UTF-8, which can replace those bytes.
+                // Git also treats &&, -- and ~~ as literal bracket contents.
+                Ast::ClassBracketed(c) if !c.negated && matches!(c.kind, ClassSet::Item(_)) => {
+                    Ok(())
+                }
                 _ => Err(()),
             }
         }
@@ -384,19 +389,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn imported_byte_matches_highlight_whole_utf8_characters() {
-        let seed = |pattern: &str| {
+    fn imported_git_patterns_exclude_matches_that_depend_on_undecodable_bytes() {
+        let seed = |pattern: &str, regex| {
             Seed {
                 pattern: pattern.into(),
-                regex: true,
+                regex,
                 ignore_case: false,
             }
             .query()
-            .unwrap()
         };
-        assert_eq!(seed("^.").ranges("é"), vec![0..2]);
-        assert!(seed("^é$").matches("é"));
-        assert!(!seed("^.$").matches("é"));
+        assert!(seed("^.$", true).is_none());
+        assert!(seed("^[^a]$", true).is_none());
+        assert!(seed("�", true).is_none());
+        assert!(seed("�", false).is_none());
+        assert!(seed("^é$", true).unwrap().matches("é"));
+        assert!(seed(r"^\.$", true).unwrap().matches("."));
+        assert!(seed("^[a-z]+$", true).unwrap().matches("abc"));
     }
 
     #[test]
