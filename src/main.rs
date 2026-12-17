@@ -653,6 +653,40 @@ mod tests {
     }
 
     #[test]
+    fn log_pickaxe_repeats_an_anchored_pattern_in_show() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "needle42\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+        let cancel = git::Cancel::default();
+        let mut app = prompt_command("log -G '^needle[0-9]+$'", None, &cancel).unwrap();
+        app.mode = app::Mode::Show;
+        app.load_show();
+        app.repeat_search(false);
+        assert_eq!(app.search_match, Some((app::Mode::Show, app.show_cursor)));
+        assert_eq!(
+            ansi::plain(&app.show_rows[app.show_cursor].text),
+            "+needle42"
+        );
+
+        use ratatui::{backend::TestBackend, style::Color, Terminal};
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+        let highlighted: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .filter(|cell| cell.bg == Color::Yellow)
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(highlighted, "needle42");
+    }
+
+    #[test]
     fn log_pickaxe_seeds_the_search() {
         use git::tests::{git, CurrentDirGuard, TestDirectory};
         let directory = TestDirectory::new();
