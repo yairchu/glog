@@ -25,7 +25,6 @@ pub enum Case {
     /// Matches case only when the pattern has an uppercase letter.
     Smart,
     Sensitive,
-    Insensitive,
 }
 
 /// A search as kept in history, so recalling it restores its kind.
@@ -67,20 +66,17 @@ pub struct Seed {
 
 impl Seed {
     /// The search the pattern seeds, unless the pager can't represent it.
+    /// Git's case folding depends on the command and locale.
     pub fn query(self) -> Option<Query> {
-        if self.pattern.is_empty()
+        if (self.ignore_case && !self.regex)
+            || self.pattern.is_empty()
             || self.pattern.contains('\n')
             || (self.regex && !simple_posix_regex(&self.pattern))
         {
             return None;
         }
-        let case = if self.ignore_case {
-            Case::Insensitive
-        } else {
-            Case::Sensitive
-        };
         if !self.regex {
-            return Some(Query::text(self.pattern, case));
+            return Some(Query::text(self.pattern, Case::Sensitive));
         }
         // Git runs log in the C locale, where a regex dot consumes one byte.
         let matcher = regex::bytes::RegexBuilder::new(&self.pattern)
@@ -106,7 +102,6 @@ impl Query {
         let ignore_case = match case {
             Case::Smart => !regex_has_uppercase(&pattern),
             Case::Sensitive => false,
-            Case::Insensitive => true,
         };
         // Inline flags such as (?-i) still override this.
         let matcher = regex::RegexBuilder::new(&pattern)
@@ -129,7 +124,6 @@ impl Query {
         let exact = match case {
             Case::Smart => pattern.chars().any(char::is_uppercase),
             Case::Sensitive => true,
-            Case::Insensitive => false,
         };
         let folded = pattern.to_lowercase();
         Self {
@@ -246,7 +240,9 @@ fn regex_has_uppercase(pattern: &str) -> bool {
 fn simple_posix_regex(pattern: &str) -> bool {
     use regex_syntax::ast::{self, Ast, ClassSet, ClassSetItem, LiteralKind};
 
-    struct Simple;
+    struct Simple {
+        variable_repeat: bool,
+    }
     impl ast::Visitor for Simple {
         type Output = ();
         type Err = ();
@@ -257,7 +253,7 @@ fn simple_posix_regex(pattern: &str) -> bool {
 
         fn visit_pre(&mut self, ast: &Ast) -> Result<(), ()> {
             match ast {
-                Ast::Empty(_) | Ast::Dot(_) | Ast::Concat(_) | Ast::Alternation(_) => Ok(()),
+                Ast::Empty(_) | Ast::Dot(_) | Ast::Concat(_) => Ok(()),
                 Ast::Literal(l) if matches!(l.kind, LiteralKind::Verbatim | LiteralKind::Meta) => {
                     Ok(())
                 }
@@ -270,7 +266,28 @@ fn simple_posix_regex(pattern: &str) -> bool {
                     Ok(())
                 }
                 Ast::Group(g) if matches!(g.kind, ast::GroupKind::CaptureIndex(_)) => Ok(()),
-                Ast::Repetition(r) if r.greedy => Ok(()),
+                // POSIX chooses the longest match at a given start. A lone
+                // greedy variable repeat of a fixed-width atom can do the same.
+                Ast::Repetition(r) => {
+                    let fixed_width_atom = match r.ast.as_ref() {
+                        // The C locale repeats the last byte of a multibyte
+                        // literal, while the pager repeats the character.
+                        Ast::Literal(l) => l.c.is_ascii(),
+                        Ast::Dot(_) | Ast::ClassBracketed(_) => true,
+                        _ => false,
+                    };
+                    if !r.greedy || !fixed_width_atom {
+                        return Err(());
+                    }
+                    use ast::{RepetitionKind::Range, RepetitionRange::Exactly};
+                    if matches!(r.op.kind, Range(Exactly(_))) {
+                        return Ok(());
+                    }
+                    if std::mem::replace(&mut self.variable_repeat, true) {
+                        return Err(());
+                    }
+                    Ok(())
+                }
                 // Git treats &&, -- and ~~ as bracket contents, not set operations.
                 Ast::ClassBracketed(c) if matches!(c.kind, ClassSet::Item(_)) => Ok(()),
                 _ => Err(()),
@@ -294,9 +311,15 @@ fn simple_posix_regex(pattern: &str) -> bool {
         }
     }
 
-    ast::parse::Parser::new()
-        .parse(pattern)
-        .is_ok_and(|ast| ast::visit(&ast, Simple).is_ok())
+    ast::parse::Parser::new().parse(pattern).is_ok_and(|ast| {
+        ast::visit(
+            &ast,
+            Simple {
+                variable_repeat: false,
+            },
+        )
+        .is_ok()
+    })
 }
 
 /// A literal search with smart case, as typed at the prompt.

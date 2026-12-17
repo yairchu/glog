@@ -170,7 +170,7 @@ struct Arguments {
     git: Vec<String>,
     sources: Vec<Source>,
     color: bool,
-    query: Option<crate::search::Seed>,
+    query: Option<String>,
 }
 
 enum PatternOption {
@@ -188,7 +188,6 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
     let mut restricted = false;
     let mut query = None;
     let mut fixed = None;
-    let mut ignore_case = false;
     let mut color = true;
     let mut index = 0;
     // Like Git, stop reading options at the first non-option argument.
@@ -204,10 +203,9 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                 "--untracked" | "--exclude-standard" | "--no-exclude-standard" |
                 "--recursive" | "--no-recursive" | "--all-match" | "--and" | "--or" |
                 "--line-number" | "--null" | "--full-name" => {}
-                "--not" | "--word-regexp" | "--invert-match" => restricted = true,
+                "--not" | "--word-regexp" | "--invert-match" | "--ignore-case" => restricted = true,
                 "--extended-regexp" | "--perl-regexp" | "--basic-regexp" => fixed = Some(false),
                 "--fixed-strings" => fixed = Some(true),
-                "--ignore-case" => ignore_case = true,
                 "--color" => color = !arg.eq_ignore_ascii_case("--color=never"),
                 "--no-color" => color = false,
                 _ => return Err(format!("unsupported grep option {arg:?}; use matching options such as -i, -w, -F, -e, --cached, or --untracked; glog supplies the results layout")),
@@ -228,8 +226,7 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                     }
                     'E' | 'P' | 'G' => fixed = Some(false),
                     'F' => fixed = Some(true),
-                    'i' => ignore_case = true,
-                    'w' | 'v' => restricted = true,
+                    'i' | 'w' | 'v' => restricted = true,
                     'I' | 'n' | 'H' | 'z' | 'r' => {}
                     _ => return Err(format!("unsupported grep option {arg:?}; glog displays matching lines in a file tree")),
                 }
@@ -315,19 +312,15 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
         git: output,
         sources,
         color,
-        // Only carry literals into other views. Regexes can depend on
-        // source boundaries that disappear behind gutters and diff markers.
-        query: query
-            .filter(|pattern| {
-                !restricted
-                    && (!pattern.chars().any(regex_syntax::is_meta_character)
-                        || fixed.unwrap_or_else(configured_fixed))
-            })
-            .map(|pattern| crate::search::Seed {
-                pattern,
-                regex: false,
-                ignore_case,
-            }),
+        // Regexes can depend on source boundaries, and Git's case folding
+        // depends on its locale. Both can diverge from pager searches.
+        query: query.filter(|pattern| {
+            !restricted
+                && !pattern.is_empty()
+                && !pattern.contains('\n')
+                && (!pattern.chars().any(regex_syntax::is_meta_character)
+                    || fixed.unwrap_or_else(configured_fixed))
+        }),
     })
 }
 
@@ -360,11 +353,9 @@ fn names_path(arg: &str) -> bool {
 pub fn load_app(args: &[String], cancel: &git::Cancel) -> Result<App, String> {
     let repository = git::Repository::main()?;
     let mut args = arguments(args)?;
-    let query = args
-        .query
-        .take()
-        .and_then(crate::search::Seed::query)
-        .map(crate::search::Query::for_grep);
+    let query = args.query.take().map(|pattern| {
+        crate::search::Query::text(pattern, crate::search::Case::Sensitive).for_grep()
+    });
     let mut command = git::read_command();
     // The worker spawns Git; pin the directory glog was launched from, which
     // pathspecs are relative to.
@@ -2245,7 +2236,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_grep_hit_highlights_unicode_with_shifting_case_offsets() {
+    fn pager_search_carries_from_grep_with_unicode_case_offsets() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
         git(&["init", "-q"]);
@@ -2254,6 +2245,12 @@ mod tests {
         git(&["commit", "-qm", "add"]);
 
         let mut app = load_app(&args(&["-i", "-F", "k"])).unwrap();
+        assert!(app.search.is_none());
+        key(&mut app, KeyCode::Char('n'));
+        assert!(matches!(app.search_match, Some((Mode::Grep, _))));
+        key(&mut app, KeyCode::Char('/'));
+        key(&mut app, KeyCode::Char('k'));
+        key(&mut app, KeyCode::Enter);
         select(app.grep_view.as_mut().unwrap(), |kind| {
             matches!(kind, Kind::Match { .. })
         });
@@ -2412,28 +2409,21 @@ mod tests {
         git(&["commit", "-qm", "add"]);
 
         for (options, expected) in [
-            (vec!["needle"], Some(("needle", false))),
-            (
-                vec!["--", "needle", "--", "file.txt"],
-                Some(("needle", false)),
-            ),
-            (vec!["-i", "-e", "needle"], Some(("needle", true))),
-            (vec!["-ieneedle"], Some(("needle", true))),
-            (vec!["-F", "ne.dle"], Some(("ne.dle", false))),
+            (vec!["needle"], Some("needle")),
+            (vec!["--", "needle", "--", "file.txt"], Some("needle")),
+            (vec!["-i", "-e", "needle"], None),
+            (vec!["-ieneedle"], None),
+            (vec!["--ignore-case", "needle"], None),
+            (vec!["-F", "ne.dle"], Some("ne.dle")),
             (vec!["-e", "needle", "-e", "between"], None),
             (vec!["ne.dle"], None),
             (vec!["-e", "ne+dle", "-E", "--ignore-case"], None),
-            (vec!["-E", "-e", "ne.dle", "-F"], Some(("ne.dle", false))),
+            (vec!["-E", "-e", "ne.dle", "-F"], Some("ne.dle")),
             (vec![r"ne\(e\)dle"], None),
             (vec!["-P", "needle(?=42)"], None),
         ] {
-            let expected = expected.map(|(pattern, ignore_case)| crate::search::Seed {
-                pattern: pattern.into(),
-                regex: false,
-                ignore_case,
-            });
             assert_eq!(
-                arguments(&args(&options)).unwrap().query,
+                arguments(&args(&options)).unwrap().query.as_deref(),
                 expected,
                 "{options:?}"
             );

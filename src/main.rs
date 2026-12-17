@@ -724,6 +724,33 @@ mod tests {
     }
 
     #[test]
+    fn log_leaves_pickaxe_matches_with_different_pager_semantics_to_git() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "needle\nabc\nÄ\nä\né\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        let cancel = git::Cancel::default();
+        for command in [
+            "log -G 'n|needle'",
+            "log -G '(ab)?(abc)?'",
+            "log -G 'é+'",
+            "log -i -S Ä",
+        ] {
+            let app = prompt_command(command, None, &cancel).unwrap();
+            assert_eq!(app.commits.len(), 1, "{command}");
+            assert!(app.search.is_none(), "{command}");
+        }
+
+        let app = prompt_command("log -i -G '^NEEDLE$'", None, &cancel).unwrap();
+        assert_eq!(app.commits.len(), 1);
+        assert!(app.search.unwrap().matches("needle"));
+    }
+
+    #[test]
     fn log_pickaxe_seeds_the_search() {
         use git::tests::{git, CurrentDirGuard, TestDirectory};
         let directory = TestDirectory::new();

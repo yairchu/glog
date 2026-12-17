@@ -10,11 +10,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 - Press Ctrl-R in the `/` or `?` prompt to search with a regular expression.
   Literal search is the default, `n` and `N` repeat either kind of search, and
   recalled searches keep their kind.
-- Literal `log -S` searches and simple `log -G` patterns set the `/` search
-  so Show highlights matching changes. In Grep, `n` and `N` visit Git’s
-  results until you enter a pager search. Single literal patterns carry
-  into Blame and Show unless restricted by word matching or negation.
-  Imported searches match case unless given `-i`.
+- Literal `log -S` searches without `-i` and simple `log -G` patterns set
+  the `/` search so Show highlights matching changes. In Grep, `n` and `N`
+  visit Git’s results until you enter a pager search. A single case-sensitive
+  literal pattern carries into Blame and Show when used without word matching
+  or negation.
 
 ### Changed
 
