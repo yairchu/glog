@@ -137,12 +137,48 @@ pub fn apply(command: &mut Command, directory: Option<&Path>) {
             *defaults().entry(key).or_insert(mode)
         });
     apply_mode(command, mode);
+    // Options such as -U0 still take precedence over this configuration.
+    if let Some(lines) = context() {
+        command.args(["-c", &format!("diff.context={lines}")]);
+    }
     if let Some(whitespace) = SESSION_OPTIONS
         .get()
         .and_then(|options| options.color_moved_ws.as_deref())
     {
         command.args(["-c", &format!("diff.colorMovedWS={whitespace}")]);
     }
+}
+
+/// Context lines chosen during this session; None keeps Git's setting.
+static CONTEXT: Mutex<Option<u32>> = Mutex::new(None);
+
+fn context() -> Option<u32> {
+    *CONTEXT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Grow or shrink patch context from the current count, starting from the
+/// repository's `diff.context`, and return the new count.
+pub fn adjust_context(delta: i32, directory: Option<&Path>) -> u32 {
+    let mut context = CONTEXT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let current = context.unwrap_or_else(|| configured_context(directory));
+    let lines = current.saturating_add_signed(delta);
+    *context = Some(lines);
+    lines
+}
+
+fn configured_context(directory: Option<&Path>) -> u32 {
+    directory
+        .map_or_else(crate::git::read_command, crate::git::read_command_in)
+        .args(["config", "--get", "--type=int", "diff.context"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse().ok())
+        .unwrap_or(3)
 }
 
 fn default_mode(directory: Option<&Path>) -> Option<ColorMoved> {

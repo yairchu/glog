@@ -64,37 +64,35 @@ pub struct Position {
 
 /// The position of a patch row, or None outside hunks.
 pub fn position(patch: &str, row: usize) -> Option<Position> {
+    positions(patch).nth(row).flatten()
+}
+
+/// The position of each patch row, as [`position`] gives it, in one pass.
+pub fn positions(patch: &str) -> impl Iterator<Item = Option<Position>> + '_ {
     let mut lines: Option<(Vec<u32>, u32)> = None;
-    for (index, text) in patch.lines().enumerate().take(row.saturating_add(1)) {
+    patch.lines().map(move |text| {
         let text = ansi::plain(text);
         let kind = if text.starts_with("@@") {
             lines = header(&text)
                 .map(|Header { old, new }| (old.iter().map(|&(start, _)| start).collect(), new.0));
             Row::Header
         } else {
-            let Some((old, _)) = &lines else {
-                continue;
-            };
-            classify(&text, old.len())
+            classify(&text, lines.as_ref()?.0.len())
         };
-        let Some((old, new)) = lines.as_mut() else {
-            continue;
+        let (old, new) = lines.as_mut()?;
+        let position = Position {
+            row: kind,
+            old: old.clone(),
+            new: *new,
         };
-        if index == row {
-            return Some(Position {
-                row: kind,
-                old: old.clone(),
-                new: *new,
-            });
-        }
-        if let Row::Line { result, parents } = kind {
-            for (number, present) in old.iter_mut().zip(parents) {
+        if let Row::Line { result, parents } = &position.row {
+            for (number, &present) in old.iter_mut().zip(parents) {
                 *number = number.saturating_add(u32::from(present));
             }
-            *new = new.saturating_add(u32::from(result));
+            *new = new.saturating_add(u32::from(*result));
         }
-    }
-    None
+        Some(position)
+    })
 }
 
 fn classify(text: &str, parents: usize) -> Row {

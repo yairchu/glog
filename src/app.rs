@@ -2997,6 +2997,72 @@ impl App {
         self.set_stat_unit(self.stat_unit.next());
     }
 
+    /// Reload the patch with more or fewer context lines, keeping folds and
+    /// the cursor on the same file line.
+    pub fn adjust_show_context(&mut self, delta: i32) {
+        let lines = crate::patch_options::adjust_context(
+            delta,
+            self.repository.as_ref().map(git::Repository::directory),
+        );
+        let anchor = match self.cursor_file(self.show_cursor) {
+            Some(CursorFile::Own { file, line }) => {
+                let position = crate::hunk::position(&self.file_patch(file), line);
+                Some((file.key.clone(), position.map(|position| position.new)))
+            }
+            _ => None,
+        };
+        let collapsed_patches = std::mem::take(&mut self.collapsed_patches);
+        let collapsed_directories = std::mem::take(&mut self.collapsed_directories);
+        let expanded_folds = std::mem::take(&mut self.expanded_folds);
+        self.cache.clear();
+        self.cache_order.clear();
+        self.load_show();
+        self.collapsed_patches = collapsed_patches;
+        self.collapsed_directories = collapsed_directories;
+        // Submodule patches are reloaded only when expanded again.
+        self.expanded_folds = expanded_folds
+            .into_iter()
+            .filter(|key| {
+                self.show_files
+                    .iter()
+                    .any(|file| file.key == *key && file.submodule.is_none())
+            })
+            .collect();
+        self.rebuild_show_rows();
+        if let Some((key, line)) = anchor {
+            if let Some(row) = self.show_context_anchor_row(&key, line) {
+                self.show_cursor = row;
+                self.show_scroll = Some(ShowScroll::Cursor);
+            }
+        }
+        if self.status.is_none() {
+            self.status = Some(format!("{lines} context lines"));
+        }
+    }
+
+    /// The row of `key`'s patch nearest to result line `line`, or its first row.
+    fn show_context_anchor_row(&self, key: &[u8], line: Option<u32>) -> Option<usize> {
+        let index = self.show_files.iter().position(|file| file.key == key)?;
+        let file = &self.show_files[index];
+        let positions: Vec<_> = crate::hunk::positions(&self.file_patch(file)).collect();
+        let rows = self
+            .show_rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.file == Some(index));
+        let distance = |source: usize| {
+            let position = positions.get(source.checked_sub(file.start)?)?.as_ref()?;
+            let line = line?;
+            matches!(position.row, crate::hunk::Row::Line { result: true, .. })
+                .then(|| position.new.abs_diff(line))
+        };
+        rows.clone()
+            .filter_map(|(row, show_row)| Some((distance(show_row.source)?, row)))
+            .min()
+            .map(|(_, row)| row)
+            .or_else(|| rows.map(|(row, _)| row).next())
+    }
+
     pub(crate) fn set_stat_unit(&mut self, unit: crate::diff_stats::Unit) {
         if self.stat_unit == unit {
             return;

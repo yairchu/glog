@@ -452,6 +452,8 @@ fn apply(event: Event, app: &mut App) {
             KeyCode::Char('B') if app.mode == Mode::Show => app.blame_show_line(),
             KeyCode::Char('B') if blame(app) => app.toggle_attribution(),
             KeyCode::Char('F') if app.mode == Mode::Show => app.open_show_file(),
+            KeyCode::Char('+' | '=') if app.mode == Mode::Show => app.adjust_show_context(1),
+            KeyCode::Char('-') if app.mode == Mode::Show => app.adjust_show_context(-1),
             KeyCode::Char('[') if app.mode == Mode::Show => app.jump_show_file(-1),
             KeyCode::Char(']') if app.mode == Mode::Show => app.jump_show_file(1),
             // Plain arrows act within the view, as horizontal keys do in

@@ -867,6 +867,7 @@ const HELP_ROWS: &[HelpRow] = &[
         ],
     ),
     ("[, ]", &[(show(DETAILED), "previous / next changed file")]),
+    ("+, -", &[(show(DETAILED), "more / fewer context lines")]),
     // Show links nothing in stash messages.
     (
         "Click link",

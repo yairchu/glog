@@ -558,6 +558,7 @@ so graph edges may span them.
 | `a`, `d`, `r`, `x`, `s` | toggle author/date/refs/hash/subject | — |
 | `Shift-←`, `Shift-→` | select previous/newer or next/older commit | previous/newer or next/older commit |
 | `[`, `]` | — | previous/next changed file |
+| `+`, `-` | — | show more/fewer context lines |
 | `←`, `→` | — | choose an inline folder or file in summaries |
 | `Enter` | open selected commit | expand/fold current folded file |
 | `z` | expand/fold selected merge history | expand/fold current folded file |
