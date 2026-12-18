@@ -5,6 +5,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ## Unreleased
 
+### Added
+
+- Press `+` or `-` in Show to show one more or one fewer context line around
+  changes.
+
 ## 1.6.0 - 2026-12-18
 
 ### Added
