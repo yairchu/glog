@@ -14,6 +14,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - `F` and `B` work on a collapsed file in Show, and they and `e` open a file
   header at the file's first change.
+- Selected rows, cursors and bars stay readable in themes whose bright black
+  is as light as their text: their background is now a fixed dark grey.
 
 ## 1.6.0 - 2026-12-18
 

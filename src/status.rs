@@ -1878,12 +1878,12 @@ impl StatusView {
         {
             let mut line = row.line();
             if self.offset + screen == self.cursor {
-                line.style = line.style.bg(Color::DarkGray);
+                line.style = line.style.bg(crate::ui::DARK_GRAY_BACKGROUND);
             }
             let row_area = Rect::new(area.x, self.origin + screen as u16, area.width, 1);
             if self.offset + screen == self.cursor {
                 frame.render_widget(
-                    Block::default().style(Style::default().bg(Color::DarkGray)),
+                    Block::default().style(Style::default().bg(crate::ui::DARK_GRAY_BACKGROUND)),
                     row_area,
                 );
             }
