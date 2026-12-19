@@ -3011,6 +3011,13 @@ impl App {
             }
             _ => None,
         };
+        // Keep the cursor where it is on screen rather than scrolling it to
+        // the top, unless the view has not been drawn yet.
+        let screen_position = (self.show_rows_width > 0).then(|| {
+            self.ensure_show_layout();
+            self.show_cursor_screen() as isize - self.show_offset as isize
+        });
+        let old_cursor = self.show_cursor;
         let collapsed_patches = std::mem::take(&mut self.collapsed_patches);
         let collapsed_directories = std::mem::take(&mut self.collapsed_directories);
         let expanded_folds = std::mem::take(&mut self.expanded_folds);
@@ -3029,12 +3036,12 @@ impl App {
             })
             .collect();
         self.rebuild_show_rows();
-        if let Some((key, line)) = anchor {
-            if let Some(row) = self.show_context_anchor_row(&key, line) {
-                self.show_cursor = row;
-                self.show_scroll = Some(ShowScroll::Cursor);
-            }
-        }
+        // Rows outside patches, such as the commit message, keep their index.
+        self.show_cursor = anchor
+            .and_then(|(key, line)| self.show_context_anchor_row(&key, line))
+            .unwrap_or(old_cursor.min(self.show_rows.len().saturating_sub(1)));
+        self.show_scroll =
+            Some(screen_position.map_or(ShowScroll::Cursor, ShowScroll::PreserveCursorPosition));
         if self.status.is_none() {
             self.status = Some(format!("{lines} context lines"));
         }
@@ -7839,5 +7846,65 @@ mod tests {
             drop(std::fs::File::open(&patterns));
         }
         assert!(!still_running, "git grep kept running after cancelling");
+    }
+
+    #[test]
+    fn adjusting_context_keeps_the_cursor_on_screen() {
+        use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
+        use ratatui::{backend::TestBackend, Terminal};
+        let directory = TestDirectory::new();
+        let _guard = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        let lines = |changed: std::ops::Range<usize>| {
+            (0..60)
+                .map(|line| {
+                    format!(
+                        "{line} {}\n",
+                        if changed.contains(&line) {
+                            "changed"
+                        } else {
+                            "same"
+                        }
+                    )
+                })
+                .collect::<String>()
+        };
+        std::fs::write("file.txt", lines(0..0)).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "initial"]);
+        std::fs::write("file.txt", lines(20..40)).unwrap();
+        git(&["commit", "-qam", "change"]);
+        let mut app = App::new(crate::git::load_watch_log().unwrap());
+        app.selected = 1;
+        app.mode = Mode::Show;
+        app.load_show();
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| crate::ansi::plain(&row.text) == "+30 changed")
+            .unwrap();
+        app.show_offset = app.show_cursor_screen() - 3;
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let position = |app: &App| app.show_cursor_screen() - app.show_offset;
+        assert_eq!(position(&app), 3);
+        // Unchanged context isolates the scroll from rows the reload adds.
+        app.adjust_show_context(0);
+        crate::patch_options::reset_context();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        assert_eq!(
+            crate::ansi::plain(&app.show_rows[app.show_cursor].text),
+            "+30 changed"
+        );
+        assert_eq!(position(&app), 3);
     }
 }

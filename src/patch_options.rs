@@ -170,6 +170,14 @@ pub fn adjust_context(delta: i32, directory: Option<&Path>) -> u32 {
     lines
 }
 
+/// Forget the session's context lines, as tests that adjust them must.
+#[cfg(test)]
+pub fn reset_context() {
+    *CONTEXT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
 fn configured_context(directory: Option<&Path>) -> u32 {
     directory
         .map_or_else(crate::git::read_command, crate::git::read_command_in)
