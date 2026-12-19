@@ -3286,6 +3286,38 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_file_opens_and_blames_at_its_first_change() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        let original = (1..=25).map(|n| format!("line {n}\n")).collect::<String>();
+        fs::write("file.txt", &original).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "original"]);
+        fs::write("file.txt", original.replace("line 10\n", "changed\n")).unwrap();
+        git(&["commit", "-qam", "change"]);
+
+        let mut app = crate::git::load_show_app(&["HEAD".into()]).unwrap();
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.file.is_some())
+            .unwrap();
+        if !app.show_rows[app.show_cursor].folded {
+            app.toggle_show_file();
+        }
+        assert!(app.show_rows[app.show_cursor].folded);
+        for key in ['F', 'B'] {
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!(app.status, None, "{key}");
+            let line = app.commits[app.selected].blame().unwrap();
+            assert_eq!((code(line).as_str(), line.number), ("changed", 10), "{key}");
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(app.mode, Mode::Show);
+        }
+    }
+
+    #[test]
     fn review_blame_uses_recorded_submodule_revisions_and_repository() {
         use crate::git::tests::git as output;
         let directory = TestDirectory::new();

@@ -405,6 +405,17 @@ struct ShowFile<'a> {
     line: usize,
 }
 
+impl ShowFile<'_> {
+    /// The selected row, or the first change when a file header is selected,
+    /// as it is in a collapsed file, so that the file opens where it changed.
+    fn source_line(&self) -> usize {
+        if crate::hunk::position(&self.patch, self.line).is_some() {
+            return self.line;
+        }
+        crate::hunk::first_change(&self.patch).unwrap_or(self.line)
+    }
+}
+
 impl App {
     fn patch_sides(&self, file: &FileSection) -> Result<crate::blame::PatchSides, String> {
         Ok(match &self.submodule_patch {
@@ -2546,8 +2557,9 @@ impl App {
                 .app
                 .show_repository()
                 .map_or_else(git::Repository::main, |repository| Ok(repository.clone()))?;
-            let (parent, line) = crate::blame::patch_position(&selected.patch, selected.line)
-                .ok_or("Select a code line or hunk")?;
+            let (parent, line) =
+                crate::blame::patch_position(&selected.patch, selected.source_line())
+                    .ok_or("Select a code line or hunk")?;
             let (version, path) = crate::blame::patch_file(
                 &selected.app.patch_sides(selected.file)?,
                 &selected.patch,
@@ -2599,7 +2611,7 @@ impl App {
             selected.app.patch_sides(selected.file)?,
             selected.app.patch_textconv(selected.file),
             &selected.patch,
-            selected.line,
+            selected.source_line(),
             &selected.file.path_bytes,
             repository,
             date,
@@ -2699,7 +2711,7 @@ impl App {
             root,
             git::raw_path(&file.path_bytes),
             &selected.patch,
-            selected.line,
+            selected.source_line(),
             worktree,
             if selected.app.patch_textconv(selected.file) {
                 crate::editor::Textconv::Allowed

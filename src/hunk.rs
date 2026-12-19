@@ -95,6 +95,23 @@ pub fn positions(patch: &str) -> impl Iterator<Item = Option<Position>> + '_ {
     })
 }
 
+/// The row of the patch's first change: the result line where it happens,
+/// or a deletion when no result line follows it in its hunk, as in a deleted
+/// file.
+pub fn first_change(patch: &str) -> Option<usize> {
+    let rows: Vec<_> = positions(patch)
+        .map(|position| position.map(|p| p.row))
+        .collect();
+    let changed = rows.iter().position(|row| {
+        matches!(row, Some(Row::Line { result, parents }) if !result || parents.contains(&false))
+    })?;
+    let result = rows[changed..]
+        .iter()
+        .take_while(|row| !matches!(row, Some(Row::Header)))
+        .position(|row| matches!(row, Some(Row::Line { result: true, .. })));
+    Some(changed + result.unwrap_or(0))
+}
+
 fn classify(text: &str, parents: usize) -> Row {
     // diff.suppressBlankEmpty prints blank context lines without a space.
     if text.is_empty() {

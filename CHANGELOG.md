@@ -10,6 +10,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 - Press `+` or `-` in Show to show one more or one fewer context line around
   changes.
 
+### Fixed
+
+- `F` and `B` work on a collapsed file in Show, and they and `e` open a file
+  header at the file's first change.
+
 ## 1.6.0 - 2026-12-18
 
 ### Added

@@ -664,6 +664,31 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_show_file_opens_at_its_first_change() {
+        use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        let original = (1..=25).map(|n| format!("line {n}\n")).collect::<String>();
+        std::fs::write("file.txt", &original).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "original"]);
+        std::fs::write("file.txt", original.replace("line 10\n", "changed\n")).unwrap();
+        git(&["commit", "-qam", "change"]);
+        let mut app = crate::git::load_show_app(&[]).unwrap();
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.file.is_some())
+            .unwrap();
+        if !app.show_rows[app.show_cursor].folded {
+            app.toggle_show_file();
+        }
+        let target = app.show_editor_target(app.show_cursor).unwrap();
+        assert_eq!(target.line, Some(10));
+    }
+
+    #[test]
     fn wrapped_show_editor_targets_source_columns_after_historical_line_mapping() {
         use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
         use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
