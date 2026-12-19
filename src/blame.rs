@@ -2465,7 +2465,7 @@ mod tests {
         assert_eq!(app.blame_wrap.cursor, (0, 3));
         assert_eq!(app.visible_log_rows, [Some(0); 3]);
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(0, 3)].bg, ratatui::style::Color::DarkGray);
+        assert_eq!(buffer[(0, 3)].bg, crate::ui::DARK_GRAY_BACKGROUND);
         assert_eq!(buffer[(0, 2)].bg, ratatui::style::Color::Reset);
 
         app.next_match(false);
@@ -2555,7 +2555,7 @@ mod tests {
             let rows = app.log_row_origin..app.log_row_origin + app.visible_log_rows.len() as u16;
             assert!(
                 rows.into_iter().any(|y| (0..buffer.area.width)
-                    .any(|x| buffer[(x, y)].bg == ratatui::style::Color::DarkGray)),
+                    .any(|x| buffer[(x, y)].bg == crate::ui::DARK_GRAY_BACKGROUND)),
                 "cursor disappeared after {step} Down presses"
             );
             input::handle(Event::Key(KeyEvent::from(KeyCode::Down)), &mut app);
@@ -2641,7 +2641,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             terminal.backend().buffer()[(column, row)].bg,
-            ratatui::style::Color::DarkGray
+            crate::ui::DARK_GRAY_BACKGROUND
         );
         input::handle(click, &mut app);
         assert_eq!(app.mode, Mode::Show);
