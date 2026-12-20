@@ -29,6 +29,7 @@ mod operation;
 mod pager;
 mod patch_options;
 mod path_groups;
+mod pins;
 mod prompt_history;
 mod prompt_operands;
 mod range_diff;

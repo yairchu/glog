@@ -2343,6 +2343,7 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
     // Reach a page further each way so scrolling finds headers resolved.
     let reach = 2 * usize::from(area.height).max(1);
     let nearby = app.show_cursor.saturating_sub(reach)..app.show_cursor + reach;
+    app.resolve_pins(nearby.clone());
     if !app.searching_hunks() && app.resolve_hunk_scopes(nearby) {
         // Longer headers can wrap onto more lines; keep the top line in place.
         let anchor = (app.show_row_starts.len() == app.show_rows.len() + 1).then(|| {
@@ -2466,10 +2467,12 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
     let within = app.show_offset - app.show_row_starts[first];
     // Each row takes at least one screen line, so no later row can be visible.
     let visible = first..rows.min(first + height);
-    if app.show_rows[visible.clone()]
-        .iter()
-        .any(|row| row.path.is_some() || row.message_entry(&app.show_links).is_some())
-    {
+    if visible.clone().any(|index| {
+        let row = &app.show_rows[index];
+        row.path.is_some()
+            || row.message_entry(&app.show_links).is_some()
+            || app.pin_links(index).is_some()
+    }) {
         // Render an ID mask with exactly the viewport's wrapping and scroll rules.
         // This keeps hit targets correct for wide characters and wrapped hashes.
         use ratatui::{buffer::Buffer, widgets::Widget};
@@ -2479,7 +2482,10 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
             .map(|index| {
                 let mut marked =
                     Line::raw(ansi::normalized_line(&app.show_rows[index].text).to_string());
-                if let Some(links) = app.show_rows[index].message_entry(&app.show_links) {
+                let links = app.show_rows[index]
+                    .message_entry(&app.show_links)
+                    .or_else(|| app.pin_links(index));
+                if let Some(links) = links {
                     marked = ansi::style_ranges(
                         marked,
                         links.iter().map(|link| {
@@ -2631,6 +2637,11 @@ fn styled_show_line(app: &App, index: usize, selected: bool) -> Line<'static> {
         let style = Style::default()
             .fg(Color::LightCyan)
             .add_modifier(Modifier::UNDERLINED);
+        line = ansi::style_ranges(line, links.iter().map(|link| (link.range.clone(), style)));
+    }
+    if let Some(links) = app.pin_links(index) {
+        // Keep the patch's colors.
+        let style = Style::default().add_modifier(Modifier::UNDERLINED);
         line = ansi::style_ranges(line, links.iter().map(|link| (link.range.clone(), style)));
     }
     if row.file.is_none() {

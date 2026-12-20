@@ -4723,6 +4723,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn changed_dependency_pins_link_to_github_comparisons() {
+        let directory = TestDirectory::new();
+        let _guard = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        let (old, new) = ("1".repeat(40), "2".repeat(40));
+        let stack = |commit: &str| {
+            format!(
+                "resolver: lts-22.0\nextra-deps:\n- git: https://github.com/owner/dep.git\n  commit: {commit}\n"
+            )
+        };
+        fs::create_dir("sub dir").unwrap();
+        fs::write("sub dir/stack.yaml", stack(&old)).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        fs::write("sub dir/stack.yaml", stack(&new)).unwrap();
+        git(&["commit", "-qam", "bump"]);
+        let mut app = load_show_app(&["HEAD".into()]).unwrap();
+        app.resolve_pins(0..app.show_rows.len());
+        let url = format!("https://github.com/owner/dep/compare/{old}...{new}");
+        for (marker, revision) in [("-", &old), ("+", &new)] {
+            let index = app
+                .show_rows
+                .iter()
+                .position(|row| {
+                    crate::ansi::plain(&row.text).starts_with(&format!("{marker}  commit:"))
+                })
+                .unwrap();
+            let links = app.pin_links(index).unwrap();
+            let text = crate::ansi::plain(&app.show_rows[index].text);
+            assert_eq!(&text[links[0].range.clone()], revision);
+            assert_eq!(
+                links[0].target,
+                crate::commit_links::Target::Url(url.clone())
+            );
+        }
+    }
+
+    #[test]
     fn submodule_expansion_uses_recorded_commits_and_nested_folds() {
         let directory = TestDirectory::new();
         let _guard = CurrentDirGuard::enter(directory.path());

@@ -9,6 +9,9 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - Press `+` or `-` in Show to show one more or one fewer context line around
   changes.
+- Changed Git dependency revisions in stack.yaml, CMake (CPM and
+  FetchContent), Cargo.toml, Cargo.lock and flake.lock patches are underlined;
+  click one to compare the two revisions on GitHub.
 
 ### Fixed
 
