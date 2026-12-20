@@ -316,7 +316,7 @@ fn restart_args(app: &App, launched: (views::View, bool), launch_args: &[String]
     let args: &[&str] = match target {
         (View::StatusLog, true) => &["status"],
         (View::StatusLog, false) => &[],
-        (View::Branches, _) => &["branch"],
+        (View::Branches, _) => &["branch", "--watch"],
         (View::Stashes, _) => &["stash", "--watch"],
         (View::Reflog, _) => &["reflog", "--watch"],
         (View::Original | View::Command(_), _) => return launch_args.to_vec(),
