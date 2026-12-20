@@ -158,15 +158,15 @@ fn context() -> Option<u32> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Grow or shrink patch context from the current count, starting from the
-/// patch's own `-U` option, given as `explicit`, or else the repository's
-/// `diff.context`, and return the new count.
+/// Grow or shrink patch context from the patch's own `-U` option, given as
+/// `explicit`, or else the session's count or the repository's
+/// `diff.context`, and return the new count, which becomes the session's.
 pub fn adjust_context(delta: i32, explicit: Option<u32>, directory: Option<&Path>) -> u32 {
     let mut context = CONTEXT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let current = context
-        .or(explicit)
+    let current = explicit
+        .or(*context)
         .unwrap_or_else(|| configured_context(directory));
     let lines = current.saturating_add_signed(delta);
     *context = Some(lines);
@@ -174,29 +174,33 @@ pub fn adjust_context(delta: i32, explicit: Option<u32>, directory: Option<&Path
 }
 
 /// The context lines that Git diff options such as `-U5` set, the last
-/// taking effect as in Git.
+/// taking effect as in Git. They take precedence over the session's.
 pub fn explicit_context(args: &[String]) -> Option<u32> {
     args.iter()
         .take_while(|arg| *arg != "--")
-        .filter_map(|arg| {
-            arg.strip_prefix("--unified=")
-                .or_else(|| arg.strip_prefix("-U"))
-                .and_then(|lines| lines.parse().ok())
-        })
+        .filter_map(|arg| unified(arg))
         .last()
 }
 
-/// The option to follow diff options with, so that the session's context
-/// lines replace any they set, which would otherwise take precedence over
-/// the configuration [`apply`] passes. Diffs without such options get none,
-/// as `-U` would also turn on a patch that options like `--stat` omit.
-pub fn context_override(args: &[String]) -> Option<String> {
-    override_with(args, context())
+fn unified(arg: &str) -> Option<u32> {
+    arg.strip_prefix("--unified=")
+        .or_else(|| arg.strip_prefix("-U"))
+        .and_then(|lines| lines.parse().ok())
 }
 
-fn override_with(args: &[String], lines: Option<u32>) -> Option<String> {
-    explicit_context(args)?;
-    lines.map(|lines| format!("--unified={lines}"))
+/// Diff options with their context lines set to `lines`.
+pub fn with_context(args: &[String], lines: u32) -> Vec<String> {
+    let options = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    let mut args = args.to_vec();
+    for arg in &mut args[..options] {
+        if unified(arg).is_some() {
+            *arg = format!("--unified={lines}");
+        }
+    }
+    args
 }
 
 /// Forget the session's context lines, as tests that adjust them must.
@@ -240,17 +244,14 @@ mod tests {
     use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
 
     #[test]
-    fn adjusted_context_replaces_explicit_unified_options() {
+    fn adjusting_context_rewrites_explicit_unified_options() {
         let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
         let explicit = args(&["-U10", "A", "--unified=7", "B", "--", "-U1"]);
         assert_eq!(explicit_context(&explicit), Some(7));
-        assert_eq!(override_with(&explicit, None), None);
         assert_eq!(
-            override_with(&explicit, Some(4)).as_deref(),
-            Some("--unified=4")
+            with_context(&explicit, 4),
+            args(&["--unified=4", "A", "--unified=4", "B", "--", "-U1"])
         );
-        // Configuration already applies, and -U would add a patch to --stat.
-        assert_eq!(override_with(&args(&["--stat", "A", "B"]), Some(4)), None);
     }
 
     #[test]

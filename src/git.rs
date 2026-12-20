@@ -1946,8 +1946,6 @@ pub fn show_at(
         CommitKind::Comparison { .. } => {
             let mut args = vec!["diff", "--color=always", "--no-ext-diff"];
             args.extend(commit.diff_args.iter().map(String::as_str));
-            let context = crate::patch_options::context_override(&commit.diff_args);
-            args.extend(context.as_deref());
             show_diff(&args, paths)
         }
         CommitKind::Revision => {

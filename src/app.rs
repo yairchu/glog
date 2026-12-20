@@ -3041,6 +3041,10 @@ impl App {
             explicit,
             self.repository.as_ref().map(git::Repository::directory),
         );
+        if explicit.is_some() {
+            let commit = &mut self.commits[self.selected];
+            commit.diff_args = crate::patch_options::with_context(&commit.diff_args, lines);
+        }
         let anchor = match self.cursor_file(self.show_cursor) {
             Some(CursorFile::Own { file, line }) => {
                 let position = crate::hunk::position(&self.file_patch(file), line);
