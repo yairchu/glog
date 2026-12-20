@@ -34,6 +34,7 @@ mod prompt_history;
 mod prompt_operands;
 mod range_diff;
 mod recheck;
+mod restart;
 mod search;
 mod stash;
 mod status;
@@ -79,6 +80,8 @@ fn main() -> ExitCode {
         }
     };
     app.load_histories();
+    let mut installed = restart::Installed::current();
+    let launched_view = app.views.active();
     let mut terminal = match start_terminal() {
         Ok(terminal) => terminal,
         Err(error) => {
@@ -89,10 +92,13 @@ fn main() -> ExitCode {
     let mut guard = TerminalGuard(true);
     app.enable_images();
     let mut title = terminal_title::Title::new();
-    let result = run(&mut terminal, &mut app, &mut title);
+    let result = run(&mut terminal, &mut app, &mut title, &mut installed);
     let title_result = title.restore();
     let _ = app.images.clear(&mut io::stdout());
     let restored = title_result.and(guard.restore());
+    if app.restart && result.is_ok() && restored.is_ok() {
+        return installed.restart(&restart_args(&app, launched_view, &args));
+    }
     let result = result.and_then(|message| {
         restored?;
         if let Some(picker) = app.branch_picker() {
@@ -288,6 +294,23 @@ fn launch(
     Ok(Launch::Interactive(Box::new(app)))
 }
 
+/// The command line that reopens the active view: the launch command for
+/// the view it opened, including typed commands, which work differently
+/// on the command line.
+fn restart_args(app: &App, launched: views::View, launch_args: &[String]) -> Vec<String> {
+    use views::View;
+    let args: &[&str] = match app.views.active() {
+        view if view == launched => return launch_args.to_vec(),
+        View::StatusLog if app.mode == app::Mode::Status => &["status"],
+        View::StatusLog => &[],
+        View::Branches => &["branch"],
+        View::Stashes => &["stash", "--watch"],
+        View::Reflog => &["reflog", "--watch"],
+        View::Original | View::Command(_) => return launch_args.to_vec(),
+    };
+    args.iter().map(|&arg| arg.to_owned()).collect()
+}
+
 fn initialize_views(app: &mut App, command: Command, git_args: &[String]) {
     let view = match command {
         Command::Status => views::View::StatusLog,
@@ -468,7 +491,9 @@ fn run<B: ratatui::backend::Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     title: &mut terminal_title::Title,
+    installed: &mut restart::Installed,
 ) -> io::Result<Option<&'static str>> {
+    let mut focused = app.focused;
     let mut watch_recheck = recheck::Recheck::new(Instant::now());
     let mut status_recheck = recheck::Recheck::new(Instant::now());
     let mut deferred = None;
@@ -587,6 +612,15 @@ fn run<B: ratatui::backend::Backend>(
                 event::poll(Duration::ZERO)?.then(event::read).transpose()
             })?;
         }
+        if app.focused && !focused {
+            if let Some(version) = installed.update() {
+                app.status = Some(format!(
+                    "glog {version} is installed; type :restart to switch to it"
+                ));
+                changed = true;
+            }
+        }
+        focused = app.focused;
         if app.mode == app::Mode::Status && status_recheck.due(app.focused, Instant::now()) {
             if let Some(view) = &mut app.status_view {
                 // The view records a failed refresh in its footer.

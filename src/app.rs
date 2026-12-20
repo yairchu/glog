@@ -644,6 +644,8 @@ pub struct App {
     pub show_tab_start: u16,
     pub show_tab_end: u16,
     pub quit: bool,
+    /// Quitting to start the installed glog in this view.
+    pub restart: bool,
     pub exit_on_esc: bool,
     pub pending_history: Option<Vec<String>>,
     pub show_paths: Vec<String>,
@@ -795,6 +797,7 @@ impl App {
             show_tab_start: 13,
             show_tab_end: 19,
             quit: false,
+            restart: false,
             exit_on_esc: false,
             pending_history: None,
             show_paths: Vec::new(),
@@ -5565,6 +5568,11 @@ impl App {
             return;
         }
         if matches!(value, "q" | "quit") {
+            self.quit = true;
+            return;
+        }
+        if value == "restart" {
+            self.restart = true;
             self.quit = true;
             return;
         }
