@@ -157,6 +157,31 @@ pub struct Traversal {
     pub reversed: bool,
 }
 
+impl Traversal {
+    /// Patterns and pathspecs can spell traversal flags. Git lets the last
+    /// first-parent option win, while each --reverse toggles the display order.
+    fn parse(user_args: &[String]) -> Self {
+        let mut traversal = Self::default();
+        let mut args = user_args.iter();
+        while let Some(arg) = args.next() {
+            if arg == "--" {
+                break;
+            }
+            if crate::log_format::takes_pattern(arg) {
+                args.next();
+                continue;
+            }
+            match arg.as_str() {
+                "--first-parent" => traversal.first_parent_only = true,
+                "--no-first-parent" => traversal.first_parent_only = false,
+                "--reverse" => traversal.reversed = !traversal.reversed,
+                _ => {}
+            }
+        }
+        traversal
+    }
+}
+
 /// Git's styled ref names, with a plain view for identity checks and search.
 /// Keep both representations together so ANSI escapes never become ref text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -703,25 +728,7 @@ fn read_log_sources_at(
     } else {
         parse_log_sources(&String::from_utf8_lossy(&output.stdout))?
     };
-    // Patterns and pathspecs can spell traversal flags. Git lets the last
-    // first-parent option win, while each --reverse toggles the display order.
-    let mut traversal = Traversal::default();
-    let mut args = user_args.iter();
-    while let Some(arg) = args.next() {
-        if arg == "--" {
-            break;
-        }
-        if crate::log_format::takes_pattern(arg) {
-            args.next();
-            continue;
-        }
-        match arg.as_str() {
-            "--first-parent" => traversal.first_parent_only = true,
-            "--no-first-parent" => traversal.first_parent_only = false,
-            "--reverse" => traversal.reversed = !traversal.reversed,
-            _ => {}
-        }
-    }
+    let traversal = Traversal::parse(user_args);
     for commit in &mut commits {
         commit.traversal = traversal;
     }
