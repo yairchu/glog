@@ -159,15 +159,44 @@ fn context() -> Option<u32> {
 }
 
 /// Grow or shrink patch context from the current count, starting from the
-/// repository's `diff.context`, and return the new count.
-pub fn adjust_context(delta: i32, directory: Option<&Path>) -> u32 {
+/// patch's own `-U` option, given as `explicit`, or else the repository's
+/// `diff.context`, and return the new count.
+pub fn adjust_context(delta: i32, explicit: Option<u32>, directory: Option<&Path>) -> u32 {
     let mut context = CONTEXT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let current = context.unwrap_or_else(|| configured_context(directory));
+    let current = context
+        .or(explicit)
+        .unwrap_or_else(|| configured_context(directory));
     let lines = current.saturating_add_signed(delta);
     *context = Some(lines);
     lines
+}
+
+/// The context lines that Git diff options such as `-U5` set, the last
+/// taking effect as in Git.
+pub fn explicit_context(args: &[String]) -> Option<u32> {
+    args.iter()
+        .take_while(|arg| *arg != "--")
+        .filter_map(|arg| {
+            arg.strip_prefix("--unified=")
+                .or_else(|| arg.strip_prefix("-U"))
+                .and_then(|lines| lines.parse().ok())
+        })
+        .last()
+}
+
+/// The option to follow diff options with, so that the session's context
+/// lines replace any they set, which would otherwise take precedence over
+/// the configuration [`apply`] passes. Diffs without such options get none,
+/// as `-U` would also turn on a patch that options like `--stat` omit.
+pub fn context_override(args: &[String]) -> Option<String> {
+    override_with(args, context())
+}
+
+fn override_with(args: &[String], lines: Option<u32>) -> Option<String> {
+    explicit_context(args)?;
+    lines.map(|lines| format!("--unified={lines}"))
 }
 
 /// Forget the session's context lines, as tests that adjust them must.
@@ -209,6 +238,20 @@ fn apply_mode(command: &mut Command, mode: Option<ColorMoved>) {
 mod tests {
     use super::*;
     use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
+
+    #[test]
+    fn adjusted_context_replaces_explicit_unified_options() {
+        let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        let explicit = args(&["-U10", "A", "--unified=7", "B", "--", "-U1"]);
+        assert_eq!(explicit_context(&explicit), Some(7));
+        assert_eq!(override_with(&explicit, None), None);
+        assert_eq!(
+            override_with(&explicit, Some(4)).as_deref(),
+            Some("--unified=4")
+        );
+        // Configuration already applies, and -U would add a patch to --stat.
+        assert_eq!(override_with(&args(&["--stat", "A", "B"]), Some(4)), None);
+    }
 
     #[test]
     fn session_flags_preserve_patterns_paths_and_other_options() {

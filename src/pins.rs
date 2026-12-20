@@ -14,6 +14,9 @@ pub struct Pin {
     pub repository: String,
     /// The commit or tag to check out.
     pub revision: String,
+    /// The dependency's name in the manifest, which tells apart entries of
+    /// one repository. None where the format names none.
+    pub name: Option<String>,
     /// The zero-based line holding the revision's text.
     pub line: usize,
     /// The byte range of the revision's text within its line. Shorthands such
@@ -74,19 +77,17 @@ pub fn pins(path: &str, text: &str) -> Vec<Pin> {
 }
 
 /// The pins of `path` whose revision differs between its `old` and `new`
-/// contents. Pins pair up by repository, in order.
+/// contents. Pins pair up by repository and name, in order.
 pub fn changes(path: &str, old: &str, new: &str) -> Vec<Change> {
+    let key = |pin: &Pin| (repository_key(&pin.repository), pin.name.clone());
     let mut old: Vec<_> = pins(path, old).into_iter().map(Some).collect();
     pins(path, new)
         .into_iter()
         .filter_map(|new| {
-            let key = repository_key(&new.repository);
+            let wanted = key(&new);
             let old = old
                 .iter_mut()
-                .find(|old| {
-                    old.as_ref()
-                        .is_some_and(|old| repository_key(&old.repository) == key)
-                })?
+                .find(|old| old.as_ref().is_some_and(|old| key(old) == wanted))?
                 .take()?;
             (old.revision != new.revision).then_some(Change { old, new })
         })
@@ -129,6 +130,12 @@ pub fn github(url: &str) -> Option<String> {
     (valid(owner) && valid(repo)).then(|| format!("{owner}/{repo}"))
 }
 
+impl Pin {
+    fn named(self, name: Option<String>) -> Self {
+        Self { name, ..self }
+    }
+}
+
 /// A value's text and where it was written.
 #[derive(Clone, Debug)]
 struct Value {
@@ -142,6 +149,7 @@ impl Value {
         Pin {
             repository,
             revision: self.text.clone(),
+            name: None,
             line: self.line,
             columns: self.columns.clone(),
         }
@@ -153,6 +161,7 @@ impl Value {
         Pin {
             repository,
             revision: self.text[range.clone()].to_owned(),
+            name: None,
             line: self.line,
             columns: start + range.start..start + range.end,
         }
@@ -415,6 +424,18 @@ fn cmake_package(arguments: &[&Value], cpm: bool) -> Option<Pin> {
     if cpm && arguments.len() == 1 {
         return cpm_uri(arguments[0]);
     }
+    let name = if cpm {
+        arguments
+            .windows(2)
+            .find(|pair| pair[0].text == "NAME")
+            .map(|pair| pair[1].text.clone())
+    } else {
+        arguments.first().map(|name| name.text.clone())
+    };
+    cmake_options(arguments, cpm).map(|pin| pin.named(name))
+}
+
+fn cmake_options(arguments: &[&Value], cpm: bool) -> Option<Pin> {
     let mut repository = None;
     let mut tag = None;
     let mut version = None;
@@ -478,24 +499,33 @@ fn cpm_uri(uri: &Value) -> Option<Pin> {
 
 /// Dependencies with `git` and `rev` or `tag`, inline or as tables.
 fn cargo_manifest(text: &str) -> Vec<Pin> {
-    fn finish(git: &mut Option<String>, revision: &mut Option<Value>, pins: &mut Vec<Pin>) {
+    fn finish(
+        name: &str,
+        git: &mut Option<String>,
+        revision: &mut Option<Value>,
+        pins: &mut Vec<Pin>,
+    ) {
         if let Some((git, revision)) = git.take().zip(revision.take()) {
-            pins.push(revision.pin(git));
+            pins.push(revision.pin(git).named(Some(name.to_owned())));
         }
     }
+    let unquoted = |key: &str| key.trim().trim_matches(['"', '\'']).to_owned();
     let mut pins = Vec::new();
     // Keys of a `[dependencies.NAME]` style table.
-    let (mut git, mut revision) = (None, None);
+    let (mut table, mut git, mut revision) = (String::new(), None, None);
     for (number, line) in text.lines().enumerate() {
         let line = without_comment(line);
-        if line.trim_start().starts_with('[') {
-            finish(&mut git, &mut revision, &mut pins);
+        if let Some(header) = line.trim_start().strip_prefix('[') {
+            finish(&table, &mut git, &mut revision, &mut pins);
+            let header = header.trim_end().trim_end_matches(']');
+            table = unquoted(header.rsplit('.').next().unwrap_or(header));
             continue;
         }
         let Some(equals) = line.find('=') else {
             continue;
         };
         if line[equals + 1..].trim_start().starts_with('{') {
+            let name = unquoted(&line[..equals]);
             let (mut git, mut revision) = (None, None);
             for (key, value) in pairs(line, equals + 1, number, '=') {
                 match key.as_str() {
@@ -504,7 +534,7 @@ fn cargo_manifest(text: &str) -> Vec<Pin> {
                     _ => {}
                 }
             }
-            finish(&mut git, &mut revision, &mut pins);
+            finish(&name, &mut git, &mut revision, &mut pins);
         } else if let Some((key, value)) = pairs(line, 0, number, '=').pop() {
             match key.as_str() {
                 "git" => git = Some(value.text),
@@ -513,16 +543,25 @@ fn cargo_manifest(text: &str) -> Vec<Pin> {
             }
         }
     }
-    finish(&mut git, &mut revision, &mut pins);
+    finish(&table, &mut git, &mut revision, &mut pins);
     pins
 }
 
 /// Packages from Git, with sources like `git+URL?rev=main#COMMIT`.
 fn cargo_lock(text: &str) -> Vec<Pin> {
+    // The name of the current `[[package]]`, which precedes its source.
+    let mut name = None;
     text.lines()
         .enumerate()
         .filter_map(|(number, line)| {
+            if line.trim_start().starts_with('[') {
+                name = None;
+            }
             let (key, value) = pairs(line, 0, number, '=').into_iter().next()?;
+            if key == "name" {
+                name = Some(value.text);
+                return None;
+            }
             if key != "source" {
                 return None;
             }
@@ -530,7 +569,11 @@ fn cargo_lock(text: &str) -> Vec<Pin> {
             let hash = source.rfind('#')?;
             let url = &source[..source.find('?').unwrap_or(hash).min(hash)];
             let start = "git+".len() + hash + 1;
-            Some(value.part(url.to_owned(), start..value.text.len()))
+            Some(
+                value
+                    .part(url.to_owned(), start..value.text.len())
+                    .named(name.clone()),
+            )
         })
         .collect()
 }
@@ -538,13 +581,16 @@ fn cargo_lock(text: &str) -> Vec<Pin> {
 /// The `locked` revisions of GitHub, GitLab, and Git inputs.
 fn flake_lock(text: &str) -> Vec<Pin> {
     let mut pins = Vec::new();
-    // Fields of the current `locked` object.
-    let mut locked: Option<Vec<(String, Value)>> = None;
+    // The keys of the objects enclosing the current line, by indentation.
+    let mut objects: Vec<(usize, String)> = Vec::new();
+    /// The name of a `locked` object's node, and the fields read so far.
+    type Locked = (Option<String>, Vec<(String, Value)>);
+    let mut locked: Option<Locked> = None;
     for (number, line) in text.lines().enumerate() {
         let content = line.trim();
-        if let Some(fields) = &mut locked {
+        if let Some((_, fields)) = &mut locked {
             if content.starts_with('}') {
-                let fields = locked.take().unwrap();
+                let (name, fields) = locked.take().unwrap();
                 let field = |name: &str| {
                     fields
                         .iter()
@@ -569,13 +615,24 @@ fn flake_lock(text: &str) -> Vec<Pin> {
                     _ => None,
                 };
                 if let Some((repository, revision)) = repository.zip(field("rev")) {
-                    pins.push(revision.pin(repository));
+                    pins.push(revision.pin(repository).named(name));
                 }
             } else {
                 fields.extend(pairs(line, 0, number, ':'));
             }
-        } else if content.starts_with("\"locked\"") && content.ends_with('{') {
-            locked = Some(Vec::new());
+        } else if let Some(key) = content
+            .strip_suffix('{')
+            .and_then(|content| content.trim_end().strip_suffix(':'))
+        {
+            let indent = line.len() - line.trim_start().len();
+            while objects.last().is_some_and(|(outer, _)| *outer >= indent) {
+                objects.pop();
+            }
+            if key.trim() == "\"locked\"" {
+                locked = Some((objects.last().map(|(_, node)| node.clone()), Vec::new()));
+            } else {
+                objects.push((indent, key.trim().trim_matches('"').to_owned()));
+            }
         }
     }
     pins
@@ -604,6 +661,10 @@ mod tests {
                 format!("{} {}", pin.repository, pin.revision)
             })
             .collect()
+    }
+
+    fn names(path: &str, text: &str) -> Vec<Option<String>> {
+        pins(path, text).into_iter().map(|pin| pin.name).collect()
     }
 
     #[test]
@@ -672,6 +733,19 @@ CPMAddPackage(URI \"gh:h/eight@3.1\" OPTIONS \"X ON\")
                 "https://github.com/h/eight v3.1".into(),
             ]
         );
+        assert_eq!(
+            names("cmake/deps.cmake", &text),
+            [
+                None,
+                None,
+                Some("three"),
+                Some("four"),
+                Some("six"),
+                None,
+                None
+            ]
+            .map(|name| name.map(str::to_owned))
+        );
     }
 
     #[test]
@@ -699,6 +773,10 @@ four = {{ version = \"1\", features = [\"a\", \"b\"], tag = \"v4\", git = \"http
                 "https://github.com/d/four v4".into(),
             ]
         );
+        assert_eq!(
+            names("Cargo.toml", &text),
+            ["one", "three", "four"].map(|name| Some(name.to_owned()))
+        );
         let lock = format!(
             "[[package]]
 name = \"one\"
@@ -714,6 +792,7 @@ source = \"registry+https://github.com/rust-lang/crates.io-index\"
             summary("Cargo.lock", &lock),
             [format!("https://github.com/a/one {NEW}")]
         );
+        assert_eq!(names("Cargo.lock", &lock), [Some("one".to_owned())]);
     }
 
     #[test]
@@ -761,6 +840,10 @@ source = \"registry+https://github.com/rust-lang/crates.io-index\"
                 format!("https://example.com/tool {NEW}"),
             ]
         );
+        assert_eq!(
+            names("flake.lock", &text),
+            ["nixpkgs", "tool"].map(|name| Some(name.to_owned()))
+        );
     }
 
     #[test]
@@ -778,6 +861,46 @@ source = \"registry+https://github.com/rust-lang/crates.io-index\"
             (&*changes[0].old.revision, &*changes[0].new.revision),
             (OLD, NEW)
         );
+    }
+
+    #[test]
+    fn changes_pair_pins_of_one_repository_by_name() {
+        let lock = |nodes: &[(&str, &str)]| {
+            let nodes: Vec<_> = nodes
+                .iter()
+                .map(|(name, rev)| {
+                    format!(
+                        r#"    "{name}": {{
+      "inputs": {{
+        "systems": "systems"
+      }},
+      "locked": {{
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "{rev}",
+        "type": "github"
+      }}
+    }}"#
+                    )
+                })
+                .collect();
+            format!("{{\n  \"nodes\": {{\n{}\n  }}\n}}\n", nodes.join(",\n"))
+        };
+        const ADDED: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let old = lock(&[("nixpkgs", OLD), ("nixpkgs_2", NEW)]);
+        let new = lock(&[("nixos", ADDED), ("nixpkgs", OLD), ("nixpkgs_2", ADDED)]);
+        let changes = changes("flake.lock", &old, &new);
+        let pairs: Vec<_> = changes
+            .iter()
+            .map(|change| {
+                (
+                    change.old.name.as_deref(),
+                    &*change.old.revision,
+                    &*change.new.revision,
+                )
+            })
+            .collect();
+        assert_eq!(pairs, [(Some("nixpkgs_2"), NEW, ADDED)]);
     }
 
     #[test]
