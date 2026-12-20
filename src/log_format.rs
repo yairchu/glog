@@ -240,20 +240,23 @@ impl LogFormat {
 
     #[cfg(test)]
     pub fn row(&self, commit: &Commit, columns: Option<&Columns>) -> Row {
-        self.row_with_fixup(commit, columns, Style::default(), None)
+        self.row_with_fixup(commit, columns, Style::default(), None, false)
     }
 
+    /// `expand_forks` names every branch leaving the history at the commit,
+    /// rather than the first and how many others.
     pub fn row_with_fixup(
         &self,
         commit: &Commit,
         columns: Option<&Columns>,
         hash_style: Style,
         fixup: Option<&crate::fixups::Label>,
+        expand_forks: bool,
     ) -> Row {
         let (spans, urls) = match &commit.annotation {
-            None => return self.commit_row(commit, columns, hash_style, fixup),
+            None => return self.commit_row(commit, columns, hash_style, fixup, expand_forks),
             Some(Annotation::Reflog(_)) => {
-                return self.commit_row(commit, columns, hash_style, None)
+                return self.commit_row(commit, columns, hash_style, None, false)
             }
             Some(Annotation::Stash(entry)) => {
                 (crate::stash::spans(commit, entry, self), Vec::new())
@@ -263,7 +266,7 @@ impl LogFormat {
             }
             Some(Annotation::Branch(node)) => crate::branches::spans(commit, node, self),
             Some(Annotation::Bisect(entry)) => {
-                let mut row = self.commit_row(commit, columns, hash_style, None);
+                let mut row = self.commit_row(commit, columns, hash_style, None, false);
                 let prefix = crate::bisect::prefix(
                     entry,
                     columns.and_then(|columns| columns.bisect.as_ref()),
@@ -272,6 +275,10 @@ impl LogFormat {
                 row.stand_ins = row.stand_ins.shifted(bytes);
                 row.stand_ins.append(prefix.stand_ins);
                 for (range, _) in &mut row.links {
+                    range.start += bytes;
+                    range.end += bytes;
+                }
+                for (range, _) in &mut row.forks {
                     range.start += bytes;
                     range.end += bytes;
                 }
@@ -286,6 +293,7 @@ impl LogFormat {
             stand_ins,
             links: Vec::new(),
             urls,
+            forks: Vec::new(),
         }
     }
 
@@ -295,6 +303,7 @@ impl LogFormat {
         columns: Option<&Columns>,
         hash_style: Style,
         fixup: Option<&crate::fixups::Label>,
+        expand_forks: bool,
     ) -> Row {
         // Synthetic entries must remain identifiable even in author-only formats.
         if commit.kind != CommitKind::Revision {
@@ -310,11 +319,13 @@ impl LogFormat {
                 stand_ins: Default::default(),
                 links: Vec::new(),
                 urls: Vec::new(),
+                forks: Vec::new(),
             };
         }
         let mut spans = Vec::new();
         let mut stand_ins = crate::ui::StandIns::default();
         let mut links = Vec::new();
+        let mut forks = Vec::new();
         let mut hash_drawn = false;
         let reflog = commit.reflog();
         let author = author(commit);
@@ -355,6 +366,15 @@ impl LogFormat {
             let width = columns.and_then(|columns| columns.width(part.field));
             if value.is_empty() && width.unwrap_or(0) == 0 {
                 continue;
+            }
+            if part.field == Field::Subject && reflog.is_none() && forks.is_empty() {
+                forks = fork_label(
+                    &mut spans,
+                    &mut stand_ins,
+                    &commit.forks,
+                    expand_forks,
+                    part.prefix.starts_with(char::is_whitespace),
+                );
             }
             let value = if part.token == "d" {
                 format!(" ({value})")
@@ -503,6 +523,7 @@ impl LogFormat {
             stand_ins,
             links,
             urls: Vec::new(),
+            forks,
         }
     }
 
@@ -528,9 +549,67 @@ impl LogFormat {
             hash_marker: None,
             bisect: None,
         });
-        self.row_with_fixup(commit, columns.as_ref(), Style::default(), fixup)
+        self.row_with_fixup(commit, columns.as_ref(), Style::default(), fixup, false)
             .matches(query)
     }
+}
+
+/// Name the branches leaving the history at a commit before its subject:
+/// every branch when `expanded`, otherwise the first and how many others,
+/// which search still matches. Returns where each name is drawn.
+fn fork_label(
+    spans: &mut Vec<Span<'static>>,
+    stand_ins: &mut crate::ui::StandIns,
+    forks: &[crate::git::Fork],
+    expanded: bool,
+    spaced: bool,
+) -> Vec<(std::ops::Range<usize>, crate::git::Fork)> {
+    let Some(first) = forks.first() else {
+        return Vec::new();
+    };
+    let style = Style::default().fg(Color::Gray);
+    let len = |spans: &Vec<Span>| spans.iter().map(|span| span.content.len()).sum::<usize>();
+    let follows_text = spans
+        .last()
+        .is_some_and(|span| !span.content.ends_with(char::is_whitespace));
+    if follows_text {
+        spans.push(Span::raw(" "));
+    }
+    let start = len(spans);
+    spans.push(Span::styled("⑂ ", style));
+    let shown = if expanded {
+        forks
+    } else {
+        std::slice::from_ref(first)
+    };
+    let mut targets = Vec::new();
+    for (index, fork) in shown.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(", ", style));
+        }
+        let name_start = len(spans);
+        spans.push(Span::styled(
+            fork.name.clone(),
+            style.add_modifier(ratatui::style::Modifier::UNDERLINED),
+        ));
+        targets.push((name_start..len(spans), fork.clone()));
+    }
+    if shown.len() < forks.len() {
+        spans.push(Span::styled(
+            format!(" +{}", forks.len() - shown.len()),
+            style,
+        ));
+    }
+    let names = forks
+        .iter()
+        .map(|fork| fork.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    stand_ins.push(start..len(spans), format!("⑂ {names}"));
+    if !spaced {
+        spans.push(Span::raw(" "));
+    }
+    targets
 }
 
 /// A Log row's spans, and the texts that values it shows shortened stand
@@ -540,6 +619,8 @@ pub struct Row {
     pub urls: Vec<(std::ops::Range<usize>, String)>,
     /// Byte ranges of inserted fixup target hashes and their Log row indices.
     pub links: Vec<(std::ops::Range<usize>, usize)>,
+    /// Byte ranges of the names of branches leaving the history at the commit.
+    pub forks: Vec<(std::ops::Range<usize>, crate::git::Fork)>,
     pub spans: Vec<Span<'static>>,
     pub stand_ins: crate::ui::StandIns,
 }
@@ -1384,6 +1465,7 @@ pub(crate) mod tests {
             graph: vec!["* ".into()],
             traversal: crate::git::Traversal::default(),
             graph_node: '*',
+            forks: Vec::new(),
         }
     }
 

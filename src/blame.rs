@@ -1756,6 +1756,7 @@ fn render_lines(
                 graph: vec![String::new()],
                 traversal: git::Traversal::default(),
                 graph_node: '*',
+                forks: Vec::new(),
                 parents: Vec::new(),
             };
             if let Some(details) = details.get(&line.hash) {
@@ -1990,6 +1991,7 @@ pub fn row(
         stand_ins,
         links: Vec::new(),
         urls: Vec::new(),
+        forks: Vec::new(),
     }
 }
 

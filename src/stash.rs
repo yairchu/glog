@@ -145,6 +145,7 @@ fn load_list(args: &[String]) -> Result<Vec<Commit>, String> {
                 graph: vec![String::new()],
                 traversal: git::Traversal::default(),
                 graph_node: '*',
+                forks: Vec::new(),
                 parents: Vec::new(),
             })
         })

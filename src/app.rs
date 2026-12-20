@@ -571,6 +571,8 @@ pub struct App {
     log_back: Vec<LogBookmark>,
     pub visible_log_links: Vec<(ratatui::layout::Rect, LogLink)>,
     pub visible_log_urls: Vec<(ratatui::layout::Rect, String)>,
+    /// Branch names leaving the history, which open the branch's own Log.
+    pub visible_log_forks: Vec<(ratatui::layout::Rect, git::Fork)>,
     /// Remotes rarely change during a session, so look up issue links once.
     github_repository: Option<Option<String>>,
     // Explicit repository for views reached across a submodule boundary.
@@ -729,6 +731,7 @@ impl App {
             log_back: Vec::new(),
             visible_log_links: Vec::new(),
             visible_log_urls: Vec::new(),
+            visible_log_forks: Vec::new(),
             github_repository: None,
             repository: None,
             browser_results: Vec::new(),
@@ -4352,6 +4355,28 @@ impl App {
         self.enter_followed(loaded);
     }
 
+    /// Open the commits of a branch leaving the history, as the Branches
+    /// picker opens a branch since its shared ancestor.
+    pub fn open_fork(&mut self, fork: &git::Fork) {
+        let args = [
+            fork.refname.clone(),
+            format!("^{}", fork.anchor),
+            "--".to_owned(),
+        ];
+        let loaded = git::load_log_at(&args, self.repository.as_ref()).and_then(|commits| {
+            if commits.is_empty() {
+                return Err(format!("{} has no commits of its own", fork.name));
+            }
+            let mut target = App::new(commits);
+            self.prepare_followed(&mut target);
+            target.context = format!("log {}", fork.name).into();
+            target.title_revision = Some(fork.name.clone());
+            target.refresh_log_folds();
+            Ok(target)
+        });
+        self.enter_followed(loaded);
+    }
+
     pub fn selected_branch_for_diff(&self) -> Result<&crate::branches::Branch, String> {
         let commit = self
             .commits
@@ -6021,6 +6046,7 @@ mod tests {
             graph: vec!["* ".to_owned()],
             traversal: crate::git::Traversal::default(),
             graph_node: '*',
+            forks: Vec::new(),
         }
     }
 

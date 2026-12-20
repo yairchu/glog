@@ -20,6 +20,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.branch_diff_button = None;
     app.visible_show_links.clear();
     app.visible_log_urls.clear();
+    app.visible_log_forks.clear();
     app.visible_show_paths.clear();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -1521,6 +1522,7 @@ fn draw_bisect_log(frame: &mut Frame, app: &mut App, area: Rect) {
                         columns.as_ref(),
                         Style::default(),
                         None,
+                        false,
                     );
                     let offset = line.spans.iter().map(|span| span.content.len()).sum();
                     line.spans.extend(metadata.spans);
@@ -1958,6 +1960,7 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     let mut log_links = Vec::new();
     let mut log_urls = Vec::new();
+    let mut log_forks = Vec::new();
     let mut lines = Vec::new();
     let show_hash = app.log_format.shows(crate::log_format::Field::Hash);
     let hash_style = |index: usize| {
@@ -2089,8 +2092,12 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
                         None,
                         hash_style(index),
                         label(index).as_ref(),
+                        index == selection,
                     );
                     log_links.extend(placed_links(row.links, index, lines.len(), start));
+                    log_forks.extend(row.forks.into_iter().map(|(range, fork)| {
+                        (lines.len(), range.start + start..range.end + start, fork)
+                    }));
                     log_urls.extend(row.urls.into_iter().map(|(range, url)| {
                         (lines.len(), range.start + start..range.end + start, url)
                     }));
@@ -2152,8 +2159,15 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
                 Some(&columns),
                 hash_style(index),
                 label(index).as_ref(),
+                index == selection,
             );
             log_links.extend(placed_links(metadata.links, index, row, start));
+            log_forks.extend(
+                metadata
+                    .forks
+                    .into_iter()
+                    .map(|(range, fork)| (row, range.start + start..range.end + start, fork)),
+            );
             line.spans.extend(metadata.spans);
             line.spans.push(Span::styled(
                 app.log_folds.label(index),
@@ -2174,6 +2188,11 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
     for (row, range, url) in log_urls {
         if let Some(rect) = log_link_rect(&lines[row], row, range, area) {
             app.visible_log_urls.push((rect, url));
+        }
+    }
+    for (row, range, fork) in log_forks {
+        if let Some(rect) = log_link_rect(&lines[row], row, range, area) {
+            app.visible_log_forks.push((rect, fork));
         }
     }
     frame.render_widget(Paragraph::new(Text::from(lines)), area);
@@ -3722,6 +3741,7 @@ mod tests {
             graph: vec!["* ".to_owned(); graph_rows],
             traversal: crate::git::Traversal::default(),
             graph_node: '*',
+            forks: Vec::new(),
         }
     }
 

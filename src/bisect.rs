@@ -698,6 +698,7 @@ pub fn prefix(entry: &Entry, columns: Option<&Columns>) -> crate::log_format::Ro
         spans,
         stand_ins,
         links: Vec::new(),
+        forks: Vec::new(),
     }
 }
 

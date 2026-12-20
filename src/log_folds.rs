@@ -2782,6 +2782,7 @@ mod tests {
                 .iter()
                 .map(|commit| Commit {
                     graph_node: marker,
+                    forks: Vec::new(),
                     graph: commit
                         .graph
                         .iter()

@@ -766,6 +766,7 @@ fn compact(
                 diff_args: Vec::new(),
                 graph: vec!["* ".into()],
                 graph_node: '*',
+                forks: Vec::new(),
             }
         })
         .collect())

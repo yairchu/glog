@@ -641,6 +641,15 @@ fn apply(event: Event, app: &mut App) {
                     app.follow_fixup(link);
                     return;
                 }
+                if let Some(fork) = app
+                    .visible_log_forks
+                    .iter()
+                    .find(|(rect, _)| rect.contains((mouse.column, mouse.row).into()))
+                    .map(|(_, fork)| fork.clone())
+                {
+                    app.open_fork(&fork);
+                    return;
+                }
                 let row = usize::from(mouse.row - app.log_row_origin);
                 if let Some(Some(selected)) = app.visible_log_rows.get(row).copied() {
                     if app.history == History::Branches {

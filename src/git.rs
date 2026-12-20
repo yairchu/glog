@@ -22,6 +22,7 @@ mod windows_job;
 
 pub(crate) use reflog::{load_reflog_app, start_reflog_app, PendingReflog, Update as ReflogUpdate};
 
+pub(crate) use interchanges::Fork;
 pub(crate) use repository::Repository;
 
 // Patch paths are parsed relative to the repository, independent of user
@@ -146,6 +147,8 @@ pub struct Commit {
     /// Graph node marker, including Git comparisons/boundaries and our empty
     /// commit (`.`) and branch interchange (`@`) markers.
     pub graph_node: char,
+    /// Branches not in the Log whose own history leaves it here.
+    pub forks: Vec<Fork>,
 }
 
 /// Log-wide traversal options, which every commit of a Log shares.
@@ -1855,6 +1858,7 @@ fn parse_log_sources(output: &str) -> Result<(Vec<Commit>, HashSet<String>), Str
                         .chars()
                         .find(|c| matches!(c, '*' | 'o' | '<' | '>' | '=' | '+'))
                         .unwrap_or('*'),
+                    forks: Vec::new(),
                 });
             }
         } else if !line.is_empty() {
@@ -1899,6 +1903,7 @@ fn pseudo_commit(kind: CommitKind, short_hash: &str, subject: &str) -> Commit {
         graph: vec!["* ".to_owned()],
         traversal: Traversal::default(),
         graph_node: '*',
+        forks: Vec::new(),
         parents: Vec::new(),
     }
 }

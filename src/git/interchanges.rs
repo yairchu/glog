@@ -86,8 +86,71 @@ pub struct Bases {
     args: Vec<String>,
     wanted: HashSet<String>,
     anchor: String,
-    tips: HashSet<String>,
+    /// The branch refs as listed, so that a renamed branch is read again.
+    refs: String,
+    /// Interchanges that no branch ref labels.
     bases: HashSet<String>,
+    /// The branches leaving the Log's history at each commit.
+    forks: HashMap<String, Vec<Fork>>,
+}
+
+/// A branch whose own history leaves the Log's history at a commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fork {
+    /// The short name, as Git decorates commits.
+    pub name: String,
+    /// The full ref name, which names the branch unambiguously.
+    pub refname: String,
+    /// The commit the Log's history is anchored at, which the branch's own
+    /// commits are not reachable from.
+    pub anchor: String,
+}
+
+struct BranchRef {
+    hash: String,
+    refname: String,
+    name: String,
+    upstream: String,
+    symbolic: bool,
+}
+
+impl BranchRef {
+    fn parse(line: &str) -> Option<Self> {
+        let mut fields = line.split('\0');
+        let mut next = || fields.next().map(str::to_owned);
+        Some(Self {
+            hash: next()?,
+            refname: next()?,
+            name: next()?,
+            upstream: next()?,
+            symbolic: !next()?.is_empty(),
+        })
+    }
+}
+
+/// The branches with tips in `tips` that leave the history at `base`. A
+/// local branch stands for the remote branch it tracks, and symbolic refs
+/// such as `origin/HEAD` only repeat the branches they point to.
+fn forks(refs: &[BranchRef], tips: &HashSet<&str>, base: &str, anchor: &str) -> Vec<Fork> {
+    let leaving: Vec<_> = refs
+        .iter()
+        .filter(|branch| {
+            !branch.symbolic && branch.hash != base && tips.contains(branch.hash.as_str())
+        })
+        .collect();
+    let tracked: HashSet<_> = leaving
+        .iter()
+        .map(|branch| branch.upstream.as_str())
+        .collect();
+    leaving
+        .into_iter()
+        .filter(|branch| !tracked.contains(branch.refname.as_str()))
+        .map(|branch| Fork {
+            name: branch.name.clone(),
+            refname: branch.refname.clone(),
+            anchor: anchor.to_owned(),
+        })
+        .collect()
 }
 
 impl Pending {
@@ -124,7 +187,7 @@ impl Pending {
         let Some(previous) = previous.filter(|previous| previous.args == request.args) else {
             return;
         };
-        self.provisional = mark(commits, &previous.bases);
+        self.provisional = mark(commits, previous);
         request.previous = Some(previous.clone());
     }
 
@@ -159,6 +222,9 @@ impl Pending {
 
     /// Replace provisional markers, so that none outlive a moved branch.
     fn complete(&mut self, commits: &mut [Commit], bases: Option<Arc<Bases>>) {
+        for commit in commits.iter_mut() {
+            commit.forks.clear();
+        }
         for (index, node) in std::mem::take(&mut self.provisional) {
             let commit = &mut commits[index];
             if let Some(row) = commit.graph.last_mut() {
@@ -167,7 +233,7 @@ impl Pending {
             commit.graph_node = node;
         }
         if let Some(bases) = &bases {
-            mark(commits, &bases.bases);
+            mark(commits, bases);
         }
         self.result = bases;
     }
@@ -204,7 +270,7 @@ impl Request {
             .git()
             .args([
                 "for-each-ref",
-                "--format=%(objectname)",
+                "--format=%(objectname)%00%(refname)%00%(refname:short)%00%(upstream)%00%(symref)",
                 "refs/heads",
                 "refs/remotes",
             ])
@@ -214,26 +280,26 @@ impl Request {
             return None;
         }
         let anchor = anchor(self)?;
-        let branch_tips: HashSet<_> = String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        // The bases follow from the anchor and branch tips alone.
+        let listing = String::from_utf8_lossy(&output.stdout).into_owned();
+        let refs: Vec<_> = listing.lines().filter_map(BranchRef::parse).collect();
+        let branch_tips: HashSet<_> = refs.iter().map(|branch| branch.hash.clone()).collect();
+        // The bases follow from the anchor and branch refs alone.
         if let Some(previous) = &self.previous {
             if previous.anchor == anchor
-                && previous.tips == branch_tips
+                && previous.refs == listing
                 && self.wanted.is_subset(&previous.wanted)
             {
                 return Some(previous.clone());
             }
         }
-        let bases = |bases| {
+        let bases = |bases, forks| {
             Some(Arc::new(Bases {
                 args: self.args.clone(),
                 wanted: self.wanted.clone(),
                 anchor: anchor.clone(),
-                tips: branch_tips.clone(),
+                refs: listing.clone(),
                 bases,
+                forks,
             }))
         };
         let branches: Vec<_> = branch_tips
@@ -242,13 +308,29 @@ impl Request {
             .cloned()
             .collect();
         if branches.is_empty() {
-            return bases(HashSet::new());
+            return bases(HashSet::new(), HashMap::new());
         }
-        let mut found = self.walk(&anchor, &branches, cancel)?;
+        let found = self.walk(&anchor, &branches, cancel)?;
+        let forks = found
+            .iter()
+            .filter_map(|(base, leaving)| {
+                let tips: HashSet<_> = branches
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| leaving[index / 64] & (1 << (index % 64)) != 0)
+                    .map(|(_, tip)| tip.as_str())
+                    .collect();
+                let forks = forks(&refs, &tips, base, &anchor);
+                (!forks.is_empty()).then(|| (base.clone(), forks))
+            })
+            .collect();
         // Branch refs already expose these connections. Tags alone do not,
         // so use the branch-tip snapshot rather than displayed decorations.
-        found.retain(|base| !branch_tips.contains(base));
-        bases(found)
+        let markers = found
+            .into_keys()
+            .filter(|base| !branch_tips.contains(base))
+            .collect();
+        bases(markers, forks)
     }
 
     /// One topological walk reads all branches, with no argument-count limit.
@@ -256,7 +338,12 @@ impl Request {
     /// whereas we need the union of each branch's bases with the anchor.
     /// The walk also starts at displayed commits, so that it can stop once
     /// it processed them all, rather than reading the entire history.
-    fn walk(&self, anchor: &str, branches: &[String], cancel: &Cancel) -> Option<HashSet<String>> {
+    fn walk(
+        &self,
+        anchor: &str,
+        branches: &[String],
+        cancel: &Cancel,
+    ) -> Option<HashMap<String, Vec<u64>>> {
         let input = std::iter::once(anchor)
             .chain(branches.iter().map(String::as_str))
             .chain(self.wanted.iter().map(String::as_str))
@@ -302,6 +389,8 @@ struct Paint {
 /// Propagate branch identities from children to parents. A common ancestor
 /// is a best base for a branch only if no common descendant already covered
 /// that branch. Tracking coverage separately retains all criss-cross bases.
+/// Each base maps to the branches it is a best base for, as bits indexed
+/// like `branches`.
 /// Remove processed paint so memory follows the walk's frontier, not its depth.
 /// Topological order processes a commit only after all of its children, so
 /// its paint is final then. Stop once every wanted commit was processed, and
@@ -311,7 +400,7 @@ fn bases_in_graph(
     anchor: &str,
     branches: &[String],
     wanted: &HashSet<String>,
-) -> (HashSet<String>, bool) {
+) -> (HashMap<String, Vec<u64>>, bool) {
     let words = branches.len().div_ceil(64);
     let mut pending = HashMap::<String, Paint>::new();
     pending.entry(anchor.to_owned()).or_default().anchor = true;
@@ -320,7 +409,7 @@ fn bases_in_graph(
         paint.reached.resize(words, 0);
         paint.reached[index / 64] |= 1 << (index % 64);
     }
-    let mut bases = HashSet::new();
+    let mut bases = HashMap::new();
     let mut remaining: HashSet<&str> = wanted.iter().map(String::as_str).collect();
     if remaining.is_empty() {
         return (bases, true);
@@ -340,13 +429,14 @@ fn bases_in_graph(
         paint.reached.resize(words, 0);
         paint.covered.resize(words, 0);
         if paint.anchor {
-            if paint
+            let leaving: Vec<_> = paint
                 .reached
                 .iter()
                 .zip(&paint.covered)
-                .any(|(reached, covered)| reached & !covered != 0)
-            {
-                bases.insert(hash.to_owned());
+                .map(|(reached, covered)| reached & !covered)
+                .collect();
+            if leaving.iter().any(|&bits| bits != 0) {
+                bases.insert(hash.to_owned(), leaving);
             }
             for (covered, reached) in paint.covered.iter_mut().zip(&paint.reached) {
                 *covered |= reached;
@@ -371,12 +461,16 @@ fn bases_in_graph(
     (bases, false)
 }
 
-/// Returns the marked rows with the nodes they replaced.
-fn mark(commits: &mut [Commit], bases: &HashSet<String>) -> Vec<(usize, char)> {
+/// Name the branches leaving at each commit. Returns the marked rows with
+/// the nodes they replaced.
+fn mark(commits: &mut [Commit], bases: &Bases) -> Vec<(usize, char)> {
     let mut marked = Vec::new();
     for (index, commit) in commits.iter_mut().enumerate() {
+        if let Some(forks) = bases.forks.get(&commit.hash) {
+            commit.forks.clone_from(forks);
+        }
         // Keep Git's comparison, patch-equivalence, and boundary markers.
-        if matches!(commit.graph_node, '*' | '.') && bases.contains(&commit.hash) {
+        if matches!(commit.graph_node, '*' | '.') && bases.bases.contains(&commit.hash) {
             if let Some(row) = commit.graph.last_mut() {
                 *row = row.replacen(commit.graph_node, "@", 1);
             }
@@ -544,7 +638,7 @@ mod tests {
         let wanted = ["anchor", "base"].map(str::to_owned).into();
         assert_eq!(
             super::bases_in_graph(graph, "anchor", &["branch".to_owned()], &wanted),
-            (["base".to_owned()].into(), true)
+            ([("base".to_owned(), vec![1])].into(), true)
         );
     }
 
@@ -655,6 +749,64 @@ mod tests {
     }
 
     #[test]
+    fn interchanges_name_and_open_the_branches_leaving_there() {
+        use crate::{app::App, git::load_log_at, ui};
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "--allow-empty", "-qm", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        for branch in ["feat-x", "feat-y", "wip"] {
+            git(&["checkout", "-qb", branch, &base]);
+            git(&["commit", "--allow-empty", "-qm", &format!("{branch} work")]);
+        }
+        // A local branch stands for the remote branch it tracks.
+        git(&["update-ref", "refs/remotes/origin/feat-x", "feat-x"]);
+        git(&[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ]);
+        git(&["config", "branch.feat-x.remote", "origin"]);
+        git(&["config", "branch.feat-x.merge", "refs/heads/feat-x"]);
+        git(&["checkout", "-q", "main"]);
+        git(&["commit", "--allow-empty", "-qm", "main tip"]);
+
+        let mut app = App::new(load_log_at(&[], None).unwrap());
+        app.settle_log();
+        let names = |app: &App| {
+            app.commits[1]
+                .forks
+                .iter()
+                .map(|fork| fork.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(app.commits[1].hash, base);
+        assert_eq!(names(&app), ["feat-x", "feat-y", "wip"]);
+        let mut terminal = Terminal::new(TestBackend::new(100, 6)).unwrap();
+        let screen = |terminal: &Terminal<TestBackend>| {
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+        assert!(screen(&terminal).contains("⑂ feat-x +2 base"));
+        app.selected = 1;
+        terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+        assert!(screen(&terminal).contains("⑂ feat-x, feat-y, wip base"));
+        let fork = app.visible_log_forks[1].1.clone();
+        app.open_fork(&fork);
+        let subjects: Vec<_> = app.commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["feat-y work"]);
+    }
+
+    #[test]
     fn deferred_interchanges_keep_the_loading_repository() {
         let directory = TestDirectory::new();
         let other = TestDirectory::new();
@@ -701,8 +853,9 @@ mod tests {
                 args: Vec::new(),
                 wanted: Default::default(),
                 anchor: String::new(),
-                tips: Default::default(),
+                refs: String::new(),
                 bases: commits.iter().map(|commit| commit.hash.clone()).collect(),
+                forks: Default::default(),
             }))
             .unwrap();
         loaded.interchanges = Some(pending);

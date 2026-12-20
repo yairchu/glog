@@ -711,7 +711,8 @@ const GRAPH: &str = "Graphs use rounded paths, ● for commits, • for empty no
 clean working tree with nothing in progress, ⦵ for shared ancestors with other
 local or remote branches when no branch ref points there, and ○ for boundary
 commits. Interchanges take precedence over empty-commit markers; comparison and
-boundary markers stay intact.
+boundary markers stay intact. ⑂ before a subject names the branches leaving the
+history there, all of them on the selected row; click a name for its commits.
 ┼ crosses paths without joining them.";
 
 const REFLOG: &str =
