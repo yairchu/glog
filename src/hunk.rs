@@ -43,6 +43,9 @@ fn range(text: &str) -> Option<Range> {
 
 pub enum Row {
     Header {
+        /// One range per parent, empty from line 0 for parents without the
+        /// file.
+        old: Vec<Range>,
         /// The result's range, empty from line 0 when the file was deleted.
         new: Range,
     },
@@ -83,7 +86,8 @@ pub fn positions(patch: &str) -> impl Iterator<Item = Option<Position>> + '_ {
                     first_line(*new),
                 )
             });
-            Row::Header { new: header?.new }
+            let Header { old, new } = header?;
+            Row::Header { old, new }
         } else {
             classify(&text, lines.as_ref()?.0.len())
         };

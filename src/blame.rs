@@ -456,8 +456,8 @@ fn converted_worktree(path: &[u8], repository: &git::Repository) -> Result<Vec<u
 pub(crate) fn patch_position(patch: &str, row: usize) -> Option<(Option<usize>, usize)> {
     let position = crate::hunk::position(patch, row)?;
     let (parent, number) = match position.row {
-        crate::hunk::Row::Header { new: (0, 0) } => {
-            let parent = position.old.iter().position(|&number| number > 0)?;
+        crate::hunk::Row::Header { old, new: (0, 0) } => {
+            let parent = old.iter().position(|&(_, count)| count > 0)?;
             (Some(parent), position.old[parent])
         }
         crate::hunk::Row::Header { .. } => (None, position.new),
@@ -4482,6 +4482,12 @@ mod tests {
         assert_eq!(patch_position(patch, 2), Some((None, 2)));
         assert_eq!(patch_position(patch, 3), Some((Some(0), 3)));
         assert_eq!(patch_position(patch, 4), Some((None, 3)));
+    }
+
+    #[test]
+    fn deleted_file_headers_blame_a_parent_that_had_it() {
+        let patch = "@@@ -0,0 -1,3 +0,0 @@@\n -a\n -b\n -c\n";
+        assert_eq!(patch_position(patch, 0), Some((Some(1), 1)));
     }
 
     #[test]
