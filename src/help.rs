@@ -664,7 +664,7 @@ const LOG_OPTIONS: &[Opt] = &[
         text: "Hide comma-separated commit types (e.g. test,refactor,docs);\nT clears filters",
     },
 ];
-const PATCH_OPTIONS: &[Opt] = &[Opt { usage: "--color-moved[=MODE]", text: "Highlight moved code for this session (bare flag: zebra).\nModes: no, default, plain, blocks, zebra, dimmed-zebra" }, Opt { usage: "--no-color-moved", text: "Disable moved-code highlighting for this session" }, Opt { usage: "--color-moved-ws=MODES", text: "Set moved-code whitespace matching (comma-separated):\nno, ignore-space-at-eol, ignore-space-change, ignore-all-space,\nor allow-indentation-change (cannot combine with ignore modes)" }, Opt { usage: "--no-color-moved-ws", text: "Match moved-code whitespace exactly for this session" }];
+const PATCH_OPTIONS: &[Opt] = &[Opt { usage: "--color-moved[=MODE]", text: "Highlight moved code for this session (bare flag: zebra).\nModes: no, default, plain, blocks, zebra, dimmed-zebra" }, Opt { usage: "--no-color-moved", text: "Disable moved-code highlighting for this session" }, Opt { usage: "--color-moved-ws=MODES", text: "Set moved-code whitespace matching (comma-separated):\nno, ignore-space-at-eol, ignore-space-change, ignore-all-space,\nor allow-indentation-change (cannot combine with ignore modes)" }, Opt { usage: "--no-color-moved-ws", text: "Match moved-code whitespace exactly for this session" }, Opt { usage: "--context=N", text: "Show N context lines around changes for this session;\n+ and - in Show adjust it" }];
 
 const BISECT: &str =
     "When bisecting, click the bisect indicator in Status or press B to open its graph.

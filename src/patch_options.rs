@@ -48,6 +48,7 @@ impl ColorMoved {
 pub struct Options {
     color_moved: Option<ColorMoved>,
     color_moved_ws: Option<String>,
+    context: Option<u32>,
 }
 
 fn parse_whitespace(value: &str) -> Result<String, String> {
@@ -95,6 +96,11 @@ pub fn parse_args(args: &[String]) -> Result<(Options, Vec<String>), String> {
             options.color_moved_ws = Some("no".into());
         } else if let Some(value) = arg.strip_prefix("--color-moved-ws=") {
             options.color_moved_ws = Some(parse_whitespace(value)?);
+        } else if let Some(value) = arg.strip_prefix("--context=") {
+            let lines = value
+                .parse()
+                .map_err(|_| format!("invalid --context {value:?}; expected a line count"))?;
+            options.context = Some(lines);
         } else {
             rest.push(arg.clone());
         }
@@ -106,9 +112,29 @@ pub fn parse_args(args: &[String]) -> Result<(Options, Vec<String>), String> {
 static SESSION_OPTIONS: OnceLock<Options> = OnceLock::new();
 
 pub fn initialize(options: Options) {
+    *CONTEXT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = options.context;
     SESSION_OPTIONS
         .set(options)
         .expect("patch options initialized once");
+}
+
+/// The session flags that reproduce this session's options, including
+/// context lines adjusted since it started.
+pub fn session_args() -> Vec<String> {
+    let options = SESSION_OPTIONS.get();
+    let color_moved = options
+        .and_then(|options| options.color_moved)
+        .map(|mode| format!("--color-moved={}", mode.as_str()));
+    let color_moved_ws = options
+        .and_then(|options| options.color_moved_ws.as_deref())
+        .map(|whitespace| format!("--color-moved-ws={whitespace}"));
+    let context = context().map(|lines| format!("--context={lines}"));
+    [color_moved, color_moved_ws, context]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// Retain Git's configured mode and whitespace policy unless overridden.

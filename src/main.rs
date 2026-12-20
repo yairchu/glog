@@ -97,7 +97,8 @@ fn main() -> ExitCode {
     let _ = app.images.clear(&mut io::stdout());
     let restored = title_result.and(guard.restore());
     if app.restart && result.is_ok() && restored.is_ok() {
-        return installed.restart(&restart_args(&app, launched, &args));
+        let session = patch_options::session_args();
+        return installed.restart(&restart_args(&app, launched, &args, &session));
     }
     let result = result.and_then(|message| {
         restored?;
@@ -212,7 +213,7 @@ fn launch(
     if startup {
         patch_options::initialize(settings);
     } else if settings != patch_options::Options::default() {
-        return Err("Set color-moved options when starting glog".into());
+        return Err("Set --color-moved and --context options when starting glog".into());
     }
     let command_args = command_args.as_slice();
     let (log_format, mut log_options, git_args) = if command == Command::Log {
@@ -304,24 +305,42 @@ fn restart_target(app: &App) -> (views::View, bool) {
     )
 }
 
-/// The command line that reopens the active view: the launch command for
-/// the view it opened, including typed commands, which work differently
-/// on the command line.
-fn restart_args(app: &App, launched: (views::View, bool), launch_args: &[String]) -> Vec<String> {
+/// The command line that reopens the active view with this session's
+/// options: the launch command for the view it opened, including typed
+/// commands, which work differently on the command line.
+fn restart_args(
+    app: &App,
+    launched: (views::View, bool),
+    launch_args: &[String],
+    session: &[String],
+) -> Vec<String> {
     use views::View;
     let target = restart_target(app);
-    if target == launched {
-        return launch_args.to_vec();
-    }
     let args: &[&str] = match target {
+        _ if target == launched => return with_session_args(launch_args, session),
         (View::StatusLog, true) => &["status"],
         (View::StatusLog, false) => &[],
         (View::Branches, _) => &["branch", "--watch"],
         (View::Stashes, _) => &["stash", "--watch"],
         (View::Reflog, _) => &["reflog", "--watch"],
-        (View::Original | View::Command(_), _) => return launch_args.to_vec(),
+        (View::Original | View::Command(_), _) => return with_session_args(launch_args, session),
     };
-    args.iter().map(|&arg| arg.to_owned()).collect()
+    let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+    with_session_args(&args, session)
+}
+
+/// A command line with its session flags replaced by `session`, which
+/// follow the command's name.
+fn with_session_args(args: &[String], session: &[String]) -> Vec<String> {
+    let (command, command_args) = parse_command(args);
+    if command.has_literal_operands() {
+        return args.to_vec();
+    }
+    let Ok((_, rest)) = patch_options::parse_args(command_args) else {
+        return args.to_vec();
+    };
+    let name = &args[..args.len() - command_args.len()];
+    [name, session, &rest].concat()
 }
 
 fn initialize_views(app: &mut App, command: Command, git_args: &[String]) {
@@ -721,10 +740,34 @@ mod tests {
             let args: Vec<String> = args.into_iter().map(String::from).collect();
             let mut app = launch(launched);
             let target = restart_target(&app);
-            assert_eq!(restart_args(&app, target, &args), args);
+            assert_eq!(restart_args(&app, target, &args, &[]), args);
             app.mode = other;
-            assert_eq!(restart_args(&app, target, &args), expected);
+            assert_eq!(restart_args(&app, target, &args, &[]), expected);
         }
+    }
+
+    #[test]
+    fn restart_keeps_session_options_in_any_view() {
+        let args = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        let mut app = App::new(Vec::new());
+        app.views.activate(views::View::StatusLog);
+        app.mode = app::Mode::Status;
+        let launched = restart_target(&app);
+        let launch = args(&["status", "--color-moved=plain", "--context=1", "--", "-U2"]);
+        let session = args(&["--color-moved=plain", "--context=5"]);
+        let restart = |app: &App| restart_args(app, launched, &launch, &session);
+        let status = args(&["status", "--color-moved=plain", "--context=5", "--", "-U2"]);
+        assert_eq!(restart(&app), status);
+        app.mode = app::Mode::Log;
+        assert_eq!(restart(&app), session);
+        app.views.activate(views::View::Branches);
+        assert_eq!(
+            restart(&app),
+            args(&["branch", "--color-moved=plain", "--context=5", "--watch"])
+        );
+        // Typed commands keep their own arguments, such as grep's --context.
+        let grep = args(&["grep", "--context=1", "x"]);
+        assert_eq!(with_session_args(&grep, &session), grep);
     }
 
     #[test]

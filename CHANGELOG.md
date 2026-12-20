@@ -22,7 +22,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   doesn't have focus, waiting up to 30 seconds between checks that find
   nothing, and check right away when it regains focus.
 - When a new glog is installed, returning to a running one says so; type
-  `:restart` to reopen the current view in it.
+  `:restart` to reopen the current view in it, keeping options such as
+  `--color-moved` and the context lines set with `+` and `-`.
 
 ### Fixed
 
