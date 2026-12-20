@@ -42,7 +42,10 @@ fn range(text: &str) -> Option<Range> {
 }
 
 pub enum Row {
-    Header,
+    Header {
+        /// The result's range, empty from line 0 when the file was deleted.
+        new: Range,
+    },
     Line {
         /// Context and additions survive in the result; deletions do not.
         result: bool,
@@ -73,9 +76,14 @@ pub fn positions(patch: &str) -> impl Iterator<Item = Option<Position>> + '_ {
     patch.lines().map(move |text| {
         let text = ansi::plain(text);
         let kind = if text.starts_with("@@") {
-            lines = header(&text)
-                .map(|Header { old, new }| (old.iter().map(|&(start, _)| start).collect(), new.0));
-            Row::Header
+            let header = header(&text);
+            lines = header.as_ref().map(|Header { old, new }| {
+                (
+                    old.iter().map(|&range| first_line(range)).collect(),
+                    first_line(*new),
+                )
+            });
+            Row::Header { new: header?.new }
         } else {
             classify(&text, lines.as_ref()?.0.len())
         };
@@ -95,6 +103,16 @@ pub fn positions(patch: &str) -> impl Iterator<Item = Option<Position>> + '_ {
     })
 }
 
+/// The first line of a range or, if it is empty, of the line after it:
+/// Git gives an empty range the line before the change as its start.
+fn first_line((start, count): Range) -> u32 {
+    if count == 0 {
+        start.saturating_add(1)
+    } else {
+        start
+    }
+}
+
 /// The row of the patch's first change: the result line where it happens,
 /// or a deletion when no result line follows it in its hunk, as in a deleted
 /// file.
@@ -107,7 +125,7 @@ pub fn first_change(patch: &str) -> Option<usize> {
     })?;
     let result = rows[changed..]
         .iter()
-        .take_while(|row| !matches!(row, Some(Row::Header)))
+        .take_while(|row| !matches!(row, Some(Row::Header { .. })))
         .position(|row| matches!(row, Some(Row::Line { result: true, .. })));
     Some(changed + result.unwrap_or(0))
 }
@@ -134,5 +152,30 @@ fn classify(text: &str, parents: usize) -> Row {
     Row::Line {
         result,
         parents: prefix.iter().map(|&b| b == marker).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn numbers(patch: &str) -> Vec<(Vec<u32>, u32)> {
+        positions(patch)
+            .map(|position| position.map_or((Vec::new(), 0), |p| (p.old, p.new)))
+            .collect()
+    }
+
+    #[test]
+    fn empty_ranges_count_from_the_line_after_their_start() {
+        // A range with no lines starts at the line before the change, as
+        // diffs without context lines show.
+        assert_eq!(
+            numbers("@@ -10,0 +11,2 @@\n+a\n+b\n"),
+            [(vec![11], 11), (vec![11], 11), (vec![11], 12)]
+        );
+        assert_eq!(
+            numbers("@@ -11,2 +10,0 @@\n-a\n-b\n"),
+            [(vec![11], 11), (vec![11], 11), (vec![12], 11)]
+        );
     }
 }

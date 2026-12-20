@@ -32,6 +32,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   down.
 - Selected rows, cursors and bars stay readable in themes whose bright black
   is as light as their text: their background is now a fixed dark grey.
+- In diffs without context lines, `e` and blame no longer open the line before
+  a change that only adds or only removes lines.
 
 ## 1.6.0 - 2026-12-18
 
