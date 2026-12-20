@@ -110,7 +110,10 @@ struct BranchRef {
     hash: String,
     refname: String,
     name: String,
-    upstream: String,
+    /// The remote branch of the same name that this branch tracks, which it
+    /// stands for. Tracking a differently named branch, as `git checkout -b
+    /// feat origin/main` does, leaves that branch to be named on its own.
+    counterpart: Option<String>,
     symbolic: bool,
 }
 
@@ -118,19 +121,26 @@ impl BranchRef {
     fn parse(line: &str) -> Option<Self> {
         let mut fields = line.split('\0');
         let mut next = || fields.next().map(str::to_owned);
+        let hash = next()?;
+        let refname = next()?;
+        let name = next()?;
+        let upstream = next()?;
+        let remote_ref = next()?;
+        let symbolic = !next()?.is_empty();
+        let counterpart = (!upstream.is_empty() && remote_ref == refname).then_some(upstream);
         Some(Self {
-            hash: next()?,
-            refname: next()?,
-            name: next()?,
-            upstream: next()?,
-            symbolic: !next()?.is_empty(),
+            hash,
+            refname,
+            name,
+            counterpart,
+            symbolic,
         })
     }
 }
 
 /// The branches with tips in `tips` that leave the history at `base`. A
-/// local branch stands for the remote branch it tracks, and symbolic refs
-/// such as `origin/HEAD` only repeat the branches they point to.
+/// local branch stands for the same-named remote branch it tracks, and
+/// symbolic refs such as `origin/HEAD` only repeat the branches they point to.
 fn forks(refs: &[BranchRef], tips: &HashSet<&str>, base: &str, anchor: &str) -> Vec<Fork> {
     let leaving: Vec<_> = refs
         .iter()
@@ -140,7 +150,7 @@ fn forks(refs: &[BranchRef], tips: &HashSet<&str>, base: &str, anchor: &str) -> 
         .collect();
     let tracked: HashSet<_> = leaving
         .iter()
-        .map(|branch| branch.upstream.as_str())
+        .filter_map(|branch| branch.counterpart.as_deref())
         .collect();
     leaving
         .into_iter()
@@ -270,7 +280,7 @@ impl Request {
             .git()
             .args([
                 "for-each-ref",
-                "--format=%(objectname)%00%(refname)%00%(refname:short)%00%(upstream)%00%(symref)",
+                "--format=%(objectname)%00%(refname)%00%(refname:short)%00%(upstream)%00%(upstream:remoteref)%00%(symref)",
                 "refs/heads",
                 "refs/remotes",
             ])
@@ -804,6 +814,24 @@ mod tests {
         app.open_fork(&fork);
         let subjects: Vec<_> = app.commits.iter().map(|c| c.subject.as_str()).collect();
         assert_eq!(subjects, ["feat-y work"]);
+    }
+
+    #[test]
+    fn forks_keep_remote_branches_tracked_under_another_name() {
+        let refs: Vec<_> = [
+            "a\0refs/heads/feat\0feat\0refs/remotes/origin/main\0refs/heads/main\0",
+            "a\0refs/heads/topic\0topic\0refs/remotes/origin/topic\0refs/heads/topic\0",
+            "a\0refs/remotes/origin/main\0origin/main\0\0\0",
+            "a\0refs/remotes/origin/topic\0origin/topic\0\0\0",
+        ]
+        .into_iter()
+        .filter_map(super::BranchRef::parse)
+        .collect();
+        let names: Vec<_> = super::forks(&refs, &["a"].into(), "base", "anchor")
+            .into_iter()
+            .map(|fork| fork.name)
+            .collect();
+        assert_eq!(names, ["feat", "topic", "origin/main"]);
     }
 
     #[test]

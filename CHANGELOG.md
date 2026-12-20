@@ -15,7 +15,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   submodule whose commits are not available locally offers the same.
 - Name the branches that leave Log's history at each ⦵, such as
   `⑂ feature +2`. The selected row lists them all; click a name to see that
-  branch's own commits. A local branch stands for the remote branch it tracks.
+  branch's own commits. A local branch stands for the same-named remote branch
+  it tracks.
 
 ### Fixed
 
