@@ -3020,8 +3020,13 @@ impl App {
     /// Reload the patch with more or fewer context lines, keeping folds and
     /// the cursor on the same file line.
     pub fn adjust_show_context(&mut self, delta: i32) {
+        let explicit = self
+            .commits
+            .get(self.selected)
+            .and_then(|commit| crate::patch_options::explicit_context(&commit.diff_args));
         let lines = crate::patch_options::adjust_context(
             delta,
+            explicit,
             self.repository.as_ref().map(git::Repository::directory),
         );
         let anchor = match self.cursor_file(self.show_cursor) {
