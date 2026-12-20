@@ -190,8 +190,10 @@ fn launch(
     inherited_blame_date: Option<&str>,
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
-    if let Some(link) = github_link::from_args(args) {
-        let (command, mut app) = link?.open(inherited_blame_date, cancel)?;
+    if let Some((settings, link)) = github_link_args(args) {
+        let link = link?;
+        initialize_session(settings, startup)?;
+        let (command, mut app) = link.open(inherited_blame_date, cancel)?;
         cancel.check()?;
         app.blame_date = inherited_blame_date.map(str::to_owned);
         initialize_views(&mut app, command, &[]);
@@ -210,11 +212,7 @@ fn launch(
         blame::date_style(&command_args)
     };
     let blame_date = blame_date.or_else(|| inherited_blame_date.map(str::to_owned));
-    if startup {
-        patch_options::initialize(settings);
-    } else if settings != patch_options::Options::default() {
-        return Err("Set --color-moved and --context options when starting glog".into());
-    }
+    initialize_session(settings, startup)?;
     let command_args = command_args.as_slice();
     let (log_format, mut log_options, git_args) = if command == Command::Log {
         log_format::parse_args(command_args)?
@@ -293,6 +291,24 @@ fn launch(
         app.context = args.join(" ").into();
     }
     Ok(Launch::Interactive(Box::new(app)))
+}
+
+/// The session options and link that the arguments consist of, if any,
+/// such as when restarting into a link with adjusted context lines.
+fn github_link_args(
+    args: &[String],
+) -> Option<(patch_options::Options, Result<github_link::Link, String>)> {
+    let (settings, rest) = patch_options::parse_args(args).ok()?;
+    Some((settings, github_link::from_args(&rest)?))
+}
+
+fn initialize_session(settings: patch_options::Options, startup: bool) -> Result<(), String> {
+    if startup {
+        patch_options::initialize(settings);
+    } else if settings != patch_options::Options::default() {
+        return Err("Set --color-moved and --context options when starting glog".into());
+    }
+    Ok(())
 }
 
 /// What a restart reopens: the active view and, as Status and an
@@ -776,6 +792,16 @@ mod tests {
         // Typed commands keep their own arguments, such as grep's --context.
         let grep = args(&["grep", "--context=1", "x"]);
         assert_eq!(with_session_args(&grep, &session), grep);
+    }
+
+    #[test]
+    fn restart_reopens_github_links() {
+        let link = vec!["https://github.com/o/r/pulls".to_owned()];
+        let restarted = with_session_args(&link, &["--context=4".to_owned()]);
+        let Err(error) = launch(&restarted, false, None, &git::Cancel::default()) else {
+            panic!("{restarted:?} launched");
+        };
+        assert_eq!(error, "Only GitHub blame, file, and commit links open here");
     }
 
     #[test]
