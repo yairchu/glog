@@ -33,6 +33,7 @@ mod pins;
 mod prompt_history;
 mod prompt_operands;
 mod range_diff;
+mod recheck;
 mod search;
 mod stash;
 mod status;
@@ -50,7 +51,7 @@ use std::{
 
 use app::App;
 use crossterm::{
-    event::{self, DisableMouseCapture, EnableMouseCapture},
+    event::{self, DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -438,7 +439,12 @@ fn named_command(args: &[String]) -> Option<(Command, &[String])> {
 fn start_terminal() -> io::Result<Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    if let Err(error) = execute!(stdout, EnterAlternateScreen, EnableMouseCapture) {
+    if let Err(error) = execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableFocusChange
+    ) {
         let _ = disable_raw_mode();
         return Err(error);
     }
@@ -447,7 +453,12 @@ fn start_terminal() -> io::Result<Terminal<ratatui::backend::CrosstermBackend<io
         Ok(terminal) => Ok(terminal),
         Err(error) => {
             let _ = disable_raw_mode();
-            let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
+            let _ = execute!(
+                io::stdout(),
+                LeaveAlternateScreen,
+                DisableMouseCapture,
+                DisableFocusChange
+            );
             Err(error)
         }
     }
@@ -458,8 +469,8 @@ fn run<B: ratatui::backend::Backend>(
     app: &mut App,
     title: &mut terminal_title::Title,
 ) -> io::Result<Option<&'static str>> {
-    let mut last_watch = Instant::now();
-    let mut last_status = Instant::now();
+    let mut watch_recheck = recheck::Recheck::new(Instant::now());
+    let mut status_recheck = recheck::Recheck::new(Instant::now());
     let mut deferred = None;
     // App state changes only within this loop, so a frame is drawn only after
     // input, a completed background task, or a refresh.
@@ -471,6 +482,7 @@ fn run<B: ratatui::backend::Backend>(
             execute!(
                 io::stdout(),
                 DisableMouseCapture,
+                DisableFocusChange,
                 LeaveAlternateScreen,
                 crossterm::cursor::Show
             )?;
@@ -478,7 +490,12 @@ fn run<B: ratatui::backend::Backend>(
             let result = command.status();
             // Restore the UI even when the editor is missing or exits with an error.
             enable_raw_mode()?;
-            execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+            execute!(
+                io::stdout(),
+                EnterAlternateScreen,
+                EnableMouseCapture,
+                EnableFocusChange
+            )?;
             terminal.hide_cursor()?;
             terminal.clear()?;
             match result {
@@ -570,17 +587,20 @@ fn run<B: ratatui::backend::Backend>(
                 event::poll(Duration::ZERO)?.then(event::read).transpose()
             })?;
         }
-        if app.mode == app::Mode::Status && last_status.elapsed() >= Duration::from_secs(1) {
+        if app.mode == app::Mode::Status && status_recheck.due(app.focused, Instant::now()) {
             if let Some(view) = &mut app.status_view {
                 // The view records a failed refresh in its footer.
                 let _ = view.refresh();
                 changed = true;
             }
-            last_status = Instant::now();
+            // Status refreshes don't report changes, so unfocused ones keep
+            // backing off.
+            status_recheck.checked(false, Instant::now());
         }
-        if app.watch && last_watch.elapsed() >= Duration::from_secs(1) {
-            changed |= app.poll_watch();
-            last_watch = Instant::now();
+        if app.watch && watch_recheck.due(app.focused, Instant::now()) {
+            let refreshed = app.poll_watch();
+            changed |= refreshed;
+            watch_recheck.checked(refreshed, Instant::now());
         }
     }
     Ok(None)
@@ -621,7 +641,12 @@ impl TerminalGuard {
         }
         self.0 = false;
         disable_raw_mode()?;
-        execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture)
+        execute!(
+            io::stdout(),
+            LeaveAlternateScreen,
+            DisableMouseCapture,
+            DisableFocusChange
+        )
     }
 }
 

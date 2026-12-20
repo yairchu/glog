@@ -607,6 +607,9 @@ pub struct App {
     pub show_scroll: Option<ShowScroll>,
     pub status: Option<String>,
     pub(crate) keyboard_layout_hint: Option<KeyboardLayoutHint>,
+    /// Whether the terminal last reported having focus. Terminals that don't
+    /// report focus leave this set.
+    pub focused: bool,
     pub search: Option<crate::search::Query>,
     pub search_input: Option<Input>,
     pub command_input: Option<Input>,
@@ -760,6 +763,7 @@ impl App {
             show_scroll: None,
             status: None,
             keyboard_layout_hint: None,
+            focused: true,
             search: None,
             search_input: None,
             command_input: None,

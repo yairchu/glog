@@ -17,6 +17,9 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   `⑂ feature +2`. The selected row lists them all; click a name to see that
   branch's own commits. A local branch stands for the same-named remote branch
   it tracks.
+- `--watch` and Status check for changes less often while their terminal
+  doesn't have focus, waiting up to 30 seconds between checks that find
+  nothing, and check right away when it regains focus.
 
 ### Fixed
 

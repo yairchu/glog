@@ -80,6 +80,10 @@ fn search_word_grapheme(text: &str) -> bool {
 
 /// Apply the event, returning whether it may have changed what's drawn.
 pub fn handle(event: Event, app: &mut App) -> bool {
+    if let Event::FocusGained | Event::FocusLost = event {
+        app.focused = matches!(event, Event::FocusGained);
+        return false;
+    }
     // Key releases and mouse motion are ignored, so they need no new frame.
     let ignored = match &event {
         Event::Key(key) => key.kind != KeyEventKind::Press,
