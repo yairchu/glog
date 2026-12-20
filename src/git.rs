@@ -977,7 +977,8 @@ pub fn log_ancestry_at(
     })
 }
 
-/// Watch mode includes one stable working-tree item ahead of committed history.
+/// Watch mode includes one stable working-tree item ahead of committed
+/// history: first, or last when the Log lists history reversed.
 #[cfg(test)]
 pub fn load_watch_log() -> Result<Vec<Commit>, String> {
     Ok(load_log_with_working_tree(&[], &Worktree::current()?, &Cancel::default())?.commits)
@@ -990,9 +991,16 @@ pub fn load_log_with_working_tree(
 ) -> Result<LoadedLog, String> {
     let mut loaded = load_log_cancellable(args, None, cancel)?;
     let summary = crate::status::working_tree_summary(worktree)?;
-    let mut entries = vec![working_tree_commit(&summary)];
-    entries.extend(loaded.commits);
-    loaded.commits = entries;
+    let working_tree = working_tree_commit(&summary);
+    if loaded
+        .commits
+        .iter()
+        .any(|commit| commit.traversal.reversed)
+    {
+        loaded.commits.push(working_tree);
+    } else {
+        loaded.commits.insert(0, working_tree);
+    }
     Ok(loaded)
 }
 
@@ -7087,6 +7095,25 @@ pub(crate) mod tests {
         app.watch = true;
         app.set_watch_source(WatchSource::log(Vec::new()), Some(Err("broken".into())));
         assert_eq!(app.status.as_deref(), Some("Watch refresh failed: broken"));
+    }
+
+    #[test]
+    fn reversed_watch_lists_the_working_tree_after_the_newest_commit() {
+        let repository = TestDirectory::new();
+        let git = |args: &[&str]| {
+            succeed(git_command(args).current_dir(repository.path()));
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "older"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "newer"]);
+        let _current_dir = CurrentDirGuard::enter(repository.path());
+        let worktree = Worktree::current().unwrap();
+        let reversed = ["--reverse".to_owned()];
+        let loaded = load_log_with_working_tree(&reversed, &worktree, &Cancel::default()).unwrap();
+        let subjects: Vec<_> = loaded.commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["older", "newer", "Working tree · Clean"]);
     }
 
     #[test]
