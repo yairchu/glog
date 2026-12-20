@@ -3727,6 +3727,19 @@ impl App {
                 "https://github.com/{repository}/compare/{}...{}",
                 change.old.revision, change.new.revision
             );
+            let short = |revision: &str| {
+                let hash = matches!(revision.len(), 40 | 64)
+                    && revision.bytes().all(|b| b.is_ascii_hexdigit());
+                revision[..if hash { 7 } else { revision.len() }].to_owned()
+            };
+            let target = crate::commit_links::Target::Browse {
+                label: format!(
+                    "Compare {repository} {}...{} on GitHub",
+                    short(&change.old.revision),
+                    short(&change.new.revision)
+                ),
+                url,
+            };
             for (pin, result) in [(&change.old, false), (&change.new, true)] {
                 let line = pin.line as u32 + 1;
                 let row = positions.iter().position(|position| {
@@ -3755,7 +3768,7 @@ impl App {
                         .or_default()
                         .push(crate::commit_links::Link {
                             range: pin.columns.start + 1..pin.columns.end + 1,
-                            target: crate::commit_links::Target::Url(url.clone()),
+                            target: target.clone(),
                         });
                 }
             }
@@ -4660,6 +4673,7 @@ impl App {
         self.cancel_message_link();
         let mut options: Vec<(String, Option<Target>)> = Vec::new();
         let mut pull_request = None;
+        let mut confirm = false;
         for (label, target) in links {
             if options
                 .iter()
@@ -4699,11 +4713,14 @@ impl App {
                         Some(Target::Url(format!("{repository}/issues/{issue}"))),
                     ));
                 }
+            } else if let Target::Browse { label, url } = target {
+                confirm = true;
+                options.push((label, Some(Target::Url(url))));
             } else {
                 options.push((label, Some(target)));
             }
         }
-        if let [(_, Some(target))] = options.as_slice() {
+        if let ([(_, Some(target))], false) = (options.as_slice(), confirm) {
             self.follow_link(target);
         } else {
             self.show_link_menu = Some(ShowLinkMenu {
@@ -4806,6 +4823,7 @@ impl App {
                 }
                 Err(error) => self.status = Some(error),
             },
+            Target::Browse { .. } => self.choose_show_link([(String::new(), target.clone())]),
         }
     }
 

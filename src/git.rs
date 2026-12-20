@@ -4753,9 +4753,16 @@ pub(crate) mod tests {
             let links = app.pin_links(index).unwrap();
             let text = crate::ansi::plain(&app.show_rows[index].text);
             assert_eq!(&text[links[0].range.clone()], revision);
+            // A revision does not look like a link, so confirm before
+            // opening a browser.
+            app.click_show_link(links[0].target.clone());
+            let menu = app.show_link_menu.take().unwrap();
             assert_eq!(
-                links[0].target,
-                crate::commit_links::Target::Url(url.clone())
+                menu.options,
+                [(
+                    "Compare owner/dep 1111111...2222222 on GitHub".into(),
+                    Some(crate::commit_links::Target::Url(url.clone()))
+                )]
             );
         }
     }

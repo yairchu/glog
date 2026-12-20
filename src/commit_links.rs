@@ -24,6 +24,12 @@ pub enum Target {
         issue_number: Option<String>,
     },
     Url(String),
+    /// A URL behind text that does not look like one, such as a dependency
+    /// revision, so the link menu confirms opening it as `label`.
+    Browse {
+        label: String,
+        url: String,
+    },
 }
 
 fn is_issue_number(token: &str) -> bool {
