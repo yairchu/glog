@@ -820,7 +820,7 @@ mod tests {
         // A filtered, reversed explicit Log must use the named branch's actual
         // tip, even when neither the tip nor HEAD appears in the displayed rows.
         for args in [
-            vec!["side", "--grep", "side", "--reverse", "--no-graph"],
+            vec!["side", "--grep", "side", "--reverse"],
             vec!["main..side"],
         ] {
             let commits =
@@ -901,7 +901,7 @@ mod tests {
                 }
             }
         }
-        let reversed = load_log(&["--reverse".into(), "--no-graph".into()]).unwrap();
+        let reversed = load_log(&["--reverse".into()]).unwrap();
         assert_eq!(reversed.first().unwrap().hash, root);
         assert_eq!(reversed.first().unwrap().graph_node, '@');
         assert_eq!(reversed.last().unwrap().hash, tip);

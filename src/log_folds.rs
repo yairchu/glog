@@ -7,6 +7,7 @@
 //! `View` that `relayout` derives from the commits, the history a filter
 //! omitted and the user's choices. Requests change only the choices, so
 //! what is shown can never disagree with them.
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::git::{self, Commit, CommitKind};
@@ -19,7 +20,7 @@ pub use reflog::rebase_stage;
 type Ancestry = HashMap<String, Vec<String>>;
 // Reads the history omitted around the revisions but a number of the
 // oldest, whose history is already read.
-type AncestrySource = Box<dyn Fn(&[Commit], usize) -> git::AncestryRead + Send>;
+type AncestrySource = Box<dyn Fn(&[&Commit], usize) -> git::AncestryRead + Send>;
 // A loaded revision, its parents, and whether only its first is followed.
 type Revision = (String, Vec<String>, bool);
 
@@ -113,7 +114,300 @@ impl PreparedReflog {
     }
 }
 
+/// The Log's folds and filters. Its rows are indexed as the Log lists them,
+/// which reverses Git's graph order under `--reverse`. Its graph is then
+/// drawn upside down, each commit's node above the routes to its children.
+#[derive(Default)]
 pub struct LogFolds {
+    folds: Folds,
+}
+
+/// The settings shared with the layout, which knows only Git's order.
+#[cfg(test)]
+impl From<Folds> for LogFolds {
+    fn from(folds: Folds) -> Self {
+        Self { folds }
+    }
+}
+
+impl std::ops::Deref for LogFolds {
+    type Target = Folds;
+    fn deref(&self) -> &Folds {
+        &self.folds
+    }
+}
+
+impl std::ops::DerefMut for LogFolds {
+    fn deref_mut(&mut self) -> &mut Folds {
+        &mut self.folds
+    }
+}
+
+impl LogFolds {
+    fn row(&self, index: usize) -> usize {
+        self.folds.view.order.row(index)
+    }
+
+    pub(crate) fn set_repository(&mut self, repository: Option<git::Repository>) {
+        self.folds.set_repository(repository);
+    }
+
+    /// Whether the Log lists Git's graph upside down. Each commit's node
+    /// is then the first of its graph rows, and the routes below it lead to
+    /// the following commit's children rather than its own parents.
+    pub fn reversed(&self) -> bool {
+        self.folds.view.order.reversed
+    }
+
+    /// Whether a part of a shown commit's graph is its node, of `height`.
+    pub fn node_part(&self, part: usize, height: usize) -> bool {
+        part == if self.reversed() { 0 } else { height - 1 }
+    }
+
+    pub fn visible(&self, index: usize) -> bool {
+        self.folds.visible(self.row(index))
+    }
+
+    /// Graph-only merge rows participate in layout, but not selection/search.
+    pub fn graph_visible(&self, index: usize) -> bool {
+        self.folds.graph_visible(self.row(index))
+    }
+
+    /// A filtered junction still generates outgoing edges, even if it
+    /// occupies no rows of its own.
+    pub fn hidden_junction(&self, index: usize) -> bool {
+        self.folds.hidden_junction(self.row(index))
+    }
+
+    pub fn hidden_count(&self) -> usize {
+        self.folds.hidden_count()
+    }
+
+    /// The ASCII graph, whichever style the Log shows.
+    #[cfg(test)]
+    pub fn graph<'a>(&'a self, index: usize, commit: &'a Commit) -> Cow<'a, [String]> {
+        self.upright(self.folds.graph(self.row(index), commit))
+    }
+
+    pub fn display_graph<'a>(&'a self, index: usize, commit: &'a Commit) -> Cow<'a, [String]> {
+        self.upright(self.folds.display_graph(self.row(index), commit))
+    }
+
+    /// The rows of a commit's graph as listed: upside down when reversed.
+    fn upright<'a>(&self, rows: &'a [String]) -> Cow<'a, [String]> {
+        if self.reversed() {
+            Cow::Owned(rows.iter().rev().map(|row| flip(row)).collect())
+        } else {
+            Cow::Borrowed(rows)
+        }
+    }
+
+    /// The number of rows `display_graph` returns, without drawing them.
+    pub fn display_height(&self, index: usize, commit: &Commit) -> usize {
+        self.folds.display_height(self.row(index), commit)
+    }
+
+    pub fn marker(&self, index: usize) -> Option<&'static str> {
+        self.folds.marker(self.row(index))
+    }
+
+    pub fn label(&self, index: usize) -> String {
+        self.folds.label(self.row(index))
+    }
+
+    pub(crate) fn install_reflog(
+        &mut self,
+        prepared: PreparedReflog,
+        commits: &[Commit],
+        selected: Option<usize>,
+    ) {
+        self.folds
+            .install_reflog(prepared, Rows::new(commits), selected);
+    }
+
+    /// Lay out new commits. Under --fold-merges, their new merges start
+    /// folded.
+    pub fn refresh(&mut self, commits: &[Commit]) -> Result<(), String> {
+        self.folds.refresh(Rows::new(commits))
+    }
+
+    /// Whether the choices wait for omitted history being read.
+    pub fn reading(&self) -> bool {
+        self.folds.reading()
+    }
+
+    pub fn loading(&self) -> bool {
+        self.folds.loading()
+    }
+
+    /// Whether a reflog row belongs to a fold that `toggle` can flip.
+    pub fn in_reflog_fold(&self, index: usize) -> bool {
+        self.folds.in_reflog_fold(self.row(index))
+    }
+
+    /// Toggle a merge, or fold the innermost merge hiding an interior row.
+    pub fn toggle_at(&mut self, index: usize, commits: &[Commit]) -> Result<bool, String> {
+        let rows = Rows::new(commits);
+        self.folds.toggle_at(rows.order().row(index), rows)
+    }
+
+    /// Fold or expand a merge. While omitted history is read, what a fold
+    /// hides is unknown, so this flips the choice its marker shows.
+    pub fn toggle(&mut self, index: usize, commits: &[Commit]) -> Result<(), String> {
+        let rows = Rows::new(commits);
+        self.folds.toggle(rows.order().row(index), rows)
+    }
+
+    /// Fold every merge that hides something, or expand all if they already
+    /// are. Returns the selection, moved to its fold if that hides it.
+    pub fn toggle_all(&mut self, selected: usize, commits: &[Commit]) -> Result<usize, String> {
+        let rows = Rows::new(commits);
+        let order = rows.order();
+        (self.folds.toggle_all(order.row(selected), rows)).map(|row| order.row(row))
+    }
+
+    /// The row itself if shown, or the fold that hides it.
+    pub fn shown_or_containing(&self, index: usize) -> usize {
+        self.row(self.folds.shown_or_containing(self.row(index)))
+    }
+
+    /// Expand the folds hiding a row, now and once the history being read
+    /// is applied, which may fold it anew.
+    pub fn reveal(&mut self, index: usize, commits: &[Commit]) {
+        let rows = Rows::new(commits);
+        self.folds.reveal(rows.order().row(index), rows);
+    }
+
+    /// Apply omitted history once a background read completes, returning
+    /// whether the folds and filters asked for are now shown, or why not.
+    pub fn poll(&mut self, commits: &[Commit]) -> Option<Result<(), String>> {
+        self.folds.poll(Rows::new(commits))
+    }
+
+    /// Wait for a background read, as if `poll` ran once it completed.
+    #[cfg(test)]
+    pub fn settle(&mut self, commits: &[Commit]) -> Option<Result<(), String>> {
+        self.folds.settle(Rows::new(commits))
+    }
+
+    pub fn filter_hidden(&self, index: usize, commit: &Commit) -> bool {
+        self.folds.filter_hidden(self.row(index), commit)
+    }
+
+    pub fn toggle_type(&mut self, kind: Option<&str>, commits: &[Commit]) -> Result<(), String> {
+        self.folds.toggle_type(kind, Rows::new(commits))
+    }
+
+    pub fn toggle_merges(&mut self, commits: &[Commit]) -> Result<(), String> {
+        self.folds.toggle_merges(Rows::new(commits))
+    }
+
+    /// Change the hidden types and whether merges are hidden, as a request.
+    pub fn change_filters(
+        &mut self,
+        commits: &[Commit],
+        change: impl FnOnce(&mut BTreeSet<String>, &mut bool),
+    ) -> Result<(), String> {
+        self.folds.change_filters(Rows::new(commits), change)
+    }
+}
+
+/// Where each listed row is in Git's graph order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Order {
+    reversed: bool,
+    rows: usize,
+}
+
+impl Order {
+    /// The row in Git's order at a listed index, or the listed index of a
+    /// row: reversing is its own inverse. Others are out of range either way.
+    fn row(self, index: usize) -> usize {
+        if self.reversed && index < self.rows {
+            self.rows - 1 - index
+        } else {
+            index
+        }
+    }
+}
+
+/// The Log's commits in Git's graph order, children before parents,
+/// however the Log lists them.
+#[derive(Clone, Copy)]
+struct Rows<'a> {
+    listed: &'a [Commit],
+    reversed: bool,
+}
+
+impl<'a> Rows<'a> {
+    fn new(listed: &'a [Commit]) -> Self {
+        Self {
+            listed,
+            reversed: listed.iter().any(|commit| commit.traversal.reversed),
+        }
+    }
+
+    fn order(self) -> Order {
+        Order {
+            reversed: self.reversed,
+            rows: self.listed.len(),
+        }
+    }
+
+    /// The commits as listed, for reflogs, which Git never reverses.
+    fn listed(self) -> &'a [Commit] {
+        debug_assert!(!self.reversed);
+        self.listed
+    }
+
+    fn len(self) -> usize {
+        self.listed.len()
+    }
+
+    fn get(self, row: usize) -> Option<&'a Commit> {
+        (row < self.len()).then(|| &self.listed[self.order().row(row)])
+    }
+
+    fn first(self) -> Option<&'a Commit> {
+        self.get(0)
+    }
+
+    fn iter(self) -> impl DoubleEndedIterator<Item = &'a Commit> + ExactSizeIterator + Clone + 'a {
+        (0..self.len()).map(move |row| &self.listed[self.order().row(row)])
+    }
+}
+
+impl std::ops::Index<usize> for Rows<'_> {
+    type Output = Commit;
+    fn index(&self, row: usize) -> &Commit {
+        self.get(row).expect("row out of range")
+    }
+}
+
+impl<'a> From<&'a [Commit]> for Rows<'a> {
+    fn from(listed: &'a [Commit]) -> Self {
+        Self::new(listed)
+    }
+}
+
+/// A graph row upside down, as a reversed Log draws it.
+fn flip(row: &str) -> String {
+    row.chars()
+        .map(|symbol| match symbol {
+            '/' => '\\',
+            '\\' => '/',
+            '╱' => '╲',
+            '╲' => '╱',
+            '╭' => '╰',
+            '╰' => '╭',
+            '╮' => '╯',
+            '╯' => '╮',
+            other => other,
+        })
+        .collect()
+}
+
+pub struct Folds {
     reflog: Option<reflog::Folds>,
     repository: Option<git::Repository>,
     pub start_collapsed: bool,
@@ -144,7 +438,7 @@ pub struct LogFolds {
     view: View,
 }
 
-impl Default for LogFolds {
+impl Default for Folds {
     fn default() -> Self {
         Self {
             reflog: None,
@@ -179,6 +473,7 @@ struct View {
     // Whether the choices wait for omitted history, and are shown
     // unfolded and unfiltered meanwhile.
     pending: bool,
+    order: Order,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,8 +487,8 @@ enum Fold {
     Pending,
 }
 
-impl LogFolds {
-    pub(crate) fn set_repository(&mut self, repository: Option<git::Repository>) {
+impl Folds {
+    fn set_repository(&mut self, repository: Option<git::Repository>) {
         self.repository = repository.clone();
         self.load_ancestry = match repository {
             Some(repository) => Box::new(move |commits, known| {
@@ -203,7 +498,7 @@ impl LogFolds {
         };
     }
 
-    pub fn visible(&self, index: usize) -> bool {
+    fn visible(&self, index: usize) -> bool {
         self.shown_layout()
             .visible
             .get(index)
@@ -216,7 +511,7 @@ impl LogFolds {
     }
 
     /// Graph-only merge rows participate in layout, but not selection/search.
-    pub fn graph_visible(&self, index: usize) -> bool {
+    fn graph_visible(&self, index: usize) -> bool {
         self.visible(index)
             || self.view.filtered.as_ref().is_some_and(|layout| {
                 let unicode = self.unicode_shown();
@@ -229,7 +524,7 @@ impl LogFolds {
 
     /// A filtered junction still generates outgoing edges, even if it
     /// occupies no rows of its own.
-    pub fn hidden_junction(&self, index: usize) -> bool {
+    fn hidden_junction(&self, index: usize) -> bool {
         matches!(
             self.view.filtered.as_ref().map(|layout| &layout.graphs),
             Some(Drawing::Plan(plan))
@@ -238,23 +533,23 @@ impl LogFolds {
         )
     }
 
-    pub fn hidden_count(&self) -> usize {
+    fn hidden_count(&self) -> usize {
         self.view.hidden_count
     }
 
     /// The ASCII graph, whichever style the Log shows.
     #[cfg(test)]
-    pub fn graph<'a>(&'a self, index: usize, commit: &'a Commit) -> &'a [String] {
+    fn graph<'a>(&'a self, index: usize, commit: &'a Commit) -> &'a [String] {
         self.drawn(false, index).unwrap_or(&commit.graph)
     }
 
-    pub fn display_graph<'a>(&'a self, index: usize, commit: &'a Commit) -> &'a [String] {
+    fn display_graph<'a>(&'a self, index: usize, commit: &'a Commit) -> &'a [String] {
         self.drawn(self.unicode_shown(), index)
             .unwrap_or(&commit.graph)
     }
 
     /// The number of rows `display_graph` returns, without drawing them.
-    pub fn display_height(&self, index: usize, commit: &Commit) -> usize {
+    fn display_height(&self, index: usize, commit: &Commit) -> usize {
         let unicode = self.unicode_shown();
         self.drawing(unicode)
             .and_then(|drawing| drawing.height(unicode, index))
@@ -285,7 +580,7 @@ impl LogFolds {
             .unwrap_or(Fold::None)
     }
 
-    pub fn marker(&self, index: usize) -> Option<&'static str> {
+    fn marker(&self, index: usize) -> Option<&'static str> {
         match self.fold(index) {
             Fold::None => None,
             Fold::Foldable => Some(
@@ -297,7 +592,7 @@ impl LogFolds {
         }
     }
 
-    pub fn label(&self, index: usize) -> String {
+    fn label(&self, index: usize) -> String {
         if let Some(folds) = &self.reflog {
             return folds.label(index);
         }
@@ -310,10 +605,10 @@ impl LogFolds {
         }
     }
 
-    pub(crate) fn install_reflog(
+    fn install_reflog(
         &mut self,
         mut prepared: PreparedReflog,
-        commits: &[Commit],
+        commits: Rows<'_>,
         selected: Option<usize>,
     ) {
         if let Some(previous) = &self.reflog {
@@ -325,7 +620,7 @@ impl LogFolds {
                 changed = true;
             }
             if changed {
-                prepared.layout = prepared.folds.layout(commits);
+                prepared.layout = prepared.folds.layout(commits.listed());
             }
         }
         self.view = View {
@@ -337,14 +632,14 @@ impl LogFolds {
 
     /// Lay out new commits. Under --fold-merges, their new merges start
     /// folded.
-    pub fn refresh(&mut self, commits: &[Commit]) -> Result<(), String> {
+    fn refresh(&mut self, commits: Rows<'_>) -> Result<(), String> {
         if commits
             .first()
             .is_some_and(|c| matches!(c.annotation, Some(git::Annotation::Reflog(_))))
         {
-            let folds = reflog::Folds::new(commits, self.repository.as_ref());
+            let folds = reflog::Folds::new(commits.listed(), self.repository.as_ref());
             self.view = View {
-                layout: folds.layout(commits),
+                layout: folds.layout(commits.listed()),
                 ..View::default()
             };
             self.reflog = Some(folds);
@@ -364,11 +659,11 @@ impl LogFolds {
     }
 
     /// Whether the choices wait for omitted history being read.
-    pub fn reading(&self) -> bool {
+    fn reading(&self) -> bool {
         self.view.pending && self.loading()
     }
 
-    pub fn loading(&self) -> bool {
+    fn loading(&self) -> bool {
         matches!(self.read, Read::Running(_))
     }
 
@@ -381,7 +676,7 @@ impl LogFolds {
     /// Prepare a request: lay out commits that are not yet, and retry a
     /// failed read, as each request is explicit. A failure shows the Log
     /// unfolded, so folds start from that.
-    fn prepare_request(&mut self, commits: &[Commit]) {
+    fn prepare_request(&mut self, commits: Rows<'_>) {
         let failed = matches!(self.read, Read::Failed(_));
         if failed {
             self.collapsed.clear();
@@ -394,14 +689,14 @@ impl LogFolds {
     }
 
     /// Whether a reflog row belongs to a fold that `toggle` can flip.
-    pub fn in_reflog_fold(&self, index: usize) -> bool {
+    fn in_reflog_fold(&self, index: usize) -> bool {
         self.reflog
             .as_ref()
             .is_some_and(|folds| folds.contains(index))
     }
 
     /// Toggle a merge, or fold the innermost merge hiding an interior row.
-    pub fn toggle_at(&mut self, index: usize, commits: &[Commit]) -> Result<bool, String> {
+    fn toggle_at(&mut self, index: usize, commits: Rows<'_>) -> Result<bool, String> {
         self.pending_fold = None;
         let Some(commit) = commits.get(index) else {
             return Ok(false);
@@ -434,7 +729,7 @@ impl LogFolds {
         }
     }
 
-    fn enclosing_merge(&self, index: usize, commits: &[Commit]) -> Option<usize> {
+    fn enclosing_merge(&self, index: usize, commits: Rows<'_>) -> Option<usize> {
         let graph = &self.view.graph;
         // Toggling clears the choices of a failed read, which it shows unfolded.
         let failed = matches!(self.read, Read::Failed(_));
@@ -467,11 +762,11 @@ impl LogFolds {
 
     /// Fold or expand a merge. While omitted history is read, what a fold
     /// hides is unknown, so this flips the choice its marker shows.
-    pub fn toggle(&mut self, index: usize, commits: &[Commit]) -> Result<(), String> {
+    fn toggle(&mut self, index: usize, commits: Rows<'_>) -> Result<(), String> {
         self.pending_fold = None;
         if let Some(folds) = &mut self.reflog {
             folds.toggle(index);
-            self.view.layout = folds.layout(commits);
+            self.view.layout = folds.layout(commits.listed());
             return Ok(());
         }
         let Some(commit) = commits.get(index).filter(|c| c.parents.len() > 1) else {
@@ -508,7 +803,7 @@ impl LogFolds {
 
     /// Fold every merge that hides something, or expand all if they already
     /// are. Returns the selection, moved to its fold if that hides it.
-    pub fn toggle_all(&mut self, selected: usize, commits: &[Commit]) -> Result<usize, String> {
+    fn toggle_all(&mut self, selected: usize, commits: Rows<'_>) -> Result<usize, String> {
         self.pending_fold = None;
         self.prepare_request(commits);
         self.keep_shown = None;
@@ -543,7 +838,7 @@ impl LogFolds {
     }
 
     /// The row itself if shown, or the fold that hides it.
-    pub fn shown_or_containing(&self, index: usize) -> usize {
+    fn shown_or_containing(&self, index: usize) -> usize {
         if self.visible(index) {
             index
         } else {
@@ -553,11 +848,11 @@ impl LogFolds {
 
     /// Expand the folds hiding a row, now and once the history being read
     /// is applied, which may fold it anew.
-    pub fn reveal(&mut self, index: usize, commits: &[Commit]) {
+    fn reveal(&mut self, index: usize, commits: Rows<'_>) {
         self.pending_fold = None;
         if let Some(folds) = &mut self.reflog {
             folds.reveal(index);
-            self.view.layout = folds.layout(commits);
+            self.view.layout = folds.layout(commits.listed());
             return;
         }
         if matches!(self.read, Read::Running(_)) {
@@ -575,8 +870,10 @@ impl LogFolds {
 
     /// Start reading the omitted history of revisions that `known` does
     /// not cover, which `poll` applies once the read completes.
-    fn read_omitted_in_background(&mut self, commits: &[Commit]) {
-        let read = (self.load_ancestry)(commits, self.known.as_ref().map_or(0, |k| k.rows.len()));
+    fn read_omitted_in_background(&mut self, commits: Rows<'_>) {
+        let revisions: Vec<_> = commits.iter().collect();
+        let read =
+            (self.load_ancestry)(&revisions, self.known.as_ref().map_or(0, |k| k.rows.len()));
         let rows: HashSet<_> = commits.iter().map(|c| c.hash.clone()).collect();
         let known = self.known.as_ref().map(|known| known.ancestry.clone());
         let (sender, result) = std::sync::mpsc::channel();
@@ -603,7 +900,7 @@ impl LogFolds {
 
     /// Apply omitted history once a background read completes, returning
     /// whether the folds and filters asked for are now shown, or why not.
-    pub fn poll(&mut self, commits: &[Commit]) -> Option<Result<(), String>> {
+    fn poll(&mut self, commits: Rows<'_>) -> Option<Result<(), String>> {
         use std::sync::mpsc::{RecvError, TryRecvError};
         let Read::Running(reading) = &mut self.read else {
             return None;
@@ -619,7 +916,7 @@ impl LogFolds {
 
     /// Wait for a background read, as if `poll` ran once it completed.
     #[cfg(test)]
-    pub fn settle(&mut self, commits: &[Commit]) -> Option<Result<(), String>> {
+    fn settle(&mut self, commits: Rows<'_>) -> Option<Result<(), String>> {
         let Read::Running(reading) = &mut self.read else {
             return None;
         };
@@ -630,7 +927,7 @@ impl LogFolds {
 
     fn receive(
         &mut self,
-        commits: &[Commit],
+        commits: Rows<'_>,
         rows: Vec<Revision>,
         result: Result<Ancestry, String>,
     ) -> Result<(), String> {
@@ -673,7 +970,7 @@ impl LogFolds {
     /// choices. Without the ancestry of commits a filter omitted, a fold
     /// could hide commits that other history reaches through them, so the
     /// choices wait for it before hiding anything.
-    fn relayout(&mut self, commits: &[Commit]) {
+    fn relayout(&mut self, commits: Rows<'_>) {
         let revisions: Vec<_> = commits
             .iter()
             .filter(|c| c.kind == CommitKind::Revision)
@@ -775,6 +1072,7 @@ impl LogFolds {
             filtered: None,
             hidden_count: 0,
             pending,
+            order: commits.order(),
         };
         if !pending {
             self.apply_filter(commits);
@@ -784,7 +1082,7 @@ impl LogFolds {
         }
     }
 
-    pub fn filter_hidden(&self, index: usize, commit: &Commit) -> bool {
+    fn filter_hidden(&self, index: usize, commit: &Commit) -> bool {
         if self.reflog.is_some() {
             return false;
         }
@@ -802,7 +1100,7 @@ impl LogFolds {
                     .is_some_and(|kind| self.hidden_types.contains(kind.as_ref())))
     }
 
-    pub fn toggle_type(&mut self, kind: Option<&str>, commits: &[Commit]) -> Result<(), String> {
+    fn toggle_type(&mut self, kind: Option<&str>, commits: Rows<'_>) -> Result<(), String> {
         let kind = kind
             .map(|kind| normalize_type(kind).ok_or_else(|| format!("invalid commit type {kind:?}")))
             .transpose()?;
@@ -819,14 +1117,14 @@ impl LogFolds {
         })
     }
 
-    pub fn toggle_merges(&mut self, commits: &[Commit]) -> Result<(), String> {
+    fn toggle_merges(&mut self, commits: Rows<'_>) -> Result<(), String> {
         self.change_filters(commits, |_, merges| *merges = !*merges)
     }
 
     /// Change the hidden types and whether merges are hidden, as a request.
-    pub fn change_filters(
+    fn change_filters(
         &mut self,
-        commits: &[Commit],
+        commits: Rows<'_>,
         change: impl FnOnce(&mut BTreeSet<String>, &mut bool),
     ) -> Result<(), String> {
         self.prepare_request(commits);
@@ -835,7 +1133,7 @@ impl LogFolds {
         self.status()
     }
 
-    fn apply_filter(&mut self, commits: &[Commit]) {
+    fn apply_filter(&mut self, commits: Rows<'_>) {
         if self.hidden_types.is_empty() && !self.hide_merges {
             return;
         }
@@ -988,7 +1286,7 @@ fn leading_to_rows(mut ancestry: Ancestry, leads: impl Fn(&str) -> bool) -> Ance
 /// Whether Git's graph has lanes besides the node on the last row's line.
 /// Those lead to parents Git would show but did not load, as under a count
 /// limit: once every shown commit is loaded, every lane has ended.
-fn lanes_open_below(commits: &[Commit]) -> bool {
+fn lanes_open_below(commits: Rows<'_>) -> bool {
     let Some(last) = commits.iter().rfind(|c| c.kind == CommitKind::Revision) else {
         return false;
     };
@@ -999,7 +1297,7 @@ fn lanes_open_below(commits: &[Commit]) -> bool {
     })
 }
 
-fn merges(commits: &[Commit]) -> impl Iterator<Item = &str> {
+fn merges(commits: Rows<'_>) -> impl Iterator<Item = &str> {
     commits
         .iter()
         .filter(|c| c.kind == CommitKind::Revision && c.parents.len() > 1)
@@ -1028,7 +1326,7 @@ struct Graph {
 }
 
 impl Graph {
-    fn new(commits: &[Commit], ancestry: Option<&Ancestry>) -> Self {
+    fn new(commits: Rows<'_>, ancestry: Option<&Ancestry>) -> Self {
         let mut index: HashMap<String, usize> = commits
             .iter()
             .enumerate()
@@ -1130,7 +1428,7 @@ impl Graph {
     }
 
     /// The trunk follows first parents from the first revision in the log.
-    fn on_trunk(&self, index: usize, commits: &[Commit]) -> bool {
+    fn on_trunk(&self, index: usize, commits: Rows<'_>) -> bool {
         let Some(mut node) = commits
             .iter()
             .position(|commit| commit.kind == CommitKind::Revision)
@@ -1151,7 +1449,7 @@ impl Graph {
     /// Colour whole first-parent chains before projecting folds and filters.
     /// Earlier tips claim shared ancestors first; side histories keep their own
     /// colour until joining a chain that already owns the ancestor.
-    fn first_parent_colours(&self, commits: &[Commit], git: &[Option<usize>]) -> Vec<usize> {
+    fn first_parent_colours(&self, commits: Rows<'_>, git: &[Option<usize>]) -> Vec<usize> {
         let mut colours = vec![None; self.parents.len()];
         let mut used = HashSet::new();
         let mut fallback = 0;
@@ -1301,7 +1599,7 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(graph: &Graph, commits: &[Commit], collapsed: &HashSet<String>) -> Self {
+    fn new(graph: &Graph, commits: Rows<'_>, collapsed: &HashSet<String>) -> Self {
         let mut folded: Vec<_> = commits
             .iter()
             .map(|c| c.parents.len() > 1 && collapsed.contains(&c.hash))
@@ -1421,7 +1719,7 @@ impl Layout {
     }
 
     /// Redraw the graph over every shown row.
-    fn draw_all(&self, graph: &Graph, commits: &[Commit]) -> Drawing {
+    fn draw_all(&self, graph: &Graph, commits: Rows<'_>) -> Drawing {
         let reached = Self::with_folds(graph, &self.folded).1;
         self.draw(graph, commits, &self.folded, &reached, &[])
     }
@@ -1432,7 +1730,7 @@ impl Layout {
     fn draw(
         &self,
         graph: &Graph,
-        commits: &[Commit],
+        commits: Rows<'_>,
         folded: &[bool],
         reached: &[bool],
         trimmed: &[bool],
@@ -1905,8 +2203,8 @@ fn paint(symbol: char, colour: &str) -> String {
 
 /// The SGR colour of the edge Git drew into a row's node: the line above
 /// it, or a diagonal ending beside it.
-fn incoming_colour(commits: &[Commit], row: usize) -> Option<&str> {
-    let graph = &commits[row].graph;
+fn incoming_colour(commits: Rows<'_>, row: usize) -> Option<&str> {
+    let graph = &commits.get(row)?.graph;
     let node = graph.last()?;
     let above = match graph.len() {
         0 | 1 => commits.get(row.checked_sub(1)?)?.graph.last()?,
@@ -2225,11 +2523,13 @@ mod tests {
     /// Folds whose omitted history comes from `ancestry`, failing when unset.
     fn folds_with(ancestry: Option<Ancestry>) -> LogFolds {
         LogFolds {
-            load_ancestry: Box::new(move |_, _| {
-                let ancestry = ancestry.clone();
-                Box::new(move |_| ancestry.ok_or_else(|| "no Git".to_owned()))
-            }),
-            ..LogFolds::default()
+            folds: Folds {
+                load_ancestry: Box::new(move |_, _| {
+                    let ancestry = ancestry.clone();
+                    Box::new(move |_| ancestry.ok_or_else(|| "no Git".to_owned()))
+                }),
+                ..Folds::default()
+            },
         }
     }
 
@@ -2249,9 +2549,9 @@ mod tests {
 
     /// Read the omitted history up front, so no request waits for it.
     fn read_omitted(folds: &mut LogFolds, commits: &[Commit]) {
-        folds.relayout(commits);
+        folds.relayout(commits.into());
         if folds.known.is_none() && matches!(folds.read, Read::Idle) {
-            folds.read_omitted_in_background(commits);
+            folds.read_omitted_in_background(commits.into());
         }
         folds.settle(commits);
     }
@@ -2306,7 +2606,7 @@ mod tests {
 
     /// The colour of the edge Git draws into each row's node, when one
     /// ends there, following the rows in order.
-    fn incoming_colours(graphs: &[&[String]]) -> Vec<Option<Style>> {
+    fn incoming_colours(graphs: &[impl AsRef<[String]>]) -> Vec<Option<Style>> {
         let cells = |line: &str| -> Vec<(char, Style)> {
             crate::ansi::parse_line(line)
                 .spans
@@ -2318,7 +2618,7 @@ mod tests {
         let mut colours = Vec::new();
         for rows in graphs {
             let mut colour = None;
-            for line in rows.iter() {
+            for line in rows.as_ref() {
                 let line = cells(line);
                 if let Some(node) = line.iter().position(|&(c, _)| c == '*') {
                     let edge = |at: Option<usize>, symbol| {
@@ -2403,7 +2703,7 @@ mod tests {
                     if !folds.graph_visible(index) {
                         continue;
                     }
-                    for line in folds.display_graph(index, commit) {
+                    for line in folds.display_graph(index, commit).iter() {
                         if let Some(&(glyph, colour)) = cells(line).first() {
                             if matches!(glyph, '│' | '├') {
                                 assert_eq!(colour, Some("31"), "{}: {line:?}", commit.hash);
@@ -2468,7 +2768,7 @@ mod tests {
         // Git draws t1's edge into base in base's red; the Unicode graph
         // keeps t1's green up to the junction with base's lane.
         assert_eq!(
-            folds.display_graph(3, &commits[3]),
+            &*folds.display_graph(3, &commits[3]),
             [format!("{}{}{} ", r('├'), g('─'), g('╯')), "● ".to_owned()]
         );
     }
@@ -2492,8 +2792,8 @@ mod tests {
                 .collect();
             for row in 0..commits.len() {
                 assert_eq!(
-                    incoming_colour(&marked, row),
-                    incoming_colour(&commits, row),
+                    incoming_colour((&marked[..]).into(), row),
+                    incoming_colour((&commits[..]).into(), row),
                     "{marker} {}",
                     commits[row].hash
                 );
@@ -2634,11 +2934,11 @@ mod tests {
         folds.toggle_type(Some("refactor"), &commits).unwrap();
         assert_eq!(shown(&folds, &commits), ["tip", "side", "main", "base"]);
         assert!(!folds.visible(1));
-        assert!(plain(folds.graph(1, &commits[1]))
+        assert!(plain(&folds.graph(1, &commits[1]))
             .iter()
             .all(|row| !row.contains('*')));
         // The hidden merge's two parents remain connected to its junction.
-        let side = plain(folds.graph(2, &commits[2]));
+        let side = plain(&folds.graph(2, &commits[2]));
         assert!(
             side.iter()
                 .any(|row| row.contains('|') && row.contains('*')),
@@ -2689,10 +2989,10 @@ mod tests {
         folds.refresh(&commits).unwrap();
         folds.toggle(0, &commits).unwrap();
         assert!(!folds.visible(2));
-        assert_eq!(plain(folds.graph(0, &commits[0])), ["* "]);
-        assert_eq!(plain(folds.graph(1, &commits[1])), ["| * "]);
-        assert_eq!(plain(folds.graph(3, &commits[3])), ["* | "]);
-        assert_eq!(plain(folds.graph(4, &commits[4])), ["|/ ", "* "]);
+        assert_eq!(plain(&folds.graph(0, &commits[0])), ["* "]);
+        assert_eq!(plain(&folds.graph(1, &commits[1])), ["| * "]);
+        assert_eq!(plain(&folds.graph(3, &commits[3])), ["* | "]);
+        assert_eq!(plain(&folds.graph(4, &commits[4])), ["|/ ", "* "]);
         folds.toggle(0, &commits).unwrap();
         for (i, commit) in commits.iter().enumerate() {
             assert!(folds.visible(i));
@@ -2771,10 +3071,10 @@ mod tests {
             commit("side", &["base"]),
             commit("base", &[]),
         ];
-        let mut folds = LogFolds {
+        let mut folds = LogFolds::from(Folds {
             start_collapsed: true,
-            ..LogFolds::default()
-        };
+            ..Folds::default()
+        });
         folds.refresh(&commits).unwrap();
         assert_eq!(folds.marker(1), None);
         assert_eq!(folds.label(1), "");
@@ -2844,8 +3144,8 @@ mod tests {
 
         assert_eq!(folds.hidden_count(), 0);
         assert_eq!(shown(&folds, &commits), ["tip", "main", "side", "base"]);
-        assert_eq!(plain(folds.graph(1, &commits[1])), ["* "]);
-        assert_eq!(plain(folds.graph(2, &commits[2])), ["| * "]);
+        assert_eq!(plain(&folds.graph(1, &commits[1])), ["* "]);
+        assert_eq!(plain(&folds.graph(2, &commits[2])), ["| * "]);
     }
 
     #[test]
@@ -2859,10 +3159,10 @@ mod tests {
             commit("base", &[]),
         ];
         let ancestry = Ancestry::from([("omitted tip".into(), vec!["older side".into()])]);
-        let mut folds = LogFolds {
+        let mut folds = LogFolds::from(Folds {
             start_collapsed: true,
-            ..folds_with(None)
-        };
+            ..folds_with(None).folds
+        });
         settled(&mut folds, &commits, |f| f.refresh(&commits)).unwrap();
         assert_eq!(folds.marker(0), None);
         assert!(folds.visible(1));
@@ -2870,7 +3170,7 @@ mod tests {
         assert!(error.contains("No foldable merges"), "{error}");
         // The Unicode graph's own read fails without Git.
         folds.settle(&commits);
-        folds.load_ancestry = folds_with(Some(ancestry)).load_ancestry;
+        folds.load_ancestry = folds_with(Some(ancestry)).folds.load_ancestry;
         settled(&mut folds, &commits, |f| f.toggle(0, &commits)).unwrap();
         assert_eq!(shown(&folds, &commits), ["merge", "main", "base"]);
         assert_eq!(folds.hidden_count(), 0);
@@ -2913,7 +3213,7 @@ mod tests {
         /// of omitted history skips.
         fn recording() -> (LogFolds, std::sync::Arc<std::sync::Mutex<Vec<usize>>>) {
             let reads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let folds = LogFolds {
+            let folds = LogFolds::from(Folds {
                 start_collapsed: true,
                 load_ancestry: Box::new({
                     let reads = reads.clone();
@@ -2922,8 +3222,8 @@ mod tests {
                         git::log_ancestry(commits, known)
                     }
                 }),
-                ..LogFolds::default()
-            };
+                ..Folds::default()
+            });
             (folds, reads)
         }
         use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
@@ -2978,10 +3278,10 @@ mod tests {
             }
             folds.settle(&new).unwrap().unwrap();
 
-            let mut fresh = LogFolds {
+            let mut fresh = LogFolds::from(Folds {
                 start_collapsed: true,
-                ..LogFolds::default()
-            };
+                ..Folds::default()
+            });
             settled(&mut fresh, &new, |f| f.refresh(&new)).unwrap();
             let kept = (new.iter())
                 .filter(|c| old.iter().any(|o| o.hash == c.hash))
@@ -3040,10 +3340,10 @@ mod tests {
             commit("base", &[]),
         ];
         let ancestry = Ancestry::from([("omitted".into(), vec!["base".into()])]);
-        let mut folds = LogFolds {
+        let mut folds = LogFolds::from(Folds {
             start_collapsed: true,
-            ..folds_with(Some(ancestry))
-        };
+            ..folds_with(Some(ancestry)).folds
+        });
         folds.refresh(&commits).unwrap();
         assert!(folds.reading());
         folds.reveal(1, &commits);
@@ -3065,7 +3365,7 @@ mod tests {
         settled(&mut folds, &commits, |f| f.refresh(&commits)).unwrap();
         settled(&mut folds, &commits, |f| f.toggle(0, &commits)).unwrap();
         // An unchanged history keeps its ancestry, so this needs no Git.
-        folds.load_ancestry = folds_with(None).load_ancestry;
+        folds.load_ancestry = folds_with(None).folds.load_ancestry;
         settled(&mut folds, &commits, |f| f.refresh(&commits)).unwrap();
         assert!(!folds.visible(1));
         let mut refreshed = vec![commit("new", &["merge"])];
@@ -3109,13 +3409,13 @@ mod tests {
         let mut folds = folds_with(Some(ancestry.clone()));
         settled(&mut folds, &commits, |f| f.refresh(&commits)).unwrap();
         settled(&mut folds, &commits, |f| f.toggle(0, &commits)).unwrap();
-        folds.load_ancestry = folds_with(None).load_ancestry;
+        folds.load_ancestry = folds_with(None).folds.load_ancestry;
         folds.known = None;
         assert!(settled(&mut folds, &commits, |f| f.refresh(&commits)).is_err());
         // The failure leaves the Log unfolded, so z must fold what is shown.
         assert!(folds.visible(1));
         assert_eq!(folds.marker(0), Some("▼"));
-        folds.load_ancestry = folds_with(Some(ancestry)).load_ancestry;
+        folds.load_ancestry = folds_with(Some(ancestry)).folds.load_ancestry;
         settled(&mut folds, &commits, |f| f.toggle(0, &commits)).unwrap();
         assert!(!folds.visible(1));
         assert_eq!(folds.marker(0), Some("▶"));
@@ -3134,7 +3434,7 @@ mod tests {
         let mut folds = folds_with(Some(ancestry));
         settled(&mut folds, &commits, |f| f.refresh(&commits)).unwrap();
         settled(&mut folds, &commits, |f| f.toggle(0, &commits)).unwrap();
-        folds.load_ancestry = folds_with(None).load_ancestry;
+        folds.load_ancestry = folds_with(None).folds.load_ancestry;
         folds.known = None;
         assert!(settled(&mut folds, &commits, |f| f.refresh(&commits)).is_err());
         // The saved fold must not be drawn while the Log shows its side.
@@ -3250,8 +3550,8 @@ mod tests {
             assert_eq!(folds.marker(i), expected.marker(i), "row {i}");
             assert_eq!(folds.label(i), expected.label(i), "row {i}");
             assert_eq!(
-                plain(folds.graph(i, commit)),
-                plain(expected.graph(i, commit)),
+                plain(&folds.graph(i, commit)),
+                plain(&expected.graph(i, commit)),
                 "row {i}"
             );
         }
@@ -3499,10 +3799,10 @@ mod tests {
         let mut folds = LogFolds::default();
         folds.refresh(&commits).unwrap();
         assert_eq!(
-            plain(folds.display_graph(1, &commits[1])).last().unwrap(),
+            plain(&folds.display_graph(1, &commits[1])).last().unwrap(),
             "│ │ ●─┼─╮ "
         );
-        assert_eq!(plain(folds.display_graph(2, &commits[2])), ["│ │ │ ● │ "]);
+        assert_eq!(plain(&folds.display_graph(2, &commits[2])), ["│ │ │ ● │ "]);
         assert_eq!(folds.display_height(2, &commits[2]), 1);
     }
 
@@ -3637,7 +3937,7 @@ mod tests {
             .collect();
         let mut folds = LogFolds::default();
         folds.refresh(&commits).unwrap();
-        let plan = &folds.view.layout.graphs.plan();
+        let plan = &folds.folds.view.layout.graphs.plan();
         for unicode in [false, true] {
             let lanes = plan.lanes(unicode);
             assert_eq!(lanes.checkpoints.len(), 4);
@@ -3651,7 +3951,7 @@ mod tests {
                     "checkpoint {block} (unicode: {unicode})"
                 );
             }
-            folds.ascii_graph = !unicode;
+            folds.folds.ascii_graph = !unicode;
             for (i, commit) in commits.iter().enumerate() {
                 let rows = folds.display_graph(i, commit).len();
                 assert_eq!(rows, folds.display_height(i, commit));
@@ -3672,7 +3972,7 @@ mod tests {
         let original: Vec<_> = commits
             .iter()
             .enumerate()
-            .map(|(i, commit)| plain(folds.display_graph(i, commit)))
+            .map(|(i, commit)| plain(&folds.display_graph(i, commit)))
             .collect();
         assert_eq!(
             original,
@@ -3680,14 +3980,17 @@ mod tests {
         );
         folds.toggle(0, &commits).unwrap();
         assert!(!folds.visible(1));
-        assert_eq!(plain(folds.display_graph(2, &commits[2])), ["● "]);
+        assert_eq!(plain(&folds.display_graph(2, &commits[2])), ["● "]);
         folds.toggle(0, &commits).unwrap();
         folds.toggle_merges(&commits).unwrap();
         // With the merge node filtered out, the branch still needs its routing row.
-        assert_eq!(plain(folds.display_graph(1, &commits[1])), ["├─╮ ", "│ ● "]);
+        assert_eq!(
+            plain(&folds.display_graph(1, &commits[1])),
+            ["├─╮ ", "│ ● "]
+        );
         folds.toggle_merges(&commits).unwrap();
         for (i, commit) in commits.iter().enumerate() {
-            assert_eq!(plain(folds.display_graph(i, commit)), original[i]);
+            assert_eq!(plain(&folds.display_graph(i, commit)), original[i]);
         }
         folds.ascii_graph = true;
         for (i, commit) in commits.iter().enumerate() {
@@ -3709,7 +4012,7 @@ mod tests {
         folds.refresh(&commits).unwrap();
         let graph = |folds: &LogFolds| -> Vec<_> {
             (0..commits.len())
-                .map(|i| plain(folds.display_graph(i, &commits[i])))
+                .map(|i| plain(&folds.display_graph(i, &commits[i])))
                 .collect()
         };
         assert_eq!(
@@ -3744,14 +4047,14 @@ mod tests {
         // No fold is offered before the read it needs.
         assert_eq!(folds.marker(0), None);
         folds.settle(&commits);
-        assert_eq!(plain(folds.display_graph(0, &commits[0])), ["●─╮ "]);
-        assert_eq!(plain(folds.display_graph(1, &commits[1])), ["│ ● "]);
+        assert_eq!(plain(&folds.display_graph(0, &commits[0])), ["●─╮ "]);
+        assert_eq!(plain(&folds.display_graph(1, &commits[1])), ["│ ● "]);
         assert_eq!(folds.marker(0), Some("▼"));
         folds.toggle(0, &commits).unwrap();
         assert!(!folds.visible(1));
         folds.toggle(0, &commits).unwrap();
-        assert_eq!(plain(folds.display_graph(0, &commits[0])), ["●─╮ "]);
-        assert_eq!(plain(folds.display_graph(1, &commits[1])), ["│ ● "]);
+        assert_eq!(plain(&folds.display_graph(0, &commits[0])), ["●─╮ "]);
+        assert_eq!(plain(&folds.display_graph(1, &commits[1])), ["│ ● "]);
     }
 
     #[test]
@@ -3771,7 +4074,7 @@ mod tests {
         folds.refresh(&commits).unwrap();
         folds.settle(&commits);
         let graphs: Vec<_> = (0..commits.len())
-            .map(|i| plain(folds.display_graph(i, &commits[i])))
+            .map(|i| plain(&folds.display_graph(i, &commits[i])))
             .collect();
         assert_eq!(graphs, [vec!["●─╮ "], vec!["│ ● "], vec!["│ ● "]]);
     }
@@ -3790,7 +4093,7 @@ mod tests {
         )])));
         folds.refresh(&commits).unwrap();
         folds.settle(&commits);
-        assert_eq!(plain(folds.display_graph(1, &commits[1])), ["● "]);
+        assert_eq!(plain(&folds.display_graph(1, &commits[1])), ["● "]);
     }
 
     #[test]
@@ -3804,7 +4107,7 @@ mod tests {
         for available in [true, false] {
             let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let counter = reads.clone();
-            let mut folds = LogFolds {
+            let mut folds = LogFolds::from(Folds {
                 load_ancestry: Box::new(move |_, _| {
                     counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     Box::new(move |_| {
@@ -3813,8 +4116,8 @@ mod tests {
                             .ok_or_else(|| "no Git".to_owned())
                     })
                 }),
-                ..LogFolds::default()
-            };
+                ..Folds::default()
+            });
             settled(&mut folds, &commits, |f| f.refresh(&commits)).unwrap();
             settled(&mut folds, &commits, |f| f.refresh(&commits)).unwrap();
             if available {
@@ -3959,7 +4262,7 @@ mod tests {
                 let mut folds = folds_with(Some(ancestry.clone()));
                 read_omitted(&mut folds, &commits);
                 folds.collapsed = collapsed.clone();
-                folds.relayout(&commits);
+                folds.relayout((&commits[..]).into());
                 folds
             };
             let mut folds = exact(&collapsed);
@@ -4134,7 +4437,7 @@ mod tests {
                 }
             }
             unread.collapsed = collapsed.clone();
-            unread.relayout(&commits);
+            unread.relayout((&commits[..]).into());
             if unread.view.graph.unknown_below.is_some() {
                 assert!(unread.view.layout.visible.iter().all(|&v| v), "{context}");
             }

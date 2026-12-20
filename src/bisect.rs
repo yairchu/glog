@@ -190,7 +190,12 @@ impl Display {
         self.drawing.display_height(index, &self.rows[index].commit)
     }
 
-    pub fn graph(&self, index: usize) -> &[String] {
+    /// Whether a part of a row's graph is its node.
+    pub fn node_part(&self, index: usize, part: usize) -> bool {
+        self.drawing.node_part(part, self.height(index))
+    }
+
+    pub fn graph(&self, index: usize) -> std::borrow::Cow<'_, [String]> {
         self.drawing.display_graph(index, &self.rows[index].commit)
     }
 }
