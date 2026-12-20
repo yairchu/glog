@@ -622,14 +622,11 @@ fn run<B: ratatui::backend::Backend>(
         }
         focused = app.focused;
         if app.mode == app::Mode::Status && status_recheck.due(app.focused, Instant::now()) {
-            if let Some(view) = &mut app.status_view {
-                // The view records a failed refresh in its footer.
-                let _ = view.refresh();
-                changed = true;
-            }
-            // Status refreshes don't report changes, so unfocused ones keep
-            // backing off.
-            status_recheck.checked(false, Instant::now());
+            let refreshed = app.status_view.as_mut().map(|view| view.refresh());
+            // The view records a failed refresh in its footer. Unfocused,
+            // repeated failures back off like refreshes that find nothing new.
+            changed |= refreshed.as_ref().is_some_and(|r| !matches!(r, Ok(false)));
+            status_recheck.checked(matches!(refreshed, Some(Ok(true))), Instant::now());
         }
         if app.watch && watch_recheck.due(app.focused, Instant::now()) {
             let refreshed = app.poll_watch();
