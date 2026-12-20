@@ -157,6 +157,36 @@ pub struct Traversal {
     pub reversed: bool,
 }
 
+impl Traversal {
+    /// Patterns and pathspecs can spell traversal flags. Git lets the last
+    /// first-parent option win, while each --reverse toggles the display order.
+    /// Also returns where a reversing --reverse is.
+    fn parse(user_args: &[String]) -> (Self, Option<usize>) {
+        let mut traversal = Self::default();
+        let mut reverse = None;
+        let mut args = user_args.iter().enumerate();
+        while let Some((index, arg)) = args.next() {
+            if arg == "--" {
+                break;
+            }
+            if crate::log_format::takes_pattern(arg) {
+                args.next();
+                continue;
+            }
+            match arg.as_str() {
+                "--first-parent" => traversal.first_parent_only = true,
+                "--no-first-parent" => traversal.first_parent_only = false,
+                "--reverse" => {
+                    traversal.reversed = !traversal.reversed;
+                    reverse = Some(index);
+                }
+                _ => {}
+            }
+        }
+        (traversal, reverse.filter(|_| traversal.reversed))
+    }
+}
+
 /// Git's styled ref names, with a plain view for identity checks and search.
 /// Keep both representations together so ANSI escapes never become ref text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -566,7 +596,14 @@ pub(crate) fn configured_log_date_at(
     }
 }
 
-fn log_command(user_args: &[String], repository: Option<&Repository>) -> Result<Command, String> {
+/// A Log of `user_args`, listed in Git's graph order even when they
+/// reverse it, as Git draws no graph in reverse. Pass where that
+/// `--reverse` is, to leave it out.
+fn log_command(
+    user_args: &[String],
+    reverse: Option<usize>,
+    repository: Option<&Repository>,
+) -> Result<Command, String> {
     let mut command = read_command_at(repository);
     command.env("LC_ALL", "C");
     // Use configuration so --date and --relative-date retain their precedence.
@@ -586,7 +623,11 @@ fn log_command(user_args: &[String], repository: Option<&Repository>) -> Result<
         "--no-abbrev-commit",
         "--pretty=format:%x1e%H%x1f%h%x1f%C(auto)%D%C(reset)%x1f%an%x1f%ae%x1f%ad%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1d)%x1f%P%x1f%m%S%x1f%s",
     ]);
-    command.args(user_args);
+    command.args(
+        (user_args.iter().enumerate())
+            .filter(|&(index, _)| Some(index) != reverse)
+            .map(|(_, arg)| arg),
+    );
     Ok(command)
 }
 
@@ -676,7 +717,8 @@ fn read_log_sources_at(
     cancel: &Cancel,
 ) -> Result<(Vec<Commit>, HashSet<String>), String> {
     cancel.check()?;
-    let mut command = log_command(user_args, repository)?;
+    let (traversal, reverse) = Traversal::parse(user_args);
+    let mut command = log_command(user_args, reverse, repository)?;
     let output = match missing {
         Missing::Fetch => output_cancellable(&mut command, cancel),
         Missing::Fail => {
@@ -703,24 +745,8 @@ fn read_log_sources_at(
     } else {
         parse_log_sources(&String::from_utf8_lossy(&output.stdout))?
     };
-    // Patterns and pathspecs can spell traversal flags. Git lets the last
-    // first-parent option win, while each --reverse toggles the display order.
-    let mut traversal = Traversal::default();
-    let mut args = user_args.iter();
-    while let Some(arg) = args.next() {
-        if arg == "--" {
-            break;
-        }
-        if crate::log_format::takes_pattern(arg) {
-            args.next();
-            continue;
-        }
-        match arg.as_str() {
-            "--first-parent" => traversal.first_parent_only = true,
-            "--no-first-parent" => traversal.first_parent_only = false,
-            "--reverse" => traversal.reversed = !traversal.reversed,
-            _ => {}
-        }
+    if traversal.reversed {
+        commits.reverse();
     }
     for commit in &mut commits {
         commit.traversal = traversal;
@@ -742,7 +768,7 @@ pub(crate) fn load_revisions(
         "--stdin".into(),
     ];
     args.extend_from_slice(date_args);
-    let mut command = log_command(&args, None)?;
+    let mut command = log_command(&args, None, None)?;
     let input = hashes.join("\n") + "\n";
     let output =
         pipe_through(&mut command, input.as_bytes()).ok_or("could not read commit metadata")?;
@@ -889,12 +915,12 @@ impl<T> Drop for BackgroundRead<T> {
 /// below the oldest displayed commit: its ancestors cannot be displayed
 /// earlier in Git's topological graph order, and may be a very large history.
 /// The returned read runs Git, so it can run off the UI thread.
-pub fn log_ancestry(commits: &[Commit], known: usize) -> AncestryRead {
+pub fn log_ancestry(commits: &[&Commit], known: usize) -> AncestryRead {
     log_ancestry_at(commits, known, None)
 }
 
 pub fn log_ancestry_at(
-    commits: &[Commit],
+    commits: &[&Commit],
     known: usize,
     repository: Option<&Repository>,
 ) -> AncestryRead {
@@ -4041,7 +4067,7 @@ pub(crate) mod tests {
             [&octopus, &merge, &main, &base]
         );
         assert!(visible.iter().all(
-            |(i, c)| matches!(app.log_folds.graph(*i, c), [row] if row == "* " || row == ". " || row == "@ ")
+            |(i, c)| matches!(&*app.log_folds.graph(*i, c), [row] if row == "* " || row == ". " || row == "@ ")
         ));
 
         // Limited history may omit the first parent. What is folded still
@@ -4473,8 +4499,8 @@ pub(crate) mod tests {
                 .iter()
                 .enumerate()
                 .take(side + 1)
-                .flat_map(|(i, c)| folds.display_graph(i, c))
-                .map(|row| crate::ansi::plain(row))
+                .flat_map(|(i, c)| folds.display_graph(i, c).into_owned())
+                .map(|row| crate::ansi::plain(&row))
                 .collect();
             assert!(
                 !drawing.contains(['╱', '╲', '├', '┤', '╭', '╮', '╰', '╯', '─']),
@@ -6406,7 +6432,7 @@ pub(crate) mod tests {
         // When no setting is inherited, verify the fallback in two timezones
         // without changing the test process's environment.
         let read_date = |args: &[String], timezone: &str| {
-            let output = log_command(args, None)
+            let output = log_command(args, None, None)
                 .unwrap()
                 .env("TZ", timezone)
                 .output()

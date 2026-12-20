@@ -1483,7 +1483,7 @@ fn draw_bisect_log(frame: &mut Frame, app: &mut App, area: Rect) {
     let commits: Vec<_> = visible
         .iter()
         .filter_map(|&(index, part)| {
-            if part + 1 != display.height(index) {
+            if !display.node_part(index, part) {
                 return None;
             }
             match display.rows[index].target {
@@ -1508,7 +1508,7 @@ fn draw_bisect_log(frame: &mut Frame, app: &mut App, area: Rect) {
     for (index, part) in visible {
         let row = &display.rows[index];
         let mut line = ansi::parse_line(&display.graph(index)[part]);
-        let last = part + 1 == display.height(index);
+        let last = display.node_part(index, part);
         let mut commit = None;
         if last {
             line.spans.push(Span::raw(
@@ -1932,11 +1932,11 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
         .sum::<usize>()
         + usize::from(separator_before.is_some_and(|index| app.selected >= index));
     let selected = &app.commits[app.selected];
+    let selected_height = app.log_folds.display_height(app.selected, selected);
     let selected_subject_row = selected_start_row
-        + app
-            .log_folds
-            .display_height(app.selected, selected)
-            .saturating_sub(1);
+        + (0..selected_height)
+            .find(|&part| app.log_folds.node_part(part, selected_height))
+            .unwrap_or(0);
     if !app.log_folds.visible(app.selected) {
         app.log_offset = 0;
     } else if std::mem::take(&mut app.center_selection) {
@@ -2018,6 +2018,15 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
             graph_row += rows;
             continue;
         }
+        // Upside down, they follow their destination instead, drawing the
+        // next commit's edges to its parents.
+        let routing_owner = if app.log_folds.reversed() {
+            (index + 1..app.commits.len())
+                .find(|&next| app.log_folds.visible(next) || app.log_folds.hidden_junction(next))
+                .filter(|&next| app.log_folds.visible(next))
+        } else {
+            routing_owner
+        };
         let graph_rows = app.log_folds.display_graph(index, commit);
         for (part, graph) in graph_rows.iter().enumerate() {
             if graph_row < app.log_offset {
@@ -2030,7 +2039,7 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
             let mut line = ansi::parse_line(graph);
             let mut deferred_metadata = false;
             let mut stand_ins = StandIns::default();
-            let commit_row = !graph_only && part + 1 == graph_rows.len();
+            let commit_row = !graph_only && app.log_folds.node_part(part, graph_rows.len());
             let owner = if commit_row {
                 Some(index)
             } else {
@@ -3617,6 +3626,72 @@ mod tests {
         app.bottom();
         terminal.draw(|f| draw(f, &mut app)).unwrap();
         assert!(app.visible_log_rows.contains(&Some(3)));
+    }
+
+    #[test]
+    fn reversed_log_draws_the_graph_upside_down() {
+        use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        let commit = |subject: &str| git(&["commit", "-q", "--allow-empty", "-m", subject]);
+        commit("base");
+        git(&["checkout", "-qb", "side"]);
+        commit("side one");
+        commit("side two");
+        git(&["checkout", "-q", "main"]);
+        commit("main");
+        git(&["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+        commit("tip");
+        // Git refuses to draw a graph in reverse.
+        let mut app = App::new(crate::git::load_log(&["--reverse".into()]).unwrap());
+        app.refresh_log_folds();
+        let graph = |app: &App| {
+            let mut lines = Vec::new();
+            for (index, commit) in app.commits.iter().enumerate() {
+                let rows = app.log_folds.display_graph(index, commit);
+                for (part, row) in rows.iter().enumerate() {
+                    let mut line = ansi::plain(row);
+                    if app.log_folds.node_part(part, rows.len()) {
+                        line.push_str(&commit.subject);
+                    }
+                    lines.push(line.trim_end().to_owned());
+                }
+            }
+            lines
+        };
+        assert_eq!(
+            graph(&app),
+            [
+                "• base",
+                "├─╮",
+                "• │ main",
+                "│ • side one",
+                "│ • side two",
+                "●─╯ merge",
+                "• tip"
+            ]
+        );
+        app.log_folds.ascii_graph = true;
+        app.refresh_log_folds();
+        assert_eq!(
+            graph(&app),
+            [
+                ". base",
+                "|\\",
+                ". | main",
+                "| . side one",
+                "| . side two",
+                "|/",
+                "*   merge",
+                ". tip"
+            ]
+        );
+        // Routes lead the commit below them to its parents, so select with it.
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let main = app.commits.iter().position(|c| c.subject == "main");
+        assert_eq!(app.visible_log_rows[1..3], [main, main]);
     }
 
     fn commit(subject: &str, graph_rows: usize) -> Commit {
