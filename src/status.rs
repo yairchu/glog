@@ -37,7 +37,7 @@ pub(crate) struct Key {
     group: Group,
     path: PathBuf,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Entry {
     record: String,
     key: Key,
@@ -65,7 +65,7 @@ impl Entry {
                 .is_some_and(|state| state.ends_with('U') || state.as_bytes().get(2) == Some(&b'M'))
     }
 }
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct Snapshot {
     branch: String,
     upstream: String,
@@ -333,7 +333,7 @@ impl std::fmt::Display for WorkingTreeSummary {
 
 // Count without building or formatting a patch. Keep memory bounded even for
 // large generated text files, and use the patch renderer's binary sniff limit.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Stat {
     Text(crate::code_stats::Counts),
     Detail(String),
@@ -1206,22 +1206,23 @@ impl StatusView {
         Some(hash.finish())
     }
 
-    pub fn refresh(&mut self) -> Result<(), String> {
-        let result = self.reload();
-        match &result {
-            Ok(()) if self.refresh_failed => {
+    /// Reload from Git, returning whether anything shown may have changed.
+    pub fn refresh(&mut self) -> Result<bool, String> {
+        match self.reload() {
+            Ok(_) if self.refresh_failed => {
                 self.error = None;
                 self.refresh_failed = false;
+                Ok(true)
             }
-            Ok(()) => {}
+            Ok(changed) => Ok(changed),
             Err(error) => {
                 self.error = Some(error.clone());
                 self.refresh_failed = true;
+                Err(error)
             }
         }
-        result
     }
-    fn reload(&mut self) -> Result<(), String> {
+    fn reload(&mut self) -> Result<bool, String> {
         if self.root.as_os_str().is_empty() {
             self.root = crate::git::repository_root()?;
         }
@@ -1290,9 +1291,10 @@ impl StatusView {
                 .iter()
                 .any(|entry| &entry.key == key && entry.dirty_submodule())
         };
+        let mut changed_submodule = false;
         for (key, child) in &mut self.submodules {
             if dirty(key) {
-                child.refresh()?;
+                changed_submodule |= child.refresh()?;
             }
         }
         let mut loaded = Vec::new();
@@ -1307,6 +1309,13 @@ impl StatusView {
         // Existing rows may refer to any current submodule until the rebuild
         // below, so only drop submodules once nothing can fail.
         self.submodules.retain(|key, _| dirty(key));
+        let changed = self.unloaded
+            || changed_submodule
+            || !loaded.is_empty()
+            || snapshot != self.snapshot
+            || fingerprints != self.fingerprints
+            || patches != self.patches
+            || stats != self.stats;
         self.submodules.extend(loaded);
         self.stats = stats;
         self.fingerprints = fingerprints;
@@ -1319,7 +1328,7 @@ impl StatusView {
         self.request_code_counts();
         self.request_text_counts();
         self.rebuild();
-        Ok(())
+        Ok(changed)
     }
     fn sync_recorded_submodules(&mut self) {
         let parent = crate::git::Repository::checked_out(self.root.clone());

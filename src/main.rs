@@ -81,7 +81,7 @@ fn main() -> ExitCode {
     };
     app.load_histories();
     let mut installed = restart::Installed::current();
-    let launched_view = app.views.active();
+    let launched = restart_target(&app);
     let mut terminal = match start_terminal() {
         Ok(terminal) => terminal,
         Err(error) => {
@@ -97,7 +97,7 @@ fn main() -> ExitCode {
     let _ = app.images.clear(&mut io::stdout());
     let restored = title_result.and(guard.restore());
     if app.restart && result.is_ok() && restored.is_ok() {
-        return installed.restart(&restart_args(&app, launched_view, &args));
+        return installed.restart(&restart_args(&app, launched, &args));
     }
     let result = result.and_then(|message| {
         restored?;
@@ -294,19 +294,32 @@ fn launch(
     Ok(Launch::Interactive(Box::new(app)))
 }
 
+/// What a restart reopens: the active view and, as Status and an
+/// unrestricted Log share a view, whether it shows Status.
+fn restart_target(app: &App) -> (views::View, bool) {
+    let view = app.views.active();
+    (
+        view,
+        view == views::View::StatusLog && app.mode == app::Mode::Status,
+    )
+}
+
 /// The command line that reopens the active view: the launch command for
 /// the view it opened, including typed commands, which work differently
 /// on the command line.
-fn restart_args(app: &App, launched: views::View, launch_args: &[String]) -> Vec<String> {
+fn restart_args(app: &App, launched: (views::View, bool), launch_args: &[String]) -> Vec<String> {
     use views::View;
-    let args: &[&str] = match app.views.active() {
-        view if view == launched => return launch_args.to_vec(),
-        View::StatusLog if app.mode == app::Mode::Status => &["status"],
-        View::StatusLog => &[],
-        View::Branches => &["branch"],
-        View::Stashes => &["stash", "--watch"],
-        View::Reflog => &["reflog", "--watch"],
-        View::Original | View::Command(_) => return launch_args.to_vec(),
+    let target = restart_target(app);
+    if target == launched {
+        return launch_args.to_vec();
+    }
+    let args: &[&str] = match target {
+        (View::StatusLog, true) => &["status"],
+        (View::StatusLog, false) => &[],
+        (View::Branches, _) => &["branch"],
+        (View::Stashes, _) => &["stash", "--watch"],
+        (View::Reflog, _) => &["reflog", "--watch"],
+        (View::Original | View::Command(_), _) => return launch_args.to_vec(),
     };
     args.iter().map(|&arg| arg.to_owned()).collect()
 }
@@ -622,14 +635,11 @@ fn run<B: ratatui::backend::Backend>(
         }
         focused = app.focused;
         if app.mode == app::Mode::Status && status_recheck.due(app.focused, Instant::now()) {
-            if let Some(view) = &mut app.status_view {
-                // The view records a failed refresh in its footer.
-                let _ = view.refresh();
-                changed = true;
-            }
-            // Status refreshes don't report changes, so unfocused ones keep
-            // backing off.
-            status_recheck.checked(false, Instant::now());
+            let refreshed = app.status_view.as_mut().map(|view| view.refresh());
+            // The view records a failed refresh in its footer. Unfocused,
+            // repeated failures back off like refreshes that find nothing new.
+            changed |= refreshed.as_ref().is_some_and(|r| !matches!(r, Ok(false)));
+            status_recheck.checked(matches!(refreshed, Some(Ok(true))), Instant::now());
         }
         if app.watch && watch_recheck.due(app.focused, Instant::now()) {
             let refreshed = app.poll_watch();
@@ -694,6 +704,27 @@ impl Drop for TerminalGuard {
 mod tests {
     use super::*;
     use app::LogAction;
+
+    #[test]
+    fn restart_reopens_status_or_log_whichever_shows() {
+        let launch = |mode| {
+            let mut app = App::new(Vec::new());
+            app.views.activate(views::View::StatusLog);
+            app.mode = mode;
+            app
+        };
+        for (launched, args, other, expected) in [
+            (app::Mode::Log, vec![], app::Mode::Status, vec!["status"]),
+            (app::Mode::Status, vec!["status"], app::Mode::Log, vec![]),
+        ] {
+            let args: Vec<String> = args.into_iter().map(String::from).collect();
+            let mut app = launch(launched);
+            let target = restart_target(&app);
+            assert_eq!(restart_args(&app, target, &args), args);
+            app.mode = other;
+            assert_eq!(restart_args(&app, target, &args), expected);
+        }
+    }
 
     #[test]
     fn prompt_help_names_commands_without_running_them() {

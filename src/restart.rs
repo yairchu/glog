@@ -16,7 +16,7 @@ pub struct Installed {
 
 impl Installed {
     pub fn current() -> Self {
-        let path = std::env::current_exe().ok();
+        let path = invoked().or_else(|| std::env::current_exe().ok());
         let modified = path.as_deref().and_then(modified);
         Self { path, modified }
     }
@@ -62,6 +62,24 @@ impl Installed {
         eprintln!("glog: could not restart {}: {error}", path.display());
         ExitCode::FAILURE
     }
+}
+
+/// The path glog was started by, if it leads to the running executable.
+/// Unlike that executable's own path, which Linux reports with symlinks
+/// resolved, it keeps leading to the installed glog when an upgrade points
+/// its symlink at a new version elsewhere, such as Homebrew's.
+fn invoked() -> Option<PathBuf> {
+    let name = PathBuf::from(std::env::args_os().next()?);
+    let cwd = std::env::current_dir().ok()?;
+    let path = if name.components().count() > 1 {
+        cwd.join(name)
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|dir| cwd.join(dir).join(&name))
+            .find(|path| path.is_file())?
+    };
+    let running = fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+    (fs::canonicalize(&path).ok()? == running).then_some(path)
 }
 
 fn modified(path: &std::path::Path) -> Option<SystemTime> {
