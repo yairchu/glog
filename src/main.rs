@@ -630,6 +630,7 @@ fn run<B: ratatui::backend::Backend>(
                 app.status = Some(format!(
                     "glog {version} is installed; type :restart to switch to it"
                 ));
+                app.views.installed = Some(version.to_string());
                 changed = true;
             }
         }

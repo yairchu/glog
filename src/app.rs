@@ -5456,7 +5456,7 @@ impl App {
         Some(match &self.completing {
             Some((completions, index)) => (completions.into(), Some(*index)),
             None => (
-                prompt_completions(input, &self.prompt_candidates).into(),
+                prompt_completions(input, &self.prompt_candidates, &self.views).into(),
                 None,
             ),
         })
@@ -5478,7 +5478,10 @@ impl App {
         };
         let (completions, previous) = match self.completing.take() {
             Some((completions, index)) => (completions, Some(index)),
-            None => (prompt_completions(input, &self.prompt_candidates), None),
+            None => (
+                prompt_completions(input, &self.prompt_candidates, &self.views),
+                None,
+            ),
         };
         let count = completions.len();
         if count == 0 {
@@ -5983,12 +5986,28 @@ impl App {
     }
 }
 
+/// Completions for the colon prompt, led by `restart` once a newly
+/// installed glog can be restarted into.
 fn prompt_completions(
     input: &Input,
     candidates: &crate::prompt_operands::Candidates,
+    views: &crate::views::Session,
 ) -> Vec<crate::help::Completion> {
     let (value, rest) = crate::input::split_at_cursor(input);
-    crate::help::completions(value, rest, candidates)
+    let mut completions = crate::help::completions(value, rest, candidates);
+    if let Some(version) = &views.installed {
+        if rest.trim().is_empty() && "restart".starts_with(value.trim_start()) {
+            completions.insert(
+                0,
+                crate::help::Completion {
+                    value: "restart".into(),
+                    label: "restart".into(),
+                    summary: format!("Reopen this view in glog {version}").into(),
+                },
+            );
+        }
+    }
+    completions
 }
 
 /// A confirmed link to GitHub's comparison of two revisions of `repository`,

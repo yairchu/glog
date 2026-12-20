@@ -38,6 +38,8 @@ pub(crate) struct Session {
     commands: Vec<OpenCommand>,
     /// Counts views shown, to number commands and order when they were seen.
     clock: u64,
+    /// The version of a newly installed glog that `:restart` would open.
+    pub installed: Option<String>,
 }
 
 impl Session {
