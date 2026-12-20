@@ -330,17 +330,19 @@ fn restart_args(
 }
 
 /// A command line with its session flags replaced by `session`, which
-/// follow the command's name.
+/// follow the command's name and any `--exit-on-esc`.
 fn with_session_args(args: &[String], session: &[String]) -> Vec<String> {
     let (command, command_args) = parse_command(args);
     if command.has_literal_operands() {
         return args.to_vec();
     }
-    let Ok((_, rest)) = patch_options::parse_args(command_args) else {
+    let leading = exit_on_esc_index(command, command_args).map_or(0, |index| index + 1);
+    let (leading, options) = command_args.split_at(leading);
+    let Ok((_, rest)) = patch_options::parse_args(options) else {
         return args.to_vec();
     };
     let name = &args[..args.len() - command_args.len()];
-    [name, session, &rest].concat()
+    [name, leading, session, &rest].concat()
 }
 
 fn initialize_views(app: &mut App, command: Command, git_args: &[String]) {
@@ -440,18 +442,24 @@ impl Command {
 /// it cannot consume a pattern, path, or another option's value.
 fn exit_on_esc_option(command: Command, args: &[String]) -> (bool, Vec<String>) {
     let mut args = args.to_vec();
+    let index = exit_on_esc_index(command, &args);
+    if let Some(index) = index {
+        args.remove(index);
+    }
+    (index.is_some(), args)
+}
+
+/// Where the command's arguments give `--exit-on-esc`, if they do: first,
+/// or after a stash or bisect subcommand. Log handles it as a log option.
+fn exit_on_esc_index(command: Command, args: &[String]) -> Option<usize> {
     if command == Command::Log {
-        return (false, args);
+        return None;
     }
     let index = usize::from(matches!(
         (command, args.first().map(String::as_str)),
         (Command::Stash, Some("list" | "show")) | (Command::Bisect, Some("log"))
     ));
-    let enabled = args.get(index).is_some_and(|arg| arg == "--exit-on-esc");
-    if enabled {
-        args.remove(index);
-    }
-    (enabled, args)
+    (args.get(index).is_some_and(|arg| arg == "--exit-on-esc")).then_some(index)
 }
 
 /// The command arguments name, defaulting to Log as on the command line.
@@ -768,6 +776,25 @@ mod tests {
         // Typed commands keep their own arguments, such as grep's --context.
         let grep = args(&["grep", "--context=1", "x"]);
         assert_eq!(with_session_args(&grep, &session), grep);
+    }
+
+    #[test]
+    fn restart_keeps_exit_on_esc() {
+        let args = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        let session = args(&["--context=4"]);
+        for (launch, forwarded) in [
+            (args(&["show", "--exit-on-esc", "HEAD"]), args(&["HEAD"])),
+            (
+                args(&["stash", "show", "--exit-on-esc", "stash@{1}"]),
+                args(&["show", "stash@{1}"]),
+            ),
+        ] {
+            let restarted = with_session_args(&launch, &session);
+            let (command, command_args) = parse_command(&restarted);
+            let (enabled, rest) = exit_on_esc_option(command, command_args);
+            assert!(enabled, "{restarted:?}");
+            assert_eq!(patch_options::parse_args(&rest).unwrap().1, forwarded);
+        }
     }
 
     #[test]
