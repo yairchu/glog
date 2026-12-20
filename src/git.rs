@@ -2081,6 +2081,61 @@ fn show_unstaged(paths: &[String]) -> Result<String, String> {
     Ok(formatted)
 }
 
+/// The URL that `gitmodules`, the contents of a `.gitmodules` file, records
+/// for the submodule at `path`. Relative URLs resolve against `superproject`,
+/// the URL of the repository holding the file.
+pub(crate) fn submodule_url(
+    gitmodules: &[u8],
+    path: &[u8],
+    superproject: Option<&str>,
+) -> Option<String> {
+    let mut config = read_command()
+        .args(["config", "--file", "-", "--null", "--list"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    // .gitmodules files are small enough to fit the pipe's buffer.
+    config.stdin.take()?.write_all(gitmodules).ok()?;
+    let output = config.wait_with_output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    // Each entry is `KEY\nVALUE`; submodule names may hold dots.
+    let entries: Vec<_> = output
+        .stdout
+        .split(|&byte| byte == 0)
+        .filter_map(|entry| {
+            let newline = entry.iter().position(|&byte| byte == b'\n')?;
+            let key = std::str::from_utf8(&entry[..newline]).ok()?;
+            let name = key.strip_prefix("submodule.")?;
+            let (name, variable) = name.rsplit_once('.')?;
+            Some((name, variable, &entry[newline + 1..]))
+        })
+        .collect();
+    let (name, _, _) = entries
+        .iter()
+        .find(|(_, variable, value)| *variable == "path" && *value == path)?;
+    let url = entries.iter().find_map(|(other, variable, value)| {
+        (other == name && *variable == "url").then(|| String::from_utf8(value.to_vec()).ok())?
+    })?;
+    if !(url.starts_with("./") || url.starts_with("../")) {
+        return Some(url);
+    }
+    let mut resolved: Vec<_> = superproject?.trim_end_matches('/').split('/').collect();
+    for component in url.split('/') {
+        match component {
+            "." | "" => {}
+            ".." => {
+                resolved.pop()?;
+            }
+            component => resolved.push(component),
+        }
+    }
+    Some(resolved.join("/"))
+}
+
 /// Read only local objects; never fetch or compare against the current checkout.
 pub fn show_submodule(
     repository: Option<&Repository>,
@@ -4765,6 +4820,50 @@ pub(crate) mod tests {
                 )]
             );
         }
+    }
+
+    #[test]
+    fn unavailable_submodules_offer_github_comparisons() {
+        let directory = TestDirectory::new();
+        let _guard = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "git@github.com:owner/super.git"]);
+        let (old, new) = ("1".repeat(40), "2".repeat(40));
+        fs::write(
+            ".gitmodules",
+            "[submodule \"dep.name\"]\n\tpath = deps/the dep\n\turl = ../dep.git\n",
+        )
+        .unwrap();
+        git(&["add", ".gitmodules"]);
+        for commit in [&old, &new] {
+            git(&[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{commit},deps/the dep"),
+            ]);
+            git(&["commit", "-qm", "dep"]);
+        }
+        let mut app = load_show_app(&["HEAD".into()]).unwrap();
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.file.is_some())
+            .unwrap();
+        app.toggle_show_file();
+        assert_eq!(
+            app.status.as_deref(),
+            Some("Submodule deps/the dep is not initialized locally")
+        );
+        assert_eq!(
+            app.show_link_menu.unwrap().options,
+            [(
+                "Compare owner/dep 1111111...2222222 on GitHub".into(),
+                Some(crate::commit_links::Target::Url(format!(
+                    "https://github.com/owner/dep/compare/{old}...{new}"
+                )))
+            )]
+        );
     }
 
     #[test]

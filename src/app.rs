@@ -3723,23 +3723,7 @@ impl App {
             else {
                 continue;
             };
-            let url = format!(
-                "https://github.com/{repository}/compare/{}...{}",
-                change.old.revision, change.new.revision
-            );
-            let short = |revision: &str| {
-                let hash = matches!(revision.len(), 40 | 64)
-                    && revision.bytes().all(|b| b.is_ascii_hexdigit());
-                revision[..if hash { 7 } else { revision.len() }].to_owned()
-            };
-            let target = crate::commit_links::Target::Browse {
-                label: format!(
-                    "Compare {repository} {}...{} on GitHub",
-                    short(&change.old.revision),
-                    short(&change.new.revision)
-                ),
-                url,
-            };
+            let target = github_comparison(&repository, &change.old.revision, &change.new.revision);
             for (pin, result) in [(&change.old, false), (&change.new, true)] {
                 let line = pin.line as u32 + 1;
                 let row = positions.iter().position(|position| {
@@ -3774,6 +3758,28 @@ impl App {
             }
         }
         Some(links)
+    }
+
+    /// The GitHub comparison of a submodule's recorded commits, from the
+    /// repository URL that `.gitmodules` records for it on either side.
+    fn submodule_comparison(
+        &self,
+        file: &FileSection,
+        old: &str,
+        new: &str,
+    ) -> Option<crate::commit_links::Target> {
+        let repository = self.scope_repository()?;
+        let sides = self.patch_sides(file).ok()?;
+        let superproject = git::github_repository_at(Some(&repository));
+        let url = [None, Some(0)].into_iter().find_map(|parent| {
+            let version = sides.side(parent).ok()?;
+            let gitmodules =
+                crate::blame::snapshot_contents(&version, b".gitmodules", &repository, false)
+                    .ok()?;
+            git::submodule_url(&gitmodules, &file.path_bytes, superproject.as_deref())
+        })?;
+        let github = crate::pins::github(&url)?;
+        Some(github_comparison(&github, old, new))
     }
 
     /// The pin links underlining the Show row at `index`.
@@ -4171,6 +4177,8 @@ impl App {
             child.show_cursor = index;
             child.toggle_show_file();
             self.status = child.status.clone();
+            // Menus draw from the outermost view.
+            self.show_link_menu = child.show_link_menu.take();
             let cursor = child.show_cursor;
             self.rebuild_show_rows();
             // Collapsing a child changes the flattened row indices. Follow its
@@ -4212,7 +4220,13 @@ impl App {
                         self.status = None;
                     }
                     Err(error) => {
+                        // Offer GitHub instead, without launching a browser
+                        // unannounced from a key meant to expand.
+                        let target = self.submodule_comparison(file, old, new);
                         self.status = Some(error);
+                        if let Some(target) = target {
+                            self.choose_show_link([(String::new(), target)]);
+                        }
                         return;
                     }
                 }
@@ -5921,6 +5935,24 @@ fn prompt_completions(
 ) -> Vec<crate::help::Completion> {
     let (value, rest) = crate::input::split_at_cursor(input);
     crate::help::completions(value, rest, candidates)
+}
+
+/// A confirmed link to GitHub's comparison of two revisions of `repository`,
+/// given as `OWNER/REPO`.
+fn github_comparison(repository: &str, old: &str, new: &str) -> crate::commit_links::Target {
+    let short = |revision: &str| {
+        let hash =
+            matches!(revision.len(), 40 | 64) && revision.bytes().all(|b| b.is_ascii_hexdigit());
+        revision[..if hash { 7 } else { revision.len() }].to_owned()
+    };
+    crate::commit_links::Target::Browse {
+        label: format!(
+            "Compare {repository} {}...{} on GitHub",
+            short(old),
+            short(new)
+        ),
+        url: format!("https://github.com/{repository}/compare/{old}...{new}"),
+    }
 }
 
 #[cfg(test)]

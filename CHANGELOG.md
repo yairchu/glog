@@ -11,7 +11,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   changes.
 - Changed Git dependency revisions in stack.yaml, CMake (CPM and
   FetchContent), Cargo.toml, Cargo.lock and flake.lock patches are underlined;
-  click one to offer comparing the two revisions on GitHub.
+  click one to offer comparing the two revisions on GitHub. Expanding a
+  submodule whose commits are not available locally offers the same.
 
 ### Fixed
 

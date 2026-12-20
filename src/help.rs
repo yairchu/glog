@@ -804,7 +804,8 @@ Use backticks around paths with spaces. Click double-quoted text to grep
 for the phrase in that commit.
 If it has no matches there, grep its parents. Esc returns to Show.
 In patches of stack.yaml, CMake, Cargo and flake.lock files, click a changed
-dependency revision to offer comparing it with the previous one on GitHub.";
+dependency revision to offer comparing it with the previous one on GitHub.
+Submodules whose commits are not available locally offer the same.";
 
 const FILE: &str = "Show REV:path reads the complete text file; x/d/a show the hash/date/author
 column and turn it into a blame, loading attribution only then.";
