@@ -2149,6 +2149,22 @@ impl App {
 
     /// Replaces the Show text with a refreshed one, keeping folds and the
     /// reading position where the files they belong to remain.
+    /// Reopen folded files by path, loading fresh contents for lazy
+    /// untracked files too.
+    fn reopen_show_files(&mut self, paths: impl IntoIterator<Item = Vec<u8>>) {
+        for path in paths {
+            if let Some(index) = self.show_rows.iter().position(|row| {
+                row.folded
+                    && row
+                        .file
+                        .is_some_and(|file| self.show_files[file].key == path)
+            }) {
+                self.show_cursor = index;
+                self.toggle_show_file();
+            }
+        }
+    }
+
     fn replace_show_text(&mut self, text: String) {
         let old_cursor = self.show_cursor;
         let old_continuation = self.show_cursor_continuation();
@@ -2185,18 +2201,7 @@ impl App {
         });
         let nested_cursor = nested_cursor.filter(|(path, _)| children.contains_key(path));
         self.submodules = children;
-        // Reopen by path, loading fresh contents for lazy untracked files too.
-        for path in expanded {
-            if let Some(index) = self.show_rows.iter().position(|row| {
-                row.folded
-                    && row
-                        .file
-                        .is_some_and(|file| self.show_files[file].key == path)
-            }) {
-                self.show_cursor = index;
-                self.toggle_show_file();
-            }
-        }
+        self.reopen_show_files(expanded);
         self.collapsed_directories = directories;
         self.collapsed_patches = collapsed_patches;
         self.rebuild_show_rows();
@@ -3051,16 +3056,23 @@ impl App {
         self.load_show();
         self.collapsed_patches = collapsed_patches;
         self.collapsed_directories = collapsed_directories;
-        // Submodule patches are reloaded only when expanded again.
-        self.expanded_folds = expanded_folds
+        // Submodule patches are reloaded only when expanded again, while
+        // untracked files load their contents again.
+        let (untracked, expanded): (Vec<_>, Vec<_>) = expanded_folds
             .into_iter()
             .filter(|key| {
                 self.show_files
                     .iter()
                     .any(|file| file.key == *key && file.submodule.is_none())
             })
-            .collect();
+            .partition(|key| {
+                self.show_files
+                    .iter()
+                    .any(|file| file.key == *key && file.lazy_untracked_path.is_some())
+            });
+        self.expanded_folds = expanded.into_iter().collect();
         self.rebuild_show_rows();
+        self.reopen_show_files(untracked);
         // Rows outside patches, such as the commit message, keep their index.
         self.show_cursor = anchor
             .and_then(|(key, line)| self.show_context_anchor_row(&key, line))
@@ -8056,6 +8068,39 @@ mod tests {
             drop(std::fs::File::open(&patterns));
         }
         assert!(!still_running, "git grep kept running after cancelling");
+    }
+
+    #[test]
+    fn adjusting_context_keeps_untracked_files_loaded() {
+        use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _guard = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        std::fs::write("tracked.txt", "tracked\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "initial"]);
+        std::fs::write("tracked.txt", "changed\n").unwrap();
+        std::fs::write("new file.txt", "untracked contents\n").unwrap();
+        let mut app = crate::git::load_diff_app(&[]).unwrap();
+        app.mode = Mode::Show;
+        app.ensure_show_rows();
+        let loaded = |app: &App| {
+            app.show_rows
+                .iter()
+                .any(|row| crate::ansi::plain(&row.text) == "+untracked contents")
+        };
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.folded && row.text.contains("new file.txt"))
+            .unwrap();
+        app.toggle_show_file();
+        assert!(loaded(&app));
+        app.adjust_show_context(0);
+        crate::patch_options::reset_context();
+        assert!(loaded(&app));
     }
 
     #[test]
