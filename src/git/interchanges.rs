@@ -329,6 +329,9 @@ impl Request {
                     .enumerate()
                     .filter(|(index, _)| leaving[index / 64] & (1 << (index % 64)) != 0)
                     .map(|(_, tip)| tip.as_str())
+                    // A displayed tip, as in multi-revision Logs, stays in
+                    // the history rather than leaving it.
+                    .filter(|tip| !self.wanted.contains(*tip))
                     .collect();
                 let forks = forks(&refs, &tips, base, &anchor);
                 (!forks.is_empty()).then(|| (base.clone(), forks))
@@ -795,6 +798,16 @@ mod tests {
         };
         assert_eq!(app.commits[1].hash, base);
         assert_eq!(names(&app), ["feat-x", "feat-y", "wip"]);
+        // A branch whose commits the Log shows does not leave its history.
+        let mut shown = App::new(load_log_at(&["main".into(), "feat-y".into()], None).unwrap());
+        shown.settle_log();
+        let base_row = shown.commits.iter().position(|c| c.hash == base).unwrap();
+        let shown_names: Vec<_> = shown.commits[base_row]
+            .forks
+            .iter()
+            .map(|fork| fork.name.as_str())
+            .collect();
+        assert_eq!(shown_names, ["feat-x", "wip"]);
         let mut terminal = Terminal::new(TestBackend::new(100, 6)).unwrap();
         let screen = |terminal: &Terminal<TestBackend>| {
             terminal
