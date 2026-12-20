@@ -333,7 +333,19 @@ fn restart_args(
     use views::View;
     let target = restart_target(app);
     let args: &[&str] = match target {
-        _ if target == launched => return with_session_args(launch_args, session),
+        _ if target == launched => {
+            // + and - rewrite the shown commit's own -U rather than the
+            // session's context lines.
+            let shown = app
+                .commits
+                .get(app.selected)
+                .and_then(|commit| patch_options::explicit_context(&commit.diff_args));
+            let args = shown.map_or_else(
+                || launch_args.to_vec(),
+                |lines| patch_options::with_context(launch_args, lines),
+            );
+            return with_session_args(&args, session);
+        }
         (View::StatusLog, true) => &["status"],
         (View::StatusLog, false) => &[],
         (View::Branches, _) => &["branch", "--watch"],
@@ -792,6 +804,20 @@ mod tests {
         // Typed commands keep their own arguments, such as grep's --context.
         let grep = args(&["grep", "--context=1", "x"]);
         assert_eq!(with_session_args(&grep, &session), grep);
+    }
+
+    #[test]
+    fn restart_keeps_context_adjusted_from_an_explicit_unified() {
+        let args = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        let mut commit = log_format::tests::commit();
+        commit.diff_args = args(&["--unified=7"]);
+        let app = App::new(vec![commit]);
+        let launched = restart_target(&app);
+        let launch = args(&["show", "-U5", "HEAD"]);
+        assert_eq!(
+            restart_args(&app, launched, &launch, &args(&["--context=7"])),
+            args(&["show", "--context=7", "--unified=7", "HEAD"])
+        );
     }
 
     #[test]
