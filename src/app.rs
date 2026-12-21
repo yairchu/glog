@@ -6054,6 +6054,18 @@ fn prompt_completions(
 /// A confirmed link to GitHub's comparison of two revisions of `repository`,
 /// given as `OWNER/REPO`.
 fn github_comparison(repository: &str, old: &str, new: &str) -> crate::commit_links::Target {
+    let encode_revision = |revision: &str| {
+        use std::fmt::Write;
+        let mut encoded = String::with_capacity(revision.len());
+        for byte in revision.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+                encoded.push(char::from(byte));
+            } else {
+                write!(encoded, "%{byte:02X}").expect("writing to a string succeeds");
+            }
+        }
+        encoded
+    };
     let short = |revision: &str| {
         let hash =
             matches!(revision.len(), 40 | 64) && revision.bytes().all(|b| b.is_ascii_hexdigit());
@@ -6065,7 +6077,11 @@ fn github_comparison(repository: &str, old: &str, new: &str) -> crate::commit_li
             short(old),
             short(new)
         ),
-        url: format!("https://github.com/{repository}/compare/{old}...{new}"),
+        url: format!(
+            "https://github.com/{repository}/compare/{}...{}",
+            encode_revision(old),
+            encode_revision(new)
+        ),
     }
 }
 
