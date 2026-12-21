@@ -6072,6 +6072,19 @@ fn github_comparison(repository: &str, old: &str, new: &str) -> crate::commit_li
 #[cfg(test)]
 mod tests {
     #[test]
+    fn github_comparison_encodes_revision_names() {
+        use crate::commit_links::Target;
+
+        assert_eq!(
+            super::github_comparison("owner/dep", "release#1", "release#2"),
+            Target::Browse {
+                label: "Compare owner/dep release#1...release#2 on GitHub".into(),
+                url: "https://github.com/owner/dep/compare/release%231...release%232".into(),
+            }
+        );
+    }
+
+    #[test]
     fn activity_follows_pending_requests_through_cancel_failure_and_view_changes() {
         use super::*;
         use std::sync::mpsc;
