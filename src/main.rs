@@ -293,7 +293,8 @@ fn launch_in(
     let watch = watch || app.watch;
     initialize_views(&mut app, command, &git_args);
     // Watching waits for content, as Status always does.
-    if !watch && !open_when_empty && app.pending_reflog.is_none() && app.is_empty() {
+    app.exit_when_empty = !watch && !open_when_empty;
+    if app.exit_when_empty && app.pending_reflog.is_none() && app.is_empty() {
         return Ok(Launch::Empty(command.empty_message(app.history)));
     }
 
@@ -724,7 +725,7 @@ fn start_terminal() -> io::Result<Terminal<ratatui::backend::CrosstermBackend<io
 fn poll_reflog(app: &mut App) -> Result<bool, io::Result<Option<&'static str>>> {
     let standalone = app.opening_reflog() && app.views.saved.is_empty();
     match app.poll_reflog() {
-        Ok(true) if standalone && app.commits.is_empty() && !app.watch => {
+        Ok(true) if standalone && app.commits.is_empty() && app.exit_when_empty && !app.watch => {
             Err(Ok(Some(Command::Reflog.empty_message(app.history))))
         }
         Ok(loaded) => Ok(loaded),

@@ -657,6 +657,9 @@ pub struct App {
     pub restart: bool,
     pub(crate) prompt_launch_args: Vec<String>,
     pub exit_on_esc: bool,
+    /// Exit, saying so, when the launched view turns out to have nothing to
+    /// show, rather than opening it empty, as restarts and watched views do.
+    pub exit_when_empty: bool,
     pub pending_history: Option<Vec<String>>,
     pub show_paths: Vec<String>,
     pub redraw: bool,
@@ -818,6 +821,7 @@ impl App {
             restart: false,
             prompt_launch_args: Vec::new(),
             exit_on_esc: false,
+            exit_when_empty: false,
             pending_history: None,
             show_paths: Vec::new(),
             redraw: false,
