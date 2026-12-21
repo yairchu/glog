@@ -173,6 +173,7 @@ fn prompt_command(
                 let mut app = loaded?;
                 cancel.check()?;
                 app.blame_date = blame_date.map(str::to_owned);
+                app.prompt_launch_args = vec!["--open-file".into(), "--".into(), path.clone()];
                 return Ok(Box::new(app));
             }
         }
@@ -182,7 +183,10 @@ fn prompt_command(
         ));
     }
     match launch(&args, false, blame_date, cancel)? {
-        Launch::Interactive(app) => Ok(app),
+        Launch::Interactive(mut app) => {
+            app.prompt_launch_args = args;
+            Ok(app)
+        }
         Launch::Empty(message) => Err(message.into()),
         Launch::Print(_) => Err("This command only prints output. Run it in the shell.".into()),
     }
@@ -194,6 +198,7 @@ fn launch(
     inherited_blame_date: Option<&str>,
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
+    let (args, resume) = split_restart_mode(args);
     if let Some((settings, link)) = github_link_args(args) {
         let link = link?;
         initialize_session(settings, startup)?;
@@ -258,6 +263,15 @@ fn launch(
             Err(error) => Err(error),
         },
         Command::Blame => blame::load_app(command_args, blame_date.as_deref()),
+        Command::OpenFile => {
+            let [separator, path] = command_args else {
+                return Err("Expected -- and one file to reopen".into());
+            };
+            if separator != "--" {
+                return Err("Expected -- before the file to reopen".into());
+            }
+            blame::load_typed_file(path).ok_or_else(|| format!("Could not reopen {path}"))?
+        }
         Command::Log => match &watch_source {
             Some(source) if watch => source.load_cancellable(None, cancel),
             _ => git::load_log_cancellable(&git_args, None, cancel),
@@ -287,11 +301,14 @@ fn launch(
     if command == Command::Log {
         app.log_format = log_format;
     }
+    if let Some(resume) = resume {
+        restore_restart_mode(&mut app, resume);
+    }
     app.watch = watch;
     if let Some(source) = watch_source {
         app.set_watch_source(source, watch_snapshot);
     }
-    if command != Command::GithubReadFile {
+    if !matches!(command, Command::GithubReadFile | Command::OpenFile) {
         app.context = args.join(" ").into();
     }
     Ok(Launch::Interactive(Box::new(app)))
@@ -325,6 +342,59 @@ fn restart_target(app: &App) -> (views::View, bool) {
     )
 }
 
+const RESTART_SHOW: &str = "--restart-show=";
+const RESTART_LOG: &str = "--restart-log";
+
+enum RestartMode<'a> {
+    Log,
+    Show(&'a str),
+}
+
+/// Split the internal restart argument from the original command line.
+fn split_restart_mode(args: &[String]) -> (&[String], Option<RestartMode<'_>>) {
+    let Some((first, rest)) = args.split_first() else {
+        return (args, None);
+    };
+    if first == RESTART_LOG {
+        (rest, Some(RestartMode::Log))
+    } else if let Some(hash) = first.strip_prefix(RESTART_SHOW) {
+        (rest, Some(RestartMode::Show(hash)))
+    } else {
+        (args, None)
+    }
+}
+
+fn restore_restart_mode(app: &mut App, mode: RestartMode<'_>) {
+    let was_show = app.mode == app::Mode::Show;
+    let RestartMode::Show(hash) = mode else {
+        if was_show {
+            app.switch_mode();
+        }
+        return;
+    };
+    if was_show {
+        if app
+            .commits
+            .get(app.selected)
+            .is_some_and(|commit| commit.hash == hash)
+        {
+            return;
+        }
+        app.switch_mode();
+    }
+    if let Some(index) = app
+        .commits
+        .iter()
+        .position(|commit| commit.kind == git::CommitKind::Revision && commit.hash == hash)
+    {
+        app.log_folds.reveal(index, &app.commits);
+        app.selected = index;
+        app.switch_mode();
+    } else if was_show {
+        app.switch_mode();
+    }
+}
+
 /// The command line that reopens the active view with this session's
 /// options: the launch command for the view it opened, including typed
 /// commands, which work differently on the command line.
@@ -336,29 +406,47 @@ fn restart_args(
 ) -> Vec<String> {
     use views::View;
     let target = restart_target(app);
-    let args: &[&str] = match target {
-        _ if target == launched => {
-            // + and - rewrite the shown commit's own -U rather than the
-            // session's context lines.
-            let shown = app
-                .commits
-                .get(app.selected)
-                .and_then(|commit| patch_options::explicit_context(&commit.diff_args));
-            let args = shown.map_or_else(
-                || launch_args.to_vec(),
-                |lines| patch_options::with_context(launch_args, lines),
-            );
-            return with_session_args(&args, session);
-        }
-        (View::StatusLog, true) => &["status"],
-        (View::StatusLog, false) => &[],
-        (View::Branches, _) => &["branch", "--watch"],
-        (View::Stashes, _) => &["stash", "--watch"],
-        (View::Reflog, _) => &["reflog", "--watch"],
-        (View::Original | View::Command(_), _) => return with_session_args(launch_args, session),
+    let reopened: Vec<String>;
+    let args = if let Some(args) = app.views.active_command_args() {
+        args
+    } else if target == launched || target.0 == View::Original {
+        launch_args
+    } else {
+        let defaults: &[&str] = match target {
+            (View::StatusLog, true) => &["status"],
+            (View::StatusLog, false) => &[],
+            (View::Branches, _) => &["branch", "--watch"],
+            (View::Stashes, _) => &["stash", "--watch"],
+            (View::Reflog, _) => &["reflog", "--watch"],
+            (View::Original | View::Command(_), _) => unreachable!(),
+        };
+        reopened = defaults.iter().map(|&arg| arg.to_owned()).collect();
+        &reopened
     };
-    let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
-    with_session_args(&args, session)
+    let (args, _) = split_restart_mode(args);
+    let command = parse_command(args).0;
+    if command.has_literal_operands() {
+        return args.to_vec();
+    }
+    // + and - rewrite the shown commit's own -U when it has one.
+    let selected = app.commits.get(app.selected);
+    let shown = selected.and_then(|commit| patch_options::explicit_context(&commit.diff_args));
+    let mut restarted = match shown {
+        Some(lines) => with_session_args(&patch_options::with_context(args, lines), session),
+        None => with_session_args(args, session),
+    };
+    // Keep the Log command so leaving Show returns to the same history.
+    if app.mode == app::Mode::Log && command == Command::Show {
+        restarted.insert(0, RESTART_LOG.to_owned());
+    } else if let Some(commit) = selected.filter(|commit| {
+        app.mode == app::Mode::Show
+            && matches!(command, Command::Log | Command::Show)
+            && commit.kind == git::CommitKind::Revision
+            && github_link_args(args).is_none()
+    }) {
+        restarted.insert(0, format!("{RESTART_SHOW}{}", commit.hash));
+    }
+    restarted
 }
 
 /// A command line with its session flags replaced by `session`, which
@@ -397,6 +485,7 @@ fn initialize_views(app: &mut App, command: Command, git_args: &[String]) {
                 Command::RangeDiff => "Range diff",
                 Command::Grep => "Grep",
                 Command::LsFiles => "Files",
+                Command::OpenFile => "File",
                 Command::GithubSearch => "GitHub search",
                 Command::GithubReadFile => "GitHub file",
                 Command::Bisect => "Bisect",
@@ -437,6 +526,7 @@ enum Command {
     RangeDiff,
     Grep,
     LsFiles,
+    OpenFile,
     GithubSearch,
     GithubReadFile,
     Status,
@@ -459,7 +549,7 @@ impl Command {
             Reflog => "no reflog entries matched",
             Grep | GithubSearch => "no matches",
             LsFiles => "no tracked files matched",
-            Blame | GithubReadFile => "the file is empty",
+            Blame | GithubReadFile | OpenFile => "the file is empty",
             Log | Show | Branch | Stash | Status if history == app::History::Blame => {
                 "the file is empty"
             }
@@ -525,6 +615,8 @@ fn named_command(args: &[String]) -> Option<(Command, &[String])> {
         "range-diff" => Command::RangeDiff,
         "grep" => Command::Grep,
         "ls-files" => Command::LsFiles,
+        // Restart a file opened by name at the prompt.
+        "--open-file" => Command::OpenFile,
         "log" => Command::Log,
         _ => return None,
     };
@@ -787,6 +879,113 @@ mod tests {
     }
 
     #[test]
+    fn restart_round_trips_log_and_show_modes() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        for content in ["first", "second", "third"] {
+            std::fs::write("file.txt", format!("{content}\n")).unwrap();
+            git(&["add", "file.txt"]);
+            git(&["commit", "-qm", content]);
+        }
+
+        let open = |args: &[String]| {
+            let Ok(Launch::Interactive(app)) = launch(args, false, None, &git::Cancel::default())
+            else {
+                panic!("{args:?} did not open");
+            };
+            app
+        };
+        for args in [
+            &["log"][..],
+            &["log", "-2", "--", "file.txt"],
+            &["show", "HEAD~1"],
+            &["show", "HEAD~1", "--", "file.txt"],
+        ] {
+            let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let mut app = open(&args);
+            let launched = restart_target(&app);
+            if app.mode == app::Mode::Log {
+                app.move_selection(1);
+            }
+            let mut log = open(&args);
+            if log.mode == app::Mode::Show {
+                log.switch_mode();
+            }
+            let history: Vec<_> = log.commits.iter().map(|commit| &commit.hash).collect();
+            for _ in 0..3 {
+                let restart = restart_args(&app, launched, &args, &[]);
+                let mut reopened = open(&restart);
+                assert_eq!(reopened.mode, app.mode, "{args:?} via {restart:?}");
+                assert_eq!(reopened.history, app.history, "{args:?}");
+                if app.mode == app::Mode::Show {
+                    assert_eq!(
+                        reopened.commits[reopened.selected].hash, app.commits[app.selected].hash,
+                        "{args:?}"
+                    );
+                    reopened.switch_mode();
+                }
+                let reopened_history: Vec<_> =
+                    reopened.commits.iter().map(|commit| &commit.hash).collect();
+                assert_eq!(reopened_history, history, "{args:?}");
+                app.switch_mode();
+                if app.mode == app::Mode::Log {
+                    app.move_selection(1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn restart_reopens_a_command_from_the_prompt() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("two words.txt", "content\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+
+        let mut app = App::new(Vec::new());
+        let launched = restart_target(&app);
+        let press = |app: &mut App, key| {
+            input::handle(Event::Key(KeyEvent::new(key, KeyModifiers::NONE)), app);
+        };
+        for (typed, expected) in [
+            (
+                ":show HEAD -- 'two words.txt'",
+                ["show", "--context=4", "HEAD", "--", "two words.txt"].as_slice(),
+            ),
+            (
+                ":'two words.txt'",
+                ["--open-file", "--context=4", "--", "two words.txt"].as_slice(),
+            ),
+        ] {
+            for c in typed.chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
+            press(&mut app, KeyCode::Enter);
+            while app.loading_command() {
+                app.poll_command();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(app.views.in_command());
+            let restart = restart_args(&app, launched, &[], &["--context=4".into()]);
+            assert_eq!(split_restart_mode(&restart).0, expected);
+            let args = restart_args(&app, launched, &[], &[]);
+            let Ok(Launch::Interactive(reopened)) =
+                launch(&args, false, None, &git::Cancel::default())
+            else {
+                panic!("{args:?} did not reopen");
+            };
+            assert_eq!(reopened.mode, app.mode);
+            assert_eq!(reopened.history, app.history);
+        }
+    }
+
+    #[test]
     fn restart_keeps_session_options_in_any_view() {
         let args = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
         let mut app = App::new(Vec::new());
@@ -815,12 +1014,13 @@ mod tests {
         let args = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
         let mut commit = log_format::tests::commit();
         commit.diff_args = args(&["--unified=7"]);
-        let app = App::new(vec![commit]);
+        let mut app = App::new(vec![commit]);
+        app.mode = app::Mode::Show;
         let launched = restart_target(&app);
-        let launch = args(&["show", "-U5", "HEAD"]);
+        let launch = args(&["diff", "-U5", "HEAD"]);
         assert_eq!(
             restart_args(&app, launched, &launch, &args(&["--context=7"])),
-            args(&["show", "--context=7", "--unified=7", "HEAD"])
+            args(&["diff", "--context=7", "--unified=7", "HEAD"])
         );
     }
 

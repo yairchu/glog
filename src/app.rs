@@ -651,6 +651,7 @@ pub struct App {
     pub quit: bool,
     /// Quitting to start the installed glog in this view.
     pub restart: bool,
+    pub(crate) prompt_launch_args: Vec<String>,
     pub exit_on_esc: bool,
     pub pending_history: Option<Vec<String>>,
     pub show_paths: Vec<String>,
@@ -804,6 +805,7 @@ impl App {
             show_tab_end: 19,
             quit: false,
             restart: false,
+            prompt_launch_args: Vec::new(),
             exit_on_esc: false,
             pending_history: None,
             show_paths: Vec::new(),
@@ -3820,15 +3822,18 @@ impl App {
         let repository = self.scope_repository()?;
         let sides = self.patch_sides(file).ok()?;
         let superproject = git::github_repository_at(Some(&repository));
-        let url = [None, Some(0)].into_iter().find_map(|parent| {
+        let github = |parent| {
             let version = sides.side(parent).ok()?;
             let gitmodules =
                 crate::blame::snapshot_contents(&version, b".gitmodules", &repository, false)
                     .ok()?;
-            git::submodule_url(&gitmodules, &file.path_bytes, superproject.as_deref())
-        })?;
-        let github = crate::pins::github(&url)?;
-        Some(github_comparison(&github, old, new))
+            let url = git::submodule_url(&gitmodules, &file.path_bytes, superproject.as_deref())?;
+            crate::pins::github(&url)
+        };
+        let repository = github(None)?;
+        github(Some(0))?
+            .eq_ignore_ascii_case(&repository)
+            .then(|| github_comparison(&repository, old, new))
     }
 
     /// The pin links underlining the Show row at `index`.
@@ -5693,8 +5698,9 @@ impl App {
             status.enable_images(target.images.enabled);
         }
         target.rebuild_show_rows();
+        let args = std::mem::take(&mut target.prompt_launch_args);
         std::mem::swap(self, &mut target);
-        self.views.open_command(label, target);
+        self.views.open_command(label, args, target);
         self.redraw = true;
     }
 
@@ -6051,6 +6057,18 @@ fn prompt_completions(
 /// A confirmed link to GitHub's comparison of two revisions of `repository`,
 /// given as `OWNER/REPO`.
 fn github_comparison(repository: &str, old: &str, new: &str) -> crate::commit_links::Target {
+    let encode_revision = |revision: &str| {
+        use std::fmt::Write;
+        let mut encoded = String::with_capacity(revision.len());
+        for byte in revision.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+                encoded.push(char::from(byte));
+            } else {
+                write!(encoded, "%{byte:02X}").expect("writing to a string succeeds");
+            }
+        }
+        encoded
+    };
     let short = |revision: &str| {
         let hash =
             matches!(revision.len(), 40 | 64) && revision.bytes().all(|b| b.is_ascii_hexdigit());
@@ -6062,12 +6080,29 @@ fn github_comparison(repository: &str, old: &str, new: &str) -> crate::commit_li
             short(old),
             short(new)
         ),
-        url: format!("https://github.com/{repository}/compare/{old}...{new}"),
+        url: format!(
+            "https://github.com/{repository}/compare/{}...{}",
+            encode_revision(old),
+            encode_revision(new)
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn github_comparison_encodes_revision_names() {
+        use crate::commit_links::Target;
+
+        assert_eq!(
+            super::github_comparison("owner/dep", "release#1", "release#2"),
+            Target::Browse {
+                label: "Compare owner/dep release#1...release#2 on GitHub".into(),
+                url: "https://github.com/owner/dep/compare/release%231...release%232".into(),
+            }
+        );
+    }
+
     #[test]
     fn activity_follows_pending_requests_through_cancel_failure_and_view_changes() {
         use super::*;

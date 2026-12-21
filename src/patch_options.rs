@@ -211,11 +211,11 @@ pub fn adjust_context(delta: i32, explicit: Option<u32>, directory: Option<&Path
 pub fn explicit_context(args: &[String]) -> Option<u32> {
     args.iter()
         .take_while(|arg| *arg != "--")
-        .filter_map(|arg| unified(arg))
+        .filter_map(|arg| unified_context(arg))
         .last()
 }
 
-fn unified(arg: &str) -> Option<u32> {
+pub(crate) fn unified_context(arg: &str) -> Option<u32> {
     arg.strip_prefix("--unified=")
         .or_else(|| arg.strip_prefix("-U"))
         .and_then(|lines| lines.parse().ok())
@@ -229,7 +229,7 @@ pub fn with_context(args: &[String], lines: u32) -> Vec<String> {
         .unwrap_or(args.len());
     let mut args = args.to_vec();
     for arg in &mut args[..options] {
-        if unified(arg).is_some() {
+        if unified_context(arg).is_some() {
             *arg = format!("--unified={lines}");
         }
     }

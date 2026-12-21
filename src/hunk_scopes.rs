@@ -48,8 +48,9 @@ fn grammar(path: &[u8]) -> Option<&'static Grammar> {
             tree_sitter_java::LANGUAGE,
             tree_sitter_java::TAGS_QUERY,
         ),
-        "c" | "h" => ("c", tree_sitter_c::LANGUAGE, tree_sitter_c::TAGS_QUERY),
-        "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => (
+        "c" => ("c", tree_sitter_c::LANGUAGE, tree_sitter_c::TAGS_QUERY),
+        // Headers of either language parse as C++, see `source_definitions`.
+        "h" | "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => (
             "cpp",
             tree_sitter_cpp::LANGUAGE,
             tree_sitter_cpp::TAGS_QUERY,
@@ -117,7 +118,23 @@ fn definition_extent(node: tree_sitter::Node) -> tree_sitter::Node {
     node
 }
 
-fn definitions(source: &[u8], grammar: &Grammar) -> Option<Vec<Definition>> {
+/// A source file's definitions, and whether its grammar is Python's.
+fn source_definitions(path: &[u8], source: &[u8]) -> Option<(Vec<Definition>, bool)> {
+    let primary = grammar(path)?;
+    let (found, clean) = definitions(source, primary)?;
+    // C++ parses most C, but not C naming things by C++ keywords, such as
+    // `new` or `class`. Such headers parse as C.
+    let c_header = git::raw_path(path).extension().and_then(|ext| ext.to_str()) == Some("h");
+    if !clean && c_header {
+        if let Some((found, true)) = grammar(b"header.c").and_then(|c| definitions(source, c)) {
+            return Some((found, false));
+        }
+    }
+    Some((found, primary.python))
+}
+
+/// Definitions, and whether the source parsed without errors.
+fn definitions(source: &[u8], grammar: &Grammar) -> Option<(Vec<Definition>, bool)> {
     let Grammar {
         language, query, ..
     } = grammar;
@@ -178,7 +195,7 @@ fn definitions(source: &[u8], grammar: &Grammar) -> Option<Vec<Definition>> {
     }
     definitions.sort_by_key(|scope| (scope.start, std::cmp::Reverse(scope.end)));
     definitions.dedup_by(|a, b| a.start == b.start && a.end == b.end && a.label == b.label);
-    Some(definitions)
+    Some((definitions, !tree.root_node().has_error()))
 }
 
 fn markdown(path: &[u8]) -> bool {
@@ -362,9 +379,8 @@ pub(crate) fn headers(
                     true,
                 ));
             }
-            let grammar = grammar(&path)?;
-            let scopes = definitions(&source, grammar)?;
-            Some((scopes, grammar.python, false))
+            let (scopes, python) = source_definitions(&path, &source)?;
+            Some((scopes, python, false))
         });
         let Some((scopes, python, is_markdown)) = scopes else {
             previous_markdown_path.clear();
@@ -783,8 +799,9 @@ mod tests {
 
     /// Labels of the definitions enclosing a 1-based line of a source file.
     fn labels_at(path: &str, source: impl AsRef<[u8]>, line: usize) -> Vec<String> {
-        definitions(source.as_ref(), grammar(path.as_bytes()).unwrap())
+        source_definitions(path.as_bytes(), source.as_ref())
             .unwrap()
+            .0
             .into_iter()
             .filter(|scope| scope.start <= line && line <= scope.end)
             .map(|scope| scope.label)
@@ -831,6 +848,15 @@ mod tests {
     fn labels_ignore_invalid_utf8_in_definition_bodies() {
         let source = b"int parse(void) {\n    /* caf\xe9 */\n    return 1;\n}\n";
         assert_eq!(labels_at("parse.c", source, 3), ["int parse(void) {"]);
+    }
+
+    #[test]
+    fn headers_parse_as_cpp_or_c() {
+        // C would end the struct at the member function's body.
+        let source = "struct Gain\n{\n    void copy() noexcept\n    {\n        auto x = 1;\n    }\n\n    double gain = 1.0;\n};\n";
+        assert_eq!(labels_at("gain.h", source, 8), ["struct Gain"]);
+        let source = "int renew(int new) {\n    return new + 1;\n}\n";
+        assert_eq!(labels_at("renew.h", source, 2), ["int renew(int new) {"]);
     }
 
     #[test]

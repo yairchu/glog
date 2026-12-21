@@ -1529,7 +1529,7 @@ pub fn load_diff_app(args: &[String]) -> Result<crate::app::App, String> {
         || revisions.len() > if cached { 1 } else { 2 }
     {
         return Err(
-            "usage: glog diff [--cached] [--stat] [revision [revision]] [[--] pathspec...]"
+            "usage: glog diff [--cached] [--stat] [-UN] [revision [revision]] [[--] pathspec...]"
                 .to_owned(),
         );
     }
@@ -1551,9 +1551,14 @@ pub fn load_diff_app(args: &[String]) -> Result<crate::app::App, String> {
         CommitKind::Staged => pseudo_commit(kind, "index", "Staged changes"),
         _ => pseudo_commit(kind, "diff", &format!("Diff {}", options.join(" "))),
     };
-    if matches!(kind, CommitKind::Comparison { .. }) {
-        entry.diff_args = options;
-    }
+    entry.diff_args = if matches!(kind, CommitKind::Comparison { .. }) {
+        options
+    } else {
+        options
+            .into_iter()
+            .filter(|arg| crate::patch_options::unified_context(arg).is_some())
+            .collect()
+    };
     let paths = args[paths_start..].to_vec();
     let text = show(&entry, &paths)?;
     let mut app = crate::app::App::new(if text.is_empty() {
@@ -1623,7 +1628,12 @@ fn comparison_options(options: &[String]) -> (bool, Vec<&String>) {
     let cached = options.iter().any(|arg| arg == "--cached");
     (
         cached,
-        options.iter().filter(|arg| *arg != "--cached").collect(),
+        options
+            .iter()
+            .filter(|arg| {
+                *arg != "--cached" && crate::patch_options::unified_context(arg).is_none()
+            })
+            .collect(),
     )
 }
 
@@ -1955,11 +1965,12 @@ pub fn show_at(
                 &commit.collaborators.agent_trailers,
             ))
         }
-        CommitKind::Staged => show_diff(
-            &["diff", "--cached", "--color=always", "--no-ext-diff"],
-            paths,
-        ),
-        CommitKind::Unstaged => show_unstaged(paths),
+        CommitKind::Staged => {
+            let mut args = vec!["diff", "--cached", "--color=always", "--no-ext-diff"];
+            args.extend(commit.diff_args.iter().map(String::as_str));
+            show_diff(&args, paths)
+        }
+        CommitKind::Unstaged => show_unstaged(&commit.diff_args, paths),
     }
 }
 
@@ -2056,7 +2067,7 @@ fn show_diff(args: &[&str], paths: &[String]) -> Result<String, String> {
     format_output(output.stdout)
 }
 
-fn show_unstaged(paths: &[String]) -> Result<String, String> {
+fn show_unstaged(options: &[String], paths: &[String]) -> Result<String, String> {
     let output = patch_command()
         .args([
             "diff",
@@ -2065,6 +2076,7 @@ fn show_unstaged(paths: &[String]) -> Result<String, String> {
             "--full-index",
             "--submodule=short",
         ])
+        .args(options)
         .args(DIFF_PREFIX_ARGS)
         .arg("--")
         .args(paths)
@@ -2102,22 +2114,11 @@ pub(crate) fn submodule_url(
     path: &[u8],
     superproject: Option<&str>,
 ) -> Option<String> {
-    let mut config = read_command()
-        .args(["config", "--file", "-", "--null", "--list"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    // .gitmodules files are small enough to fit the pipe's buffer.
-    config.stdin.take()?.write_all(gitmodules).ok()?;
-    let output = config.wait_with_output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
+    let mut config = read_command();
+    config.args(["config", "--file", "-", "--null", "--list"]);
+    let output = pipe_through_bytes(&mut config, gitmodules)?;
     // Each entry is `KEY\nVALUE`; submodule names may hold dots.
     let entries: Vec<_> = output
-        .stdout
         .split(|&byte| byte == 0)
         .filter_map(|entry| {
             let newline = entry.iter().position(|&byte| byte == b'\n')?;
@@ -4836,6 +4837,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn submodule_url_reads_large_gitmodules() {
+        let mut gitmodules =
+            b"[submodule \"dep\"]\npath = deps/dep\nurl = https://github.com/owner/dep.git\n"
+                .to_vec();
+        // Git echoes the settings to stdout while it is still reading stdin.
+        gitmodules.extend_from_slice(b"ignored = value\n".repeat(100_000).as_slice());
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(super::submodule_url(&gitmodules, b"deps/dep", None));
+        });
+
+        assert_eq!(
+            receive
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("git config stalled while reading .gitmodules")
+                .as_deref(),
+            Some("https://github.com/owner/dep.git")
+        );
+    }
+
+    #[test]
     fn unavailable_submodules_offer_github_comparisons() {
         let directory = TestDirectory::new();
         let _guard = CurrentDirGuard::enter(directory.path());
@@ -4877,6 +4899,86 @@ pub(crate) mod tests {
                 )))
             )]
         );
+    }
+
+    #[test]
+    fn submodule_replacements_do_not_offer_comparisons() {
+        let directory = TestDirectory::new();
+        let _guard = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        for (repo, digit) in [("old", "1"), ("new", "2")] {
+            let hash = digit.repeat(40);
+            fs::write(
+                ".gitmodules",
+                format!(
+                    "[submodule \"dep\"]\npath = dep\nurl = https://github.com/owner/{repo}.git\n"
+                ),
+            )
+            .unwrap();
+            git(&["add", ".gitmodules"]);
+            git(&[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{hash},dep"),
+            ]);
+            git(&["commit", "-qm", repo]);
+        }
+        let mut app = load_show_app(&["HEAD".into(), "--".into(), "dep".into()]).unwrap();
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.file.is_some())
+            .unwrap();
+        app.toggle_show_file();
+        assert!(app.show_link_menu.is_none());
+        assert_eq!(
+            app.status.as_deref(),
+            Some("Submodule dep is not initialized locally")
+        );
+    }
+
+    #[test]
+    fn diff_applies_explicit_context_to_all_comparisons() {
+        let directory = TestDirectory::new();
+        let _guard = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["config", "diff.context", "2"]);
+        for (value, message) in [
+            ("original", "base"),
+            ("committed", "commit"),
+            ("staged", ""),
+        ] {
+            fs::write("file.txt", format!("top\nabove\n{value}\nbelow\nbottom\n")).unwrap();
+            git(&["add", "file.txt"]);
+            if !message.is_empty() {
+                git(&["commit", "-qm", message]);
+            }
+        }
+        fs::write("file.txt", "top\nabove\nunstaged\nbelow\nbottom\n").unwrap();
+        for (operands, changed) in [
+            (&[][..], "+unstaged"),
+            (&["--cached"][..], "+staged"),
+            (&["HEAD~1", "HEAD"][..], "+committed"),
+        ] {
+            for (flags, has_context) in [(&["-U0"][..], false), (&["-U0", "--unified=1"][..], true)]
+            {
+                let args = flags
+                    .iter()
+                    .chain(operands)
+                    .map(|arg| (*arg).to_owned())
+                    .collect::<Vec<_>>();
+                let patch = load_diff_app(&args).unwrap();
+                let text = crate::ansi::plain(&patch.show_text);
+                assert!(text.lines().any(|line| line == changed), "{args:?}: {text}");
+                assert_eq!(
+                    text.lines().any(|line| line == " above"),
+                    has_context,
+                    "{args:?}: {text}"
+                );
+                assert!(patch.diff_sides.as_ref().unwrap().is_ok());
+            }
+        }
     }
 
     #[test]

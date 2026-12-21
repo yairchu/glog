@@ -24,6 +24,7 @@ const MAX_COMMANDS: usize = 3;
 struct OpenCommand {
     id: CommandId,
     label: String,
+    args: Vec<String>,
     /// The view it was typed in, to return to when closed.
     origin: View,
     viewed: u64,
@@ -65,7 +66,7 @@ impl Session {
     /// Activate a new view for a command typed in the active one, `typed_in`.
     /// Retyping a command replaces its view. Otherwise the command unseen for
     /// longest makes way when there are too many.
-    pub fn open_command(&mut self, label: String, typed_in: Box<App>) {
+    pub fn open_command(&mut self, label: String, args: Vec<String>, typed_in: Box<App>) {
         let id = CommandId(self.clock);
         let origin = self.activate(View::Command(id));
         self.saved.insert(origin, typed_in);
@@ -81,12 +82,20 @@ impl Session {
         self.commands.push(OpenCommand {
             id,
             label,
+            args,
             origin,
             viewed: self.clock,
         });
         if let Some(index) = replaced {
             self.remove_command(index);
         }
+    }
+
+    pub fn active_command_args(&self) -> Option<&[String]> {
+        self.commands
+            .iter()
+            .find(|command| self.active == View::Command(command.id))
+            .map(|command| command.args.as_slice())
     }
 
     /// Drop the active command, activating the view it was typed in.
