@@ -327,11 +327,36 @@ fn initialize_session(settings: patch_options::Options, startup: bool) -> Result
 /// What a restart reopens: the active view and, as Status and an
 /// unrestricted Log share a view, whether it shows Status.
 fn restart_target(app: &App) -> (views::View, bool) {
-    let view = app.views.active();
+    view_target(app.views.active(), app)
+}
+
+fn view_target(view: views::View, app: &App) -> (views::View, bool) {
     (
         view,
         view == views::View::StatusLog && app.mode == app::Mode::Status,
     )
+}
+
+/// The view a restart reopens and, unless it is where the active view's
+/// references began, its command line: the nearest view along them that a
+/// command line reopens, such as a file or a branch's Log.
+fn restart_view(app: &App) -> (&App, Option<Vec<String>>) {
+    let mut view = app;
+    loop {
+        let file = view
+            .commits
+            .get(view.selected)
+            .filter(|_| view.mode == app::Mode::Log && view.file_view())
+            .and_then(git::Commit::blame)
+            .and_then(blame::BlameLine::file_restart_args);
+        if let Some(args) = file.or_else(|| view.followed_args().map(<[String]>::to_vec)) {
+            return (view, Some(args));
+        }
+        match view.followed_from() {
+            Some(origin) => view = origin,
+            None => return (view, None),
+        }
+    }
 }
 
 const RESTART_SHOW: &str = "--restart-show=";
@@ -397,20 +422,17 @@ fn restart_args(
     session: &[String],
 ) -> Vec<String> {
     use views::View;
-    let target = restart_target(app);
+    let views = &app.views;
+    let exit_on_esc = app.exit_on_esc;
+    let (app, mut followed) = restart_view(app);
+    let target = view_target(views.active(), app);
     let reopened: Vec<String>;
-    let mut file = app
-        .commits
-        .get(app.selected)
-        .filter(|_| app.mode == app::Mode::Log && app.file_view())
-        .and_then(git::Commit::blame)
-        .and_then(blame::BlameLine::file_restart_args);
-    if let Some(args) = file.as_mut().filter(|_| app.exit_on_esc) {
+    if let Some(args) = followed.as_mut().filter(|_| exit_on_esc) {
         args.insert(1, "--exit-on-esc".into());
     }
-    let args = if let Some(args) = file.as_deref() {
+    let args = if let Some(args) = followed.as_deref() {
         args
-    } else if let Some(args) = app.views.active_command_args() {
+    } else if let Some(args) = views.active_command_args() {
         args
     } else if target == launched || target.0 == View::Original {
         launch_args

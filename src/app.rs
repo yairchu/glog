@@ -568,6 +568,9 @@ pub struct App {
     pub show_message_styles: HashMap<usize, crate::message_format::Ranges>,
     pub visible_show_links: Vec<(ratatui::layout::Rect, crate::commit_links::Target)>,
     reference_back: Option<Box<App>>,
+    /// The command line that reopens this followed view, if any. Restarting
+    /// a followed view without one reopens the view it was followed from.
+    followed_args: Option<Vec<String>>,
     /// The date style of Blames opened from this view, or None for Git's
     /// configured one. Views opened from this one inherit it unless their
     /// command requests another.
@@ -682,6 +685,11 @@ pub struct App {
     pub diff_sides: Option<Result<crate::blame::PatchSides, String>>,
 }
 
+/// The glog command line running `command` with `args`.
+fn command_line(command: &str, args: impl IntoIterator<Item = String>) -> Vec<String> {
+    std::iter::once(command.to_owned()).chain(args).collect()
+}
+
 impl App {
     pub fn new(loaded: impl Into<git::LoadedLog>) -> Self {
         let git::LoadedLog {
@@ -739,6 +747,7 @@ impl App {
             show_message_styles: HashMap::new(),
             visible_show_links: Vec::new(),
             reference_back: None,
+            followed_args: None,
             blame_date: None,
             followed_show_reference: false,
             log_back: Vec::new(),
@@ -1113,7 +1122,7 @@ impl App {
             target.file_filters = self.file_filters.clone();
             Ok(target)
         });
-        self.enter_followed(loaded);
+        self.enter_followed(loaded, Some(command_line("bisect", ["--watch".into()])));
     }
 
     pub fn open_status(&mut self) {
@@ -2632,7 +2641,7 @@ impl App {
             target.file_filters = self.file_filters.clone();
             target
         });
-        self.enter_followed(loaded);
+        self.enter_followed(loaded, None);
     }
 
     /// Blame the patch line at `cursor` in the `date` style.
@@ -4405,7 +4414,7 @@ impl App {
             target.refresh_log_folds();
             Ok(target)
         });
-        self.enter_followed(loaded);
+        self.enter_followed(loaded, Some(command_line("log", args)));
     }
 
     /// Open the commits of a branch leaving the history, as the Branches
@@ -4427,7 +4436,7 @@ impl App {
             target.refresh_log_folds();
             Ok(target)
         });
-        self.enter_followed(loaded);
+        self.enter_followed(loaded, Some(command_line("log", args)));
     }
 
     pub fn selected_branch_for_diff(&self) -> Result<&crate::branches::Branch, String> {
@@ -4509,7 +4518,7 @@ impl App {
             target.context = loaded.context.into();
             target
         });
-        self.enter_followed(loaded);
+        self.enter_followed(loaded, None);
         true
     }
 
@@ -4527,7 +4536,7 @@ impl App {
 
     pub(crate) fn open_file_history(&mut self) {
         if let Some(view) = &self.grep_view {
-            self.enter_followed(view.file_history());
+            self.enter_followed(view.file_history(), None);
         }
     }
 
@@ -4565,7 +4574,7 @@ impl App {
             target.search_reverse = self.search_reverse;
             target
         });
-        self.enter_followed(loaded);
+        self.enter_followed(loaded, None);
     }
 
     fn request_github_file(&mut self, action: crate::github_search::Action) {
@@ -4609,7 +4618,7 @@ impl App {
             Err(error) => self.status = Some(error),
             Ok(crate::github_search::Outcome::Open(preview)) => {
                 self.status = None;
-                self.enter_followed(Ok(preview.into_app()))
+                self.enter_followed(Ok(preview.into_app()), None)
             }
             Ok(crate::github_search::Outcome::Browse(url)) => {
                 self.follow_link(&crate::commit_links::Target::Url(url));
@@ -4633,6 +4642,16 @@ impl App {
                         .and_then(|app| app.branch_picker())
                 })
         }
+    }
+
+    /// The view this one was followed from, if any.
+    pub(crate) fn followed_from(&self) -> Option<&App> {
+        self.reference_back.as_deref()
+    }
+
+    /// The command line that reopens this followed view, if it has one.
+    pub(crate) fn followed_args(&self) -> Option<&[String]> {
+        self.followed_args.as_deref()
     }
 
     pub fn has_reference_back(&self) -> bool {
@@ -4871,7 +4890,7 @@ impl App {
                             true,
                         )
                     });
-                self.enter_followed(loaded);
+                self.enter_followed(loaded, None);
             }
             Target::Quote(phrase) => {
                 let phrase = phrase.clone();
@@ -4990,7 +5009,7 @@ impl App {
             }
             target
         });
-        self.enter_followed(loaded);
+        self.enter_followed(loaded, None);
         true
     }
 
@@ -5088,7 +5107,7 @@ impl App {
                 Ok(target)
             }
         });
-        self.enter_followed(loaded);
+        self.enter_followed(loaded, Some(command_line("show", args)));
     }
 
     /// Browse the commits of a `base..head` range of full hashes as a Log.
@@ -5098,11 +5117,8 @@ impl App {
             .map(|hash| &hash[..hash.len().min(7)])
             .collect::<Vec<_>>()
             .join("..");
-        let loaded = git::load_log_at(
-            &[range.to_owned(), "--".to_owned()],
-            self.repository.as_ref(),
-        )
-        .and_then(|commits| {
+        let args = [range.to_owned(), "--".to_owned()];
+        let loaded = git::load_log_at(&args, self.repository.as_ref()).and_then(|commits| {
             if commits.is_empty() {
                 return Err(format!("no commits in {label}"));
             }
@@ -5115,7 +5131,7 @@ impl App {
             target.top();
             Ok(target)
         });
-        self.enter_followed(loaded);
+        self.enter_followed(loaded, Some(command_line("log", args)));
     }
 
     fn prepare_followed(&self, target: &mut App) {
@@ -5138,7 +5154,8 @@ impl App {
 
     /// Replace this view with a followed one, keeping it to return to.
     /// Failed loads leave the current view and its return path intact.
-    fn enter_followed(&mut self, loaded: Result<App, String>) {
+    /// `args` is the command line that reopens it, if any.
+    fn enter_followed(&mut self, loaded: Result<App, String>, args: Option<Vec<String>>) {
         let mut target = match loaded {
             Ok(target) => target,
             Err(error) => {
@@ -5147,6 +5164,7 @@ impl App {
             }
         };
         target.blame_date.clone_from(&self.blame_date);
+        target.followed_args = args;
         self.hand_over(&mut target);
         target.rebuild_show_rows();
         let mut origin = std::mem::replace(self, target);
@@ -5322,7 +5340,7 @@ impl App {
                     self.focus_blamed_commit(&mut target);
                     target
                 });
-                self.enter_followed(loaded);
+                self.enter_followed(loaded, None);
             }
             return;
         }
@@ -5344,7 +5362,7 @@ impl App {
                 // Load first so an error leaves the saved drill-down available.
                 load().map(|graph| {
                     let mut review = *saved.remove();
-                    review.enter_followed(Ok(graph));
+                    review.enter_followed(Ok(graph), None);
                     review
                 })
             }
