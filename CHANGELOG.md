@@ -35,6 +35,9 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Fixed
 
+- Hunk headers of C++ `.h` files name their enclosing definitions, rather
+  than falling back to Git's nearest unindented line where C couldn't parse
+  the C++ around them.
 - `F` and `B` work on a collapsed file in Show, and they and `e` open a file
   header at the file's first change.
 - `--reverse` no longer fails with Git's "options '--graph' and '--reverse'
