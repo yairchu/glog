@@ -567,8 +567,8 @@ fn page(command: Command, topic: Option<&str>) -> Page {
             sections: &[("Commits", SHOW), ("Links", LINKS), ("Files", FILE), ("Summaries", SUMMARY), ("Moved code", MOVED_CODE), ("Code statistics", STATS)],
         },
         (Diff, _) => Page {
-            usage: "glog diff [--cached] [--stat] [revision [revision]] [[--] pathspec...]",
-            options: &[&[Opt { usage: "--cached", text: "Show staged changes" }, Opt { usage: "--stat", text: "Start with expandable file summaries" }]],
+            usage: "glog diff [--cached] [--stat] [-UN] [revision [revision]] [[--] pathspec...]",
+            options: &[&[Opt { usage: "--cached", text: "Show staged changes" }, Opt { usage: "--stat", text: "Start with expandable file summaries" }, Opt { usage: "--unified=N", text: "Show N context lines for this diff (short form: -UN)" }]],
             patch_options: true,
             operands: Operands { pattern: false, kinds: &[Kind::Revision, Kind::Path], pathspecs: true },
             sections: &[("Differences", DIFF), ("Summaries", SUMMARY), ("Moved code", MOVED_CODE), ("Code statistics", STATS)],
@@ -870,7 +870,7 @@ mod tests {
         );
         assert_eq!(
             usage("diff HEAD~ --s")[0],
-            "diff [--cached] [--stat] [revision [revision]] [[--] pathspec...]"
+            "diff [--cached] [--stat] [-UN] [revision [revision]] [[--] pathspec...]"
         );
         assert_eq!(usage("stash show ")[0], "stash show [--stat] [stash]");
         // Log is the default command; gh may still become gh search code.

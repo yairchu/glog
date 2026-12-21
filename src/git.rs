@@ -1529,7 +1529,7 @@ pub fn load_diff_app(args: &[String]) -> Result<crate::app::App, String> {
         || revisions.len() > if cached { 1 } else { 2 }
     {
         return Err(
-            "usage: glog diff [--cached] [--stat] [revision [revision]] [[--] pathspec...]"
+            "usage: glog diff [--cached] [--stat] [-UN] [revision [revision]] [[--] pathspec...]"
                 .to_owned(),
         );
     }
@@ -1551,9 +1551,14 @@ pub fn load_diff_app(args: &[String]) -> Result<crate::app::App, String> {
         CommitKind::Staged => pseudo_commit(kind, "index", "Staged changes"),
         _ => pseudo_commit(kind, "diff", &format!("Diff {}", options.join(" "))),
     };
-    if matches!(kind, CommitKind::Comparison { .. }) {
-        entry.diff_args = options;
-    }
+    entry.diff_args = if matches!(kind, CommitKind::Comparison { .. }) {
+        options
+    } else {
+        options
+            .into_iter()
+            .filter(|arg| crate::patch_options::unified_context(arg).is_some())
+            .collect()
+    };
     let paths = args[paths_start..].to_vec();
     let text = show(&entry, &paths)?;
     let mut app = crate::app::App::new(if text.is_empty() {
@@ -1623,7 +1628,12 @@ fn comparison_options(options: &[String]) -> (bool, Vec<&String>) {
     let cached = options.iter().any(|arg| arg == "--cached");
     (
         cached,
-        options.iter().filter(|arg| *arg != "--cached").collect(),
+        options
+            .iter()
+            .filter(|arg| {
+                *arg != "--cached" && crate::patch_options::unified_context(arg).is_none()
+            })
+            .collect(),
     )
 }
 
@@ -1955,11 +1965,12 @@ pub fn show_at(
                 &commit.collaborators.agent_trailers,
             ))
         }
-        CommitKind::Staged => show_diff(
-            &["diff", "--cached", "--color=always", "--no-ext-diff"],
-            paths,
-        ),
-        CommitKind::Unstaged => show_unstaged(paths),
+        CommitKind::Staged => {
+            let mut args = vec!["diff", "--cached", "--color=always", "--no-ext-diff"];
+            args.extend(commit.diff_args.iter().map(String::as_str));
+            show_diff(&args, paths)
+        }
+        CommitKind::Unstaged => show_unstaged(&commit.diff_args, paths),
     }
 }
 
@@ -2056,7 +2067,7 @@ fn show_diff(args: &[&str], paths: &[String]) -> Result<String, String> {
     format_output(output.stdout)
 }
 
-fn show_unstaged(paths: &[String]) -> Result<String, String> {
+fn show_unstaged(options: &[String], paths: &[String]) -> Result<String, String> {
     let output = patch_command()
         .args([
             "diff",
@@ -2065,6 +2076,7 @@ fn show_unstaged(paths: &[String]) -> Result<String, String> {
             "--full-index",
             "--submodule=short",
         ])
+        .args(options)
         .args(DIFF_PREFIX_ARGS)
         .arg("--")
         .args(paths)
@@ -4887,6 +4899,49 @@ pub(crate) mod tests {
                 )))
             )]
         );
+    }
+
+    #[test]
+    fn diff_applies_explicit_context_to_all_comparisons() {
+        let directory = TestDirectory::new();
+        let _guard = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["config", "diff.context", "2"]);
+        for (value, message) in [
+            ("original", "base"),
+            ("committed", "commit"),
+            ("staged", ""),
+        ] {
+            fs::write("file.txt", format!("top\nabove\n{value}\nbelow\nbottom\n")).unwrap();
+            git(&["add", "file.txt"]);
+            if !message.is_empty() {
+                git(&["commit", "-qm", message]);
+            }
+        }
+        fs::write("file.txt", "top\nabove\nunstaged\nbelow\nbottom\n").unwrap();
+        for (operands, changed) in [
+            (&[][..], "+unstaged"),
+            (&["--cached"][..], "+staged"),
+            (&["HEAD~1", "HEAD"][..], "+committed"),
+        ] {
+            for (flags, has_context) in [(&["-U0"][..], false), (&["-U0", "--unified=1"][..], true)]
+            {
+                let args = flags
+                    .iter()
+                    .chain(operands)
+                    .map(|arg| (*arg).to_owned())
+                    .collect::<Vec<_>>();
+                let patch = load_diff_app(&args).unwrap();
+                let text = crate::ansi::plain(&patch.show_text);
+                assert!(text.lines().any(|line| line == changed), "{args:?}: {text}");
+                assert_eq!(
+                    text.lines().any(|line| line == " above"),
+                    has_context,
+                    "{args:?}: {text}"
+                );
+                assert!(patch.diff_sides.as_ref().unwrap().is_ok());
+            }
+        }
     }
 
     #[test]
