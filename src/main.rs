@@ -1057,6 +1057,50 @@ mod tests {
     }
 
     #[test]
+    fn restart_reopens_views_left_with_nothing_to_show() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write("file.txt", "one\n").unwrap();
+        git(&["add", "file.txt"]);
+        git(&["commit", "-qm", "initial"]);
+        git(&["branch", "other"]);
+
+        let args = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        let changes: [(Vec<String>, fn()); 3] = [
+            (args(&["stash"]), || {
+                git(&["stash", "pop", "-q"]);
+            }),
+            (args(&["diff"]), || {
+                git(&["commit", "-qam", "change"]);
+            }),
+            (args(&["branch"]), || {
+                git(&["branch", "-qD", "other"]);
+            }),
+        ];
+        for (launch_args, empty) in changes {
+            std::fs::write("file.txt", "two\n").unwrap();
+            if launch_args == ["stash"] {
+                git(&["stash", "-q"]);
+            }
+            let Ok(Launch::Interactive(app)) =
+                launch(&launch_args, false, None, &git::Cancel::default())
+            else {
+                panic!("{launch_args:?} did not open");
+            };
+            let launched = restart_target(&app);
+            empty();
+            let restart = restart_args(&app, launched, &launch_args, &[]);
+            let reopened = launch(&restart, false, None, &git::Cancel::default());
+            assert!(
+                matches!(reopened, Ok(Launch::Interactive(_))),
+                "{restart:?} did not reopen"
+            );
+        }
+    }
+
+    #[test]
     fn restart_reopens_a_command_from_the_prompt() {
         use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
         use git::tests::{git, CurrentDirGuard, TestDirectory};
