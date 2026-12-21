@@ -4902,6 +4902,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn submodule_replacements_do_not_offer_comparisons() {
+        let directory = TestDirectory::new();
+        let _guard = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        for (repo, digit) in [("old", "1"), ("new", "2")] {
+            let hash = digit.repeat(40);
+            fs::write(
+                ".gitmodules",
+                format!(
+                    "[submodule \"dep\"]\npath = dep\nurl = https://github.com/owner/{repo}.git\n"
+                ),
+            )
+            .unwrap();
+            git(&["add", ".gitmodules"]);
+            git(&[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{hash},dep"),
+            ]);
+            git(&["commit", "-qm", repo]);
+        }
+        let mut app = load_show_app(&["HEAD".into(), "--".into(), "dep".into()]).unwrap();
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.file.is_some())
+            .unwrap();
+        app.toggle_show_file();
+        assert!(app.show_link_menu.is_none());
+        assert_eq!(
+            app.status.as_deref(),
+            Some("Submodule dep is not initialized locally")
+        );
+    }
+
+    #[test]
     fn diff_applies_explicit_context_to_all_comparisons() {
         let directory = TestDirectory::new();
         let _guard = CurrentDirGuard::enter(directory.path());

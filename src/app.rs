@@ -3822,15 +3822,18 @@ impl App {
         let repository = self.scope_repository()?;
         let sides = self.patch_sides(file).ok()?;
         let superproject = git::github_repository_at(Some(&repository));
-        let url = [None, Some(0)].into_iter().find_map(|parent| {
+        let github = |parent| {
             let version = sides.side(parent).ok()?;
             let gitmodules =
                 crate::blame::snapshot_contents(&version, b".gitmodules", &repository, false)
                     .ok()?;
-            git::submodule_url(&gitmodules, &file.path_bytes, superproject.as_deref())
-        })?;
-        let github = crate::pins::github(&url)?;
-        Some(github_comparison(&github, old, new))
+            let url = git::submodule_url(&gitmodules, &file.path_bytes, superproject.as_deref())?;
+            crate::pins::github(&url)
+        };
+        let repository = github(None)?;
+        github(Some(0))?
+            .eq_ignore_ascii_case(&repository)
+            .then(|| github_comparison(&repository, old, new))
     }
 
     /// The pin links underlining the Show row at `index`.
