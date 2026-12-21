@@ -857,13 +857,14 @@ fn run<B: ratatui::backend::Backend>(
             })?;
         }
         if app.focused && !focused {
-            if let Some(version) = installed.update() {
-                app.status = Some(format!(
-                    "glog {version} is installed; type :restart to switch to it"
-                ));
-                app.views.installed = Some(version.to_string());
-                changed = true;
-            }
+            installed.check();
+        }
+        if let Some(version) = installed.poll() {
+            app.status = Some(format!(
+                "glog {version} is installed; type :restart to switch to it"
+            ));
+            app.views.installed = Some(version);
+            changed = true;
         }
         focused = app.focused;
         if app.mode == app::Mode::Status && status_recheck.due(app.focused, Instant::now()) {
