@@ -226,7 +226,7 @@ impl PagerView for View {
             .map(|index| {
                 let mut line = ansi::normalized_line(&self.lines[index]);
                 if index == self.cursor {
-                    line.style = line.style.bg(crate::ui::DARK_GRAY_BACKGROUND);
+                    line.style = line.style.bg(crate::ui::dark_gray_background());
                 }
                 if let Some(query) = query {
                     line = crate::ui::highlight_matches(line, query, current == Some(index));
@@ -248,7 +248,7 @@ impl PagerView for View {
             for x in area.x..area.right() {
                 let cell = &mut frame.buffer_mut()[(x, y)];
                 if cell.bg == Color::Reset {
-                    cell.bg = crate::ui::DARK_GRAY_BACKGROUND;
+                    cell.bg = crate::ui::dark_gray_background();
                 }
             }
         }

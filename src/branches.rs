@@ -1196,8 +1196,8 @@ mod tests {
         assert_eq!(app.visible_log_rows, [Some(0), Some(1), Some(1), Some(2)]);
         let y = app.log_row_origin;
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(0, y + 1)].bg, crate::ui::DARK_GRAY_BACKGROUND);
-        assert_eq!(buffer[(0, y + 2)].bg, crate::ui::DARK_GRAY_BACKGROUND);
+        assert_eq!(buffer[(0, y + 1)].bg, crate::ui::dark_gray_background());
+        assert_eq!(buffer[(0, y + 2)].bg, crate::ui::dark_gray_background());
         assert_eq!(buffer[(0, y + 3)].bg, Color::Reset);
     }
 
