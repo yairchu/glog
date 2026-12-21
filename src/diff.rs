@@ -66,7 +66,7 @@ pub fn file_sections(text: &str) -> Vec<FileSection> {
                 .collect();
             let lazy_untracked_path = visible.iter().find_map(|line| {
                 line.strip_prefix("glog-lazy-untracked:")
-                    .and_then(hex_decode)
+                    .and_then(crate::git::hex_decode)
             });
             let path_bytes = lazy_untracked_path
                 .clone()
@@ -263,17 +263,6 @@ fn submodule_change(lines: &[String]) -> Option<(String, String)> {
         }
     }
     Some((old.to_owned(), new.to_owned()))
-}
-
-fn hex_decode(hex: &str) -> Option<Vec<u8>> {
-    if !hex.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..hex.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()
 }
 
 fn diff_path(lines: &[String]) -> Option<Vec<u8>> {

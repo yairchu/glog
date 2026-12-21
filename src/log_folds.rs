@@ -1113,8 +1113,7 @@ impl Folds {
         self.reflog.is_none()
             && !self.stands_in(index)
             && (self.merge_filtered(commit)
-                || (self.view.graph.branch_points.get(index) != Some(&true)
-                    && self.type_filtered(commit)))
+                || (!self.view.graph.branch_point(index) && self.type_filtered(commit)))
     }
 
     /// A shown folded merge stands in for its hidden side history and is
@@ -1148,18 +1147,23 @@ impl Folds {
         {
             return None;
         }
-        // The merged commits are those its side parents reach before the
-        // branch points where the side history forks off, as from where it
-        // started; those stay shown anyway.
-        let mut todo: Vec<_> = (graph.parents[merge].iter())
+        // Stop where another part of the graph also reaches the side history.
+        // A junction belongs to this merge if every incoming edge is one of
+        // its side edges or comes from a commit already reached through them.
+        let mut todo: Vec<_> = graph.parents[merge]
+            .iter()
             .filter(|(_, side)| *side)
             .map(|&(parent, _)| parent)
             .collect();
-        let mut visited = HashSet::new();
+        let mut side_edges = HashMap::new();
         let mut kind = None;
         while let Some(node) = todo.pop() {
-            if graph.branch_points[node] || !visited.insert(node) {
-                continue;
+            if graph.branch_point(node) {
+                let reached = side_edges.entry(node).or_insert(0);
+                *reached += 1;
+                if *reached < graph.child_counts[node] {
+                    continue;
+                }
             }
             if node < graph.rows {
                 if !hidden[node] {
@@ -1286,7 +1290,7 @@ impl Folds {
             if node < graph.rows
                 && hidden[node]
                 && !merge_filtered[node]
-                && graph.branch_points[node]
+                && graph.branch_point(node)
                 && lanes > 1
             {
                 hidden[node] = false;
@@ -1452,7 +1456,7 @@ struct Graph {
     order: Vec<usize>,
     tips: Vec<bool>,
     // Nodes with multiple children anchor the points where history forks.
-    branch_points: Vec<bool>,
+    child_counts: Vec<usize>,
     // The first row with a parent that is neither loaded nor known to be
     // irrelevant. Omitted commits may connect it to any row below it.
     unknown_below: Option<usize>,
@@ -1536,7 +1540,7 @@ impl Graph {
         for &(parent, _) in parents.iter().flatten() {
             incoming[parent] += 1;
         }
-        let branch_points = incoming.iter().map(|&children| children > 1).collect();
+        let child_counts = incoming.clone();
         let mut todo: Vec<_> = (0..nodes).filter(|&n| incoming[n] == 0).collect();
         let mut order = Vec::with_capacity(nodes);
         while let Some(node) = todo.pop() {
@@ -1554,7 +1558,7 @@ impl Graph {
             parents,
             order,
             tips,
-            branch_points,
+            child_counts,
             unknown_below,
             open_from,
         }
@@ -1658,6 +1662,10 @@ impl Graph {
         self.index.get(hash).is_some_and(|&merge| {
             (self.parents[merge].iter()).any(|&(parent, side)| side && parent < self.rows)
         })
+    }
+
+    fn branch_point(&self, node: usize) -> bool {
+        self.child_counts.get(node).is_some_and(|&count| count > 1)
     }
 
     /// Whether a merge brought in any row: one its side parents reach but
@@ -3144,6 +3152,32 @@ mod tests {
         folds.toggle_type(Some("refactor"), &commits).unwrap();
         folds.toggle(0, &commits).unwrap();
         assert_eq!(shown(&folds, &commits), ["merge", "main", "base"]);
+    }
+
+    #[test]
+    fn type_filter_counts_junctions_shared_only_by_merged_branches() {
+        let mut commits = vec![
+            commit("merge", &["main", "left", "right"]),
+            commit("left", &["side-base"]),
+            commit("right", &["side-base"]),
+            commit("side-base", &["base"]),
+            commit("main", &["base"]),
+            commit("base", &[]),
+        ];
+        commits[0].subject = "Merge branches".into();
+        commits[1].subject = "test: left".into();
+        commits[2].subject = "test: right".into();
+        commits[3].subject = "feat: shared side change".into();
+        let mut folds = folds_with(None);
+        folds.refresh(&commits).unwrap();
+        folds.toggle_type(Some("test"), &commits).unwrap();
+        assert_eq!(
+            shown(&folds, &commits),
+            ["merge", "side-base", "main", "base"]
+        );
+
+        folds.toggle_type(Some("feat"), &commits).unwrap();
+        assert_eq!(shown(&folds, &commits), ["main", "base"]);
     }
 
     #[test]

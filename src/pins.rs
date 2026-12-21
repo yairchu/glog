@@ -6,7 +6,7 @@
 //! only the dependency entries matter, and their exact text positions are
 //! what callers need.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pin {
@@ -79,8 +79,12 @@ pub fn pins(path: &str, text: &str) -> Vec<Pin> {
 }
 
 /// The pins of `path` whose revision differs between its `old` and `new`
-/// contents. Pins pair up by repository and name, in order.
+/// contents. Named pins pair by repository and name, in order.
 pub fn changes(path: &str, old: &str, new: &str) -> Vec<Change> {
+    let (old, new) = (pins(path, old), pins(path, new));
+    if matches!(format(path), Some(Format::Stack)) {
+        return stack_changes(old, new);
+    }
     let key = |pin: &Pin| {
         (
             repository_key(&pin.repository),
@@ -88,9 +92,8 @@ pub fn changes(path: &str, old: &str, new: &str) -> Vec<Change> {
             pin.table.clone(),
         )
     };
-    let mut old: Vec<_> = pins(path, old).into_iter().map(Some).collect();
-    pins(path, new)
-        .into_iter()
+    let mut old: Vec<_> = old.into_iter().map(Some).collect();
+    new.into_iter()
         .filter_map(|new| {
             let wanted = key(&new);
             let old = old
@@ -100,6 +103,45 @@ pub fn changes(path: &str, old: &str, new: &str) -> Vec<Change> {
             (old.revision != new.revision).then_some(Change { old, new })
         })
         .collect()
+}
+
+/// Stack entries can share a repository without a package name. Pair
+/// unchanged revisions first, then compare only a single remaining pair.
+fn stack_changes(old: Vec<Pin>, new: Vec<Pin>) -> Vec<Change> {
+    let mut repositories = HashMap::<_, (Vec<Pin>, Vec<Pin>)>::new();
+    for pin in old {
+        repositories
+            .entry(repository_key(&pin.repository))
+            .or_default()
+            .0
+            .push(pin);
+    }
+    for pin in new {
+        repositories
+            .entry(repository_key(&pin.repository))
+            .or_default()
+            .1
+            .push(pin);
+    }
+
+    let mut changes = Vec::new();
+    for (mut old, mut new) in repositories.into_values() {
+        new.retain(|pin| {
+            let Some(index) = old.iter().position(|old| old.revision == pin.revision) else {
+                return true;
+            };
+            old.swap_remove(index);
+            false
+        });
+        if old.len() == 1 && new.len() == 1 {
+            changes.push(Change {
+                old: old.remove(0),
+                new: new.remove(0),
+            });
+        }
+    }
+    changes.sort_by_key(|change| (change.new.line, change.new.columns.start));
+    changes
 }
 
 fn repository_key(repository: &str) -> String {
@@ -892,6 +934,49 @@ source = \"registry+https://github.com/rust-lang/crates.io-index\"
             (&*changes[0].old.revision, &*changes[0].new.revision),
             (OLD, NEW)
         );
+    }
+
+    #[test]
+    fn stack_comparisons_skip_insertions_and_ambiguous_replacements() {
+        let stack = |entries: &[(&str, &str)]| {
+            let mut text = "extra-deps:\n".to_owned();
+            for (revision, subdir) in entries {
+                text.push_str(&format!(
+                    "- git: https://github.com/a/one\n  commit: {revision}\n  subdirs: [{subdir}]\n"
+                ));
+            }
+            text
+        };
+        for (old, new, expected) in [
+            (
+                &[("v1", "core")][..],
+                &[("v2", "extra"), ("v1", "core")][..],
+                &[][..],
+            ),
+            (&[("v2", "extra"), ("v1", "core")], &[("v1", "core")], &[]),
+            (
+                &[("v1", "core"), ("v2", "extra")],
+                &[("v2", "extra"), ("v1", "core")],
+                &[],
+            ),
+            (
+                &[("v1", "core"), ("v2", "extra")],
+                &[("v2", "extra"), ("v3", "core")],
+                &[("v1", "v3")],
+            ),
+            (
+                &[("v1", "core"), ("v2", "extra")],
+                &[("v3", "other"), ("v4", "more")],
+                &[],
+            ),
+        ] {
+            let changes = changes("stack.yaml", &stack(old), &stack(new));
+            let pairs: Vec<_> = changes
+                .iter()
+                .map(|change| (change.old.revision.as_str(), change.new.revision.as_str()))
+                .collect();
+            assert_eq!(pairs, expected, "{old:?} -> {new:?}");
+        }
     }
 
     #[test]

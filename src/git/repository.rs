@@ -44,15 +44,20 @@ impl Repository {
         }
         // Git terminates its raw repository path with exactly one newline.
         let directory = raw_path(output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout));
-        Ok(Self { directory, bare })
+        Ok(Self::from_location(directory, bare))
     }
 
     /// The repository checked out at `root`, such as a submodule.
     pub(crate) fn checked_out(root: PathBuf) -> Self {
-        Self {
-            directory: root,
-            bare: false,
-        }
+        Self::from_location(root, false)
+    }
+
+    pub(crate) fn from_location(directory: PathBuf, bare: bool) -> Self {
+        Self { directory, bare }
+    }
+
+    pub(crate) fn is_bare(&self) -> bool {
+        self.bare
     }
 
     pub(crate) fn directory(&self) -> &Path {

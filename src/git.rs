@@ -167,11 +167,8 @@ impl Traversal {
     fn parse(user_args: &[String]) -> (Self, Option<usize>) {
         let mut traversal = Self::default();
         let mut reverse = None;
-        let mut args = user_args.iter().enumerate();
+        let mut args = user_args[..options_end(user_args)].iter().enumerate();
         while let Some((index, arg)) = args.next() {
-            if arg == "--" {
-                break;
-            }
             if crate::log_format::takes_pattern(arg) {
                 args.next();
                 continue;
@@ -1069,12 +1066,16 @@ fn log_probe(global: &[&str], options: &[&str], args: &[String]) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+pub(crate) fn is_options_end(arg: &str) -> bool {
+    matches!(arg, "--" | "--end-of-options")
+}
+
 /// Where Git stops reading options in Log arguments: at `--` or
 /// `--end-of-options`, but not at a search pattern that looks like the latter.
 fn options_end(args: &[String]) -> usize {
     let mut index = 0;
     while let Some(arg) = args.get(index) {
-        if arg == "--" || arg == "--end-of-options" {
+        if is_options_end(arg) {
             return index;
         }
         index += if crate::log_format::takes_pattern(arg) {
@@ -2327,7 +2328,18 @@ fn git_quote_path(path: &[u8]) -> String {
     quoted
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_decode(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()
+}
+
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -4810,6 +4822,15 @@ pub(crate) mod tests {
         git(&["commit", "-qam", "bump"]);
         let mut app = load_show_app(&["HEAD".into()]).unwrap();
         app.resolve_pins(0..app.show_rows.len());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.resolving_pins() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "pin links did not arrive"
+            );
+            app.poll_pins();
+            std::thread::yield_now();
+        }
         let url = format!("https://github.com/owner/dep/compare/{old}...{new}");
         for (marker, revision) in [("-", &old), ("+", &new)] {
             let index = app
@@ -7195,6 +7216,39 @@ pub(crate) mod tests {
         app.watch = true;
         app.set_watch_source(WatchSource::log(Vec::new()), Some(Err("broken".into())));
         assert_eq!(app.status.as_deref(), Some("Watch refresh failed: broken"));
+    }
+
+    #[test]
+    fn reverse_does_not_consume_arguments_after_end_of_options() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        for subject in ["older --end-of-options", "newer --end-of-options"] {
+            git(&["commit", "-q", "--allow-empty", "-m", subject]);
+        }
+
+        let invalid = ["--end-of-options", "--reverse"].map(str::to_owned);
+        assert!(
+            load_log(&invalid).is_err(),
+            "Git must see the trailing --reverse"
+        );
+
+        for valid in [
+            &["--reverse", "--end-of-options", "HEAD"][..],
+            &["--grep", "--end-of-options", "--reverse"],
+        ] {
+            let args: Vec<_> = valid.iter().map(|arg| (*arg).to_owned()).collect();
+            let commits = load_log(&args).unwrap();
+            let subjects: Vec<_> = commits
+                .iter()
+                .map(|commit| commit.subject.as_str())
+                .collect();
+            assert_eq!(
+                subjects,
+                ["older --end-of-options", "newer --end-of-options"],
+                "{valid:?}"
+            );
+        }
     }
 
     #[test]

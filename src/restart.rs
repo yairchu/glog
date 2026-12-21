@@ -3,6 +3,7 @@ use std::{
     fs,
     path::PathBuf,
     process::{Command, ExitCode},
+    sync::mpsc,
     time::SystemTime,
 };
 
@@ -12,29 +13,56 @@ pub struct Installed {
     /// the running executable as deleted rather than by this path.
     path: Option<PathBuf>,
     modified: Option<SystemTime>,
+    /// The version check of a replaced executable, which runs it.
+    probe: Option<mpsc::Receiver<Option<(SystemTime, String)>>>,
 }
 
 impl Installed {
     pub fn current() -> Self {
         let path = invoked().or_else(|| std::env::current_exe().ok());
         let modified = path.as_deref().and_then(modified);
-        Self { path, modified }
+        Self {
+            path,
+            modified,
+            probe: None,
+        }
     }
 
-    /// The version installed in place of the running one since startup or
-    /// the last call that returned one.
-    pub fn update(&mut self) -> Option<String> {
-        let path = self.path.as_deref()?;
-        let modified = modified(path).filter(|time| Some(*time) != self.modified)?;
-        // Running it also confirms that the install has finished writing it.
-        let output = Command::new(path).arg("--version").output().ok()?;
-        let version = String::from_utf8(output.stdout).ok()?;
-        let version = version.trim().strip_prefix("glog ")?;
-        if !output.status.success() || version.is_empty() {
-            return None;
+    /// Start checking whether another version was installed in place of
+    /// the running one since startup or the last version [`Self::poll`]
+    /// returned. Running it may take any time, so it runs in the background.
+    pub fn check(&mut self) {
+        if self.probe.is_some() {
+            return;
         }
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let Some(modified) = modified(&path).filter(|time| Some(*time) != self.modified) else {
+            return;
+        };
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(version(&path).map(|version| (modified, version)));
+        });
+        self.probe = Some(receiver);
+    }
+
+    /// The newly installed version, once a check finds one.
+    pub fn poll(&mut self) -> Option<String> {
+        let (modified, version) = match self.probe.as_ref()?.try_recv() {
+            Ok(found) => {
+                self.probe = None;
+                found?
+            }
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.probe = None;
+                return None;
+            }
+        };
         self.modified = Some(modified);
-        Some(version.to_owned())
+        Some(version)
     }
 
     /// Replace this process with the installed glog, which has the same
@@ -62,6 +90,15 @@ impl Installed {
         eprintln!("glog: could not restart {}: {error}", path.display());
         ExitCode::FAILURE
     }
+}
+
+/// The version of the glog at `path`. Running it also confirms that the
+/// install has finished writing it.
+fn version(path: &std::path::Path) -> Option<String> {
+    let output = Command::new(path).arg("--version").output().ok()?;
+    let version = String::from_utf8(output.stdout).ok()?;
+    let version = version.trim().strip_prefix("glog ")?;
+    (output.status.success() && !version.is_empty()).then(|| version.to_owned())
 }
 
 /// The path glog was started by, if it leads to the running executable.
