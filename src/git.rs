@@ -167,11 +167,8 @@ impl Traversal {
     fn parse(user_args: &[String]) -> (Self, Option<usize>) {
         let mut traversal = Self::default();
         let mut reverse = None;
-        let mut args = user_args.iter().enumerate();
+        let mut args = user_args[..options_end(user_args)].iter().enumerate();
         while let Some((index, arg)) = args.next() {
-            if arg == "--" {
-                break;
-            }
             if crate::log_format::takes_pattern(arg) {
                 args.next();
                 continue;
