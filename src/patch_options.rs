@@ -130,7 +130,7 @@ pub fn session_args() -> Vec<String> {
     let color_moved_ws = options
         .and_then(|options| options.color_moved_ws.as_deref())
         .map(|whitespace| format!("--color-moved-ws={whitespace}"));
-    let context = context().map(|lines| format!("--context={lines}"));
+    let context = session_context().map(|lines| format!("--context={lines}"));
     [color_moved, color_moved_ws, context]
         .into_iter()
         .flatten()
@@ -164,7 +164,7 @@ pub fn apply(command: &mut Command, directory: Option<&Path>) {
         });
     apply_mode(command, mode);
     // Options such as -U0 still take precedence over this configuration.
-    if let Some(lines) = context() {
+    if let Some(lines) = session_context() {
         command.args(["-c", &format!("diff.context={lines}")]);
     }
     if let Some(whitespace) = SESSION_OPTIONS
@@ -178,7 +178,8 @@ pub fn apply(command: &mut Command, directory: Option<&Path>) {
 /// Context lines chosen during this session; None keeps Git's setting.
 static CONTEXT: Mutex<Option<u32>> = Mutex::new(None);
 
-fn context() -> Option<u32> {
+/// The context lines chosen during this session, if any.
+pub fn session_context() -> Option<u32> {
     *CONTEXT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -187,7 +188,7 @@ fn context() -> Option<u32> {
 /// The context lines patches show without their own `-U`: the session's or
 /// else the repository's `diff.context`.
 pub fn effective_context(directory: Option<&Path>) -> u32 {
-    context().unwrap_or_else(|| configured_context(directory))
+    session_context().unwrap_or_else(|| configured_context(directory))
 }
 
 /// Grow or shrink patch context from the patch's own `-U` option, given as

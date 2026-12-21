@@ -461,6 +461,8 @@ struct PendingMessageLink {
 struct CachedShow {
     text: String,
     links: Option<HashMap<usize, Vec<crate::commit_links::Link>>>,
+    /// The session's context lines when the text loaded.
+    context: Option<u32>,
 }
 
 /// A fixup row's link to the commit it names, by Log row index.
@@ -559,6 +561,9 @@ pub struct App {
     // rows cannot accidentally inherit a continuation.
     show_continuation: (usize, usize),
     pub show_text: String,
+    /// The session's context lines when `show_text` loaded, to reload it
+    /// once they change.
+    show_context: Option<u32>,
     pub show_links: HashMap<usize, Vec<crate::commit_links::Link>>,
     pub show_message_styles: HashMap<usize, crate::message_format::Ranges>,
     pub visible_show_links: Vec<(ratatui::layout::Rect, crate::commit_links::Target)>,
@@ -727,6 +732,7 @@ impl App {
             show_cursor: 0,
             show_continuation: (0, 0),
             show_text: String::new(),
+            show_context: None,
             show_links: HashMap::new(),
             show_message_styles: HashMap::new(),
             visible_show_links: Vec::new(),
@@ -2335,9 +2341,14 @@ impl App {
             return;
         };
         if commit.kind == CommitKind::Revision {
-            if let Some(cached) = self.cache.get(&commit.show_cache_key()) {
+            if let Some(cached) = self
+                .cache
+                .get(&commit.show_cache_key())
+                .filter(|cached| cached.context == crate::patch_options::session_context())
+            {
                 let changed = self.show_text != cached.text;
                 self.show_text = cached.text.clone();
+                self.show_context = cached.context;
                 if changed {
                     self.show_pan.offset = 0;
                     self.reset_show_folds();
@@ -2352,6 +2363,7 @@ impl App {
         self.show_offset = 0;
         self.show_cursor = 0;
         self.show_pan.offset = 0;
+        self.show_context = crate::patch_options::session_context();
         match git::show_at(&commit, &self.show_paths, self.repository.as_ref()) {
             Ok(text) => {
                 self.show_text = text.clone();
@@ -3045,6 +3057,15 @@ impl App {
             let commit = &mut self.commits[self.selected];
             commit.diff_args = crate::patch_options::with_context(&commit.diff_args, lines);
         }
+        self.reload_show_context();
+        if self.status.is_none() {
+            self.status = Some(format!("{lines} context lines"));
+        }
+    }
+
+    /// Reload a Show whose patches have other than the session's context
+    /// lines, keeping folds and the cursor on the same file line.
+    fn reload_show_context(&mut self) {
         let anchor = match self.cursor_file(self.show_cursor) {
             Some(CursorFile::Own { file, line }) => {
                 let position = crate::hunk::position(&self.file_patch(file), line);
@@ -3090,9 +3111,6 @@ impl App {
             .unwrap_or(old_cursor.min(self.show_rows.len().saturating_sub(1)));
         self.show_scroll =
             Some(screen_position.map_or(ShowScroll::Cursor, ShowScroll::PreserveCursorPosition));
-        if self.status.is_none() {
-            self.status = Some(format!("{lines} context lines"));
-        }
     }
 
     /// The row of `key`'s patch nearest to result line `line`, or its first row.
@@ -5179,6 +5197,7 @@ impl App {
                     CachedShow {
                         text: origin.show_text.clone(),
                         links: Some(origin.show_links.clone()),
+                        context: origin.show_context,
                     },
                 );
             }
@@ -5222,6 +5241,16 @@ impl App {
         view.set_blame_wrap(self.blame_wrap.enabled);
         view.views = std::mem::take(&mut self.views);
         self.transfer_terminal(view);
+        // Patches loaded before context lines were adjusted elsewhere.
+        if view.mode == Mode::Show
+            && view.show_context != crate::patch_options::session_context()
+            && view
+                .commits
+                .get(view.selected)
+                .is_some_and(|commit| commit.kind != CommitKind::WorkingTree)
+        {
+            view.reload_show_context();
+        }
     }
 
     fn transfer_terminal(&mut self, view: &mut App) {
@@ -5411,7 +5440,14 @@ impl App {
             }
         }
         self.cache_order.push_back(key.clone());
-        self.cache.insert(key, CachedShow { text, links: None });
+        self.cache.insert(
+            key,
+            CachedShow {
+                text,
+                links: None,
+                context: crate::patch_options::session_context(),
+            },
+        );
     }
 
     pub fn load_histories(&mut self) {

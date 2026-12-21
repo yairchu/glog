@@ -1452,4 +1452,56 @@ mod tests {
         assert!(app.status.is_some());
         assert!(!app.quit);
     }
+
+    #[test]
+    fn saved_views_show_adjusted_context_on_return() {
+        struct ResetContext;
+        impl Drop for ResetContext {
+            fn drop(&mut self) {
+                crate::patch_options::reset_context();
+            }
+        }
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        let _context = ResetContext;
+        repository();
+        let lines = |changed| {
+            (1..=20)
+                .map(|line| format!("{line}{}\n", if line == changed { " changed" } else { "" }))
+                .collect::<String>()
+        };
+        fs::write("file.txt", lines(0)).unwrap();
+        git(&["commit", "-qam", "lines"]);
+        fs::write("file.txt", lines(10)).unwrap();
+        git(&["commit", "-qam", "change"]);
+        let mut app = crate::prompt_command("log", None, &crate::git::Cancel::default()).unwrap();
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Show);
+        let shows_line = |app: &mut App, line: &str| {
+            app.ensure_show_rows();
+            app.show_rows
+                .iter()
+                .any(|row| crate::ansi::plain(&row.text) == format!(" {line}"))
+        };
+        assert!(!shows_line(&mut app, "2"));
+        press(&mut app, KeyCode::Char(':'));
+        for c in "show".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        while app.loading_command() {
+            app.poll_command();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(app.mode, Mode::Show);
+        for _ in 0..5 {
+            press(&mut app, KeyCode::Char('+'));
+        }
+        assert!(shows_line(&mut app, "2"));
+        while app.views.in_command() {
+            press(&mut app, KeyCode::Esc);
+        }
+        assert_eq!(app.mode, Mode::Show);
+        assert!(shows_line(&mut app, "2"));
+    }
 }
