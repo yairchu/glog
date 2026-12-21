@@ -198,6 +198,7 @@ fn launch(
     inherited_blame_date: Option<&str>,
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
+    let (args, resume_show) = split_restart_show(args);
     if let Some((settings, link)) = github_link_args(args) {
         let link = link?;
         initialize_session(settings, startup)?;
@@ -299,6 +300,15 @@ fn launch(
 
     if command == Command::Log {
         app.log_format = log_format;
+        if let Some(index) = resume_show.and_then(|hash| {
+            app.commits
+                .iter()
+                .position(|commit| commit.kind == git::CommitKind::Revision && commit.hash == hash)
+        }) {
+            app.log_folds.reveal(index, &app.commits);
+            app.selected = index;
+            app.switch_mode();
+        }
     }
     app.watch = watch;
     if let Some(source) = watch_source {
@@ -338,6 +348,18 @@ fn restart_target(app: &App) -> (views::View, bool) {
     )
 }
 
+const RESTART_SHOW: &str = "--restart-show=";
+
+/// Split the internal restart argument from the original command line.
+fn split_restart_show(args: &[String]) -> (&[String], Option<&str>) {
+    match args.split_first() {
+        Some((first, rest)) if first.starts_with(RESTART_SHOW) => {
+            (rest, first.strip_prefix(RESTART_SHOW))
+        }
+        _ => (args, None),
+    }
+}
+
 /// The command line that reopens the active view with this session's
 /// options: the launch command for the view it opened, including typed
 /// commands, which work differently on the command line.
@@ -366,18 +388,28 @@ fn restart_args(
         reopened = defaults.iter().map(|&arg| arg.to_owned()).collect();
         &reopened
     };
-    if parse_command(args).0.has_literal_operands() {
+    let (args, _) = split_restart_show(args);
+    let command = parse_command(args).0;
+    if command.has_literal_operands() {
         return args.to_vec();
     }
     // + and - rewrite the shown commit's own -U when it has one.
-    let shown = app
-        .commits
-        .get(app.selected)
-        .and_then(|commit| patch_options::explicit_context(&commit.diff_args));
-    match shown {
+    let selected = app.commits.get(app.selected);
+    let shown = selected.and_then(|commit| patch_options::explicit_context(&commit.diff_args));
+    let mut restarted = match shown {
         Some(lines) => with_session_args(&patch_options::with_context(args, lines), session),
         None => with_session_args(args, session),
+    };
+    // Keep the Log command so leaving Show returns to the same history.
+    if let Some(commit) = selected.filter(|commit| {
+        app.mode == app::Mode::Show
+            && command == Command::Log
+            && commit.kind == git::CommitKind::Revision
+            && github_link_args(args).is_none()
+    }) {
+        restarted.insert(0, format!("{RESTART_SHOW}{}", commit.hash));
     }
+    restarted
 }
 
 /// A command line with its session flags replaced by `session`, which
