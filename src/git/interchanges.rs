@@ -293,11 +293,16 @@ impl Request {
         let listing = String::from_utf8_lossy(&output.stdout).into_owned();
         let refs: Vec<_> = listing.lines().filter_map(BranchRef::parse).collect();
         let branch_tips: HashSet<_> = refs.iter().map(|branch| branch.hash.clone()).collect();
-        // The bases follow from the anchor and branch refs alone.
+        // The bases follow from the anchor and branch refs alone, and the
+        // forks also from which branch tips are displayed.
         if let Some(previous) = &self.previous {
             if previous.anchor == anchor
                 && previous.refs == listing
                 && self.wanted.is_subset(&previous.wanted)
+                && previous
+                    .wanted
+                    .difference(&self.wanted)
+                    .all(|hash| !branch_tips.contains(hash))
             {
                 return Some(previous.clone());
             }
@@ -827,6 +832,34 @@ mod tests {
         app.open_fork(&fork);
         let subjects: Vec<_> = app.commits.iter().map(|c| c.subject.as_str()).collect();
         assert_eq!(subjects, ["feat-y work"]);
+    }
+
+    #[test]
+    fn reused_bases_name_tips_no_longer_displayed() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "--allow-empty", "-qm", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-qb", "feat"]);
+        git(&["commit", "--allow-empty", "-qm", "feat work"]);
+        let feat = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "main"]);
+        git(&["commit", "--allow-empty", "-qm", "main tip"]);
+        let args = ["main".to_owned(), "feat".to_owned()];
+        let cancel = crate::git::Cancel::default();
+        let names = |bases: &super::Bases| {
+            bases.forks.get(&base).map_or_else(Vec::new, |forks| {
+                forks.iter().map(|fork| fork.name.clone()).collect()
+            })
+        };
+        // The displayed tip stays in the history.
+        let displayed = request(&args).bases(&cancel).unwrap();
+        assert!(names(&displayed).is_empty());
+        let mut hidden = request(&args);
+        hidden.wanted.remove(&feat);
+        hidden.previous = Some(displayed);
+        assert_eq!(names(&hidden.bases(&cancel).unwrap()), ["feat"]);
     }
 
     #[test]
