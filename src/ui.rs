@@ -36,7 +36,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Show => 1,
         Mode::Status => 1,
     };
-    let header_style = Style::default().fg(Color::White).bg(DARK_GRAY_BACKGROUND);
+    let header_style = Style::default().fg(Color::White).bg(dark_gray_background());
     let detail = if app.mode == Mode::Status
         || app
             .commits
@@ -1416,7 +1416,7 @@ fn draw_type_controls(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         let rect = Rect::new(x, area.y, width, 1);
         frame.render_widget(
-            Paragraph::new(label).style(Style::default().bg(DARK_GRAY_BACKGROUND).fg(
+            Paragraph::new(label).style(Style::default().bg(dark_gray_background()).fg(
                 if clickable {
                     Color::LightBlue
                 } else {
@@ -1549,7 +1549,7 @@ fn draw_bisect_log(frame: &mut Frame, app: &mut App, area: Rect) {
             }
             if index == selected {
                 line.style = Style::default()
-                    .bg(DARK_GRAY_BACKGROUND)
+                    .bg(dark_gray_background())
                     .add_modifier(Modifier::BOLD);
             }
         }
@@ -1765,7 +1765,7 @@ fn draw_wrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
             for x in area.x..area.right() {
                 let cell = &mut frame.buffer_mut()[(x, cursor_y)];
                 if cell.bg == Color::Reset {
-                    cell.bg = DARK_GRAY_BACKGROUND;
+                    cell.bg = dark_gray_background();
                 }
                 cell.modifier.insert(Modifier::BOLD);
             }
@@ -1829,7 +1829,7 @@ fn draw_unwrapped_blame(frame: &mut Frame, app: &mut App, area: Rect) {
         widest = widest.max(body.width());
         if index == selected {
             let selection = Style::default()
-                .bg(DARK_GRAY_BACKGROUND)
+                .bg(dark_gray_background())
                 .add_modifier(Modifier::BOLD);
             gutter.style = selection;
             body.style = selection;
@@ -2115,7 +2115,7 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
             }
             if owner == Some(app.selected) {
                 line.style = Style::default()
-                    .bg(DARK_GRAY_BACKGROUND)
+                    .bg(dark_gray_background())
                     .add_modifier(Modifier::BOLD);
             }
             lines.push(line);
@@ -2231,7 +2231,7 @@ fn draw_file_filters(
     let width = Span::raw(label).width().min(usize::from(area.width)) as u16;
     let button = Rect::new(area.x, area.y, width, area.height.min(1));
     frame.render_widget(
-        Paragraph::new(label).style(Style::default().fg(Color::Cyan).bg(DARK_GRAY_BACKGROUND)),
+        Paragraph::new(label).style(Style::default().fg(Color::Cyan).bg(dark_gray_background())),
         button,
     );
     app.code_stats_button = Some(button);
@@ -2241,7 +2241,7 @@ fn draw_file_filters(
     let width = Span::raw(&label).width().min(usize::from(area.width)) as u16;
     let button = Rect::new(area.x, area.y, width, area.height.min(1));
     frame.render_widget(
-        Paragraph::new(label).style(Style::default().fg(Color::Cyan).bg(DARK_GRAY_BACKGROUND)),
+        Paragraph::new(label).style(Style::default().fg(Color::Cyan).bg(dark_gray_background())),
         button,
     );
     app.stat_unit_button = Some(button);
@@ -2282,7 +2282,7 @@ fn draw_file_filters(
             Style::default().fg(Color::Cyan)
         };
         frame.render_widget(
-            Paragraph::new(label).style(style.bg(DARK_GRAY_BACKGROUND)),
+            Paragraph::new(label).style(style.bg(dark_gray_background())),
             rect,
         );
         app.file_filter_buttons.push((rect, category));
@@ -2389,7 +2389,7 @@ fn draw_show(frame: &mut Frame, app: &mut App, area: Rect) {
     let cursor_background = cursor_line
         .as_ref()
         .map(|(_, background)| *background)
-        .unwrap_or(DARK_GRAY_BACKGROUND);
+        .unwrap_or(dark_gray_background());
     let cursor_line = cursor_line.map(|(line, _)| line);
     let cursor_start = app.show_row_starts[app.show_cursor.min(rows)];
     let cursor_end = app
@@ -2677,7 +2677,7 @@ fn styled_show_line(app: &App, index: usize, selected: bool) -> Line<'static> {
             .add_modifier(Modifier::BOLD);
     }
     if selected {
-        line.style = line.style.bg(DARK_GRAY_BACKGROUND);
+        line.style = line.style.bg(dark_gray_background());
         if row.folded {
             line.style = line.style.fg(Color::LightYellow);
         }
@@ -2708,7 +2708,7 @@ fn drawn_show_line(app: &App, index: usize, selected: bool) -> (Line<'static>, C
         .spans
         .last()
         .and_then(|span| span.style.bg)
-        .unwrap_or(DARK_GRAY_BACKGROUND);
+        .unwrap_or(dark_gray_background());
     if let Some(query) = &app.search {
         if let Some(offset) = app.show_search_offset(index, query) {
             let current = app.search_match == Some((Mode::Show, index));
@@ -2864,11 +2864,45 @@ fn wrapped_range_rows(
 /// Selection, cursor and bar backgrounds. Themes may set ANSI bright black,
 /// `Color::DarkGray`, as light as their default text, which then vanishes on
 /// it; the 256-colour grey ramp is rarely remapped.
-pub(crate) const DARK_GRAY_BACKGROUND: Color = Color::Indexed(238);
+pub(crate) fn dark_gray_background() -> Color {
+    static BACKGROUND: std::sync::OnceLock<Color> = std::sync::OnceLock::new();
+    *BACKGROUND.get_or_init(|| {
+        highlight_background(
+            std::env::var("TERM").ok().as_deref(),
+            std::env::var("COLORTERM").ok().as_deref(),
+        )
+    })
+}
+
+/// The highlight background for a terminal with the given `TERM` and
+/// `COLORTERM`. Terminals limited to 16 colours ignore the 256-colour grey,
+/// leaving highlights invisible, so they get ANSI bright black. Without
+/// `TERM`, as on Windows, the terminal is assumed to have 256 colours.
+fn highlight_background(term: Option<&str>, colorterm: Option<&str>) -> Color {
+    let many_colours = colorterm.is_some_and(|colorterm| !colorterm.is_empty())
+        || term.is_none_or(|term| {
+            [
+                "256",
+                "direct",
+                "kitty",
+                "alacritty",
+                "wezterm",
+                "ghostty",
+                "foot",
+            ]
+            .iter()
+            .any(|name| term.contains(name))
+        });
+    if many_colours {
+        Color::Indexed(238)
+    } else {
+        Color::DarkGray
+    }
+}
 
 fn brighten_background(color: Color) -> Color {
     match color {
-        Color::Reset | Color::Black => DARK_GRAY_BACKGROUND,
+        Color::Reset | Color::Black => dark_gray_background(),
         Color::Red => Color::LightRed,
         Color::Green => Color::LightGreen,
         Color::Yellow => Color::LightYellow,
@@ -3038,6 +3072,27 @@ mod tests {
     use crate::input::handle;
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{backend::TestBackend, Terminal};
+
+    #[test]
+    fn highlights_use_ansi_grey_without_256_colours() {
+        for term in ["linux", "xterm", "vt100", "screen"] {
+            assert_eq!(highlight_background(Some(term), None), Color::DarkGray);
+        }
+        for (term, colorterm) in [
+            (Some("xterm-256color"), None),
+            (Some("tmux-256color"), None),
+            (Some("xterm-kitty"), None),
+            (Some("xterm"), Some("truecolor")),
+            // Windows terminals set no TERM.
+            (None, None),
+        ] {
+            assert_eq!(
+                highlight_background(term, colorterm),
+                Color::Indexed(238),
+                "{term:?} {colorterm:?}"
+            );
+        }
+    }
 
     #[test]
     fn every_help_screen_lists_the_command_prompt_and_view_menu() {
@@ -3290,7 +3345,7 @@ mod tests {
         assert_eq!(app.visible_log_rows[..3], [Some(0), Some(0), Some(1)]);
         let y = app.log_row_origin;
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(0, y + 1)].bg, DARK_GRAY_BACKGROUND);
+        assert_eq!(buffer[(0, y + 1)].bg, dark_gray_background());
         assert_eq!(buffer[(0, y + 2)].bg, Color::Reset);
     }
 
@@ -3641,8 +3696,8 @@ mod tests {
         assert_eq!(app.selected, 2);
         terminal.draw(|f| draw(f, &mut app)).unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(0, y + 2)].bg, DARK_GRAY_BACKGROUND);
-        assert_eq!(buffer[(0, y + 3)].bg, DARK_GRAY_BACKGROUND);
+        assert_eq!(buffer[(0, y + 2)].bg, dark_gray_background());
+        assert_eq!(buffer[(0, y + 3)].bg, dark_gray_background());
         assert_eq!(buffer[(0, y + 4)].bg, Color::Reset);
         app.selected = 0;
         app.apply_log_action(LogAction::Fold);
@@ -4005,7 +4060,7 @@ mod tests {
                 assert_eq!(
                     buffer[(0, y)].bg,
                     if selected {
-                        DARK_GRAY_BACKGROUND
+                        dark_gray_background()
                     } else {
                         Color::Reset
                     }
@@ -4383,7 +4438,7 @@ mod tests {
         assert_eq!(terminal.backend().buffer()[(14, origin + 1)].fg, Color::Red);
         assert_eq!(
             terminal.backend().buffer()[(11, origin + 1)].bg,
-            DARK_GRAY_BACKGROUND
+            dark_gray_background()
         );
     }
 
@@ -4416,7 +4471,7 @@ mod tests {
                     .find(|cell| cell.symbol() == glyph)
                     .unwrap();
                 assert_eq!(cell.fg, color);
-                assert_eq!(cell.bg, DARK_GRAY_BACKGROUND);
+                assert_eq!(cell.bg, dark_gray_background());
             }
             assert_eq!(
                 (0..80)
@@ -5014,7 +5069,7 @@ mod tests {
         assert!(app.show_rows[app.show_cursor].folded);
         let cursor_y = usize::from(app.show_row_origin) + app.show_cursor - app.show_offset;
         let cursor = &terminal.backend().buffer()[(0, cursor_y as u16)];
-        assert_eq!(cursor.bg, DARK_GRAY_BACKGROUND);
+        assert_eq!(cursor.bg, dark_gray_background());
         assert_eq!(cursor.fg, Color::LightYellow);
         assert!(!cursor.modifier.contains(Modifier::REVERSED));
         handle(key(KeyCode::Enter), &mut app);
@@ -5061,8 +5116,8 @@ mod tests {
     #[test]
     fn show_cursor_fills_row_and_brightens_diff_backgrounds() {
         for (input, expected) in [
-            ("plain", DARK_GRAY_BACKGROUND),
-            ("", DARK_GRAY_BACKGROUND),
+            ("plain", dark_gray_background()),
+            ("", dark_gray_background()),
             ("\x1b[48;2;0;48;0m+added", Color::Rgb(32, 80, 32)),
             ("\x1b[48;2;48;0;0m-removed", Color::Rgb(80, 32, 32)),
             ("\x1b[48;5;22m+added", Color::Rgb(32, 127, 32)),
@@ -5113,7 +5168,7 @@ mod tests {
                         if cursor == 1 {
                             Color::Rgb(32, 72, 32)
                         } else {
-                            DARK_GRAY_BACKGROUND
+                            dark_gray_background()
                         }
                     } else if row == 1 {
                         Color::Rgb(0, 40, 0)
@@ -5475,7 +5530,7 @@ mod show_wrapping_tests {
                         assert_eq!(
                             cell.bg,
                             if screen == selected {
-                                DARK_GRAY_BACKGROUND
+                                dark_gray_background()
                             } else {
                                 Color::Reset
                             },
@@ -5510,7 +5565,7 @@ mod show_wrapping_tests {
                 assert_eq!(
                     terminal.backend().buffer()[(9, y)].bg,
                     if usize::from(y - 1) == screen - app.show_offset {
-                        DARK_GRAY_BACKGROUND
+                        dark_gray_background()
                     } else {
                         Color::Reset
                     }
@@ -5768,7 +5823,10 @@ mod show_wrapping_tests {
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         assert_eq!(app.show_cursor, 1);
         assert_eq!(terminal.backend().buffer()[(0, 2)].symbol(), "s");
-        assert_eq!(terminal.backend().buffer()[(0, 2)].bg, DARK_GRAY_BACKGROUND);
+        assert_eq!(
+            terminal.backend().buffer()[(0, 2)].bg,
+            dark_gray_background()
+        );
     }
 
     #[test]

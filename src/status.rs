@@ -1167,9 +1167,16 @@ impl StatusView {
     // Porcelain includes the HEAD/index object IDs; metadata catches worktree
     // edits even when the XY status stays unchanged. Directories (submodules
     // and nested repositories) need fresh diffs because child edits need not
-    // change the directory's metadata.
-    fn fingerprint(&self, entry: &Entry, attributes: &HashMap<PathBuf, u64>) -> Option<u64> {
+    // change the directory's metadata. Patches also depend on their context
+    // lines, which + and - adjust.
+    fn fingerprint(
+        &self,
+        entry: &Entry,
+        attributes: &HashMap<PathBuf, u64>,
+        context: u32,
+    ) -> Option<u64> {
         let mut hash = DefaultHasher::new();
+        context.hash(&mut hash);
         entry.record.hash(&mut hash);
         entry.raw_original.hash(&mut hash);
         let paths = std::iter::once(&entry.raw_path).chain(entry.raw_original.iter());
@@ -1235,13 +1242,14 @@ impl StatusView {
                 .state(snapshot.detached());
         }
         let attributes = self.attributes(&snapshot)?;
+        let context = crate::patch_options::effective_context(Some(&self.root));
         let mut fingerprints = HashMap::new();
         let mut patches = HashMap::new();
         let mut stats = HashMap::new();
         let mut changed = Snapshot::default();
         let mut failed = HashSet::new();
         for entry in &snapshot.entries {
-            let fingerprint = self.fingerprint(entry, &attributes);
+            let fingerprint = self.fingerprint(entry, &attributes, context);
             let unchanged =
                 fingerprint.is_some() && self.fingerprints.get(&entry.key).copied() == fingerprint;
             if let Some(fingerprint) = fingerprint {
@@ -1887,12 +1895,12 @@ impl StatusView {
         {
             let mut line = row.line();
             if self.offset + screen == self.cursor {
-                line.style = line.style.bg(crate::ui::DARK_GRAY_BACKGROUND);
+                line.style = line.style.bg(crate::ui::dark_gray_background());
             }
             let row_area = Rect::new(area.x, self.origin + screen as u16, area.width, 1);
             if self.offset + screen == self.cursor {
                 frame.render_widget(
-                    Block::default().style(Style::default().bg(crate::ui::DARK_GRAY_BACKGROUND)),
+                    Block::default().style(Style::default().bg(crate::ui::dark_gray_background())),
                     row_area,
                 );
             }
@@ -3132,6 +3140,58 @@ mod tests {
                 assert_eq!(view.stats[&key].to_string(), "+1 −1");
             }
         }
+    }
+
+    #[test]
+    fn refresh_reloads_unchanged_files_with_adjusted_context() {
+        let directory = TestDirectory::new();
+        let root = directory.path().to_path_buf();
+        let git = |args: &[&str]| {
+            succeed(git_command(args).current_dir(&root));
+        };
+        let lines = |changed| {
+            (0..20)
+                .map(|line| match line {
+                    10 => format!("{changed}\n"),
+                    _ => format!("line {line}\n"),
+                })
+                .collect::<String>()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "diff.context", "1"]);
+        std::fs::write(root.join("file.txt"), lines("before")).unwrap();
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "base",
+        ]);
+        std::fs::write(root.join("file.txt"), lines("after")).unwrap();
+        let mut view = StatusView {
+            root: root.clone(),
+            ..StatusView::default()
+        };
+        view.refresh().unwrap();
+        let key = Key {
+            group: Group::Unstaged,
+            path: "file.txt".into(),
+        };
+        let shows_line_7 = |view: &StatusView| {
+            crate::ansi::plain(&view.patches[&key])
+                .lines()
+                .any(|line| line == " line 7")
+        };
+        assert!(!shows_line_7(&view));
+        // Git's default count, so concurrent tests see no change.
+        crate::patch_options::adjust_context(0, Some(3), None);
+        let refreshed = view.refresh();
+        crate::patch_options::reset_context();
+        refreshed.unwrap();
+        assert!(shows_line_7(&view));
     }
 
     #[test]

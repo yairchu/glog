@@ -2020,7 +2020,7 @@ impl PagerView for View {
             }
             if index == self.cursor {
                 line.style = Style::default()
-                    .bg(crate::ui::DARK_GRAY_BACKGROUND)
+                    .bg(crate::ui::dark_gray_background())
                     .add_modifier(Modifier::BOLD);
             }
             line.spans = ansi::display_spans(line.spans);

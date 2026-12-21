@@ -293,11 +293,16 @@ impl Request {
         let listing = String::from_utf8_lossy(&output.stdout).into_owned();
         let refs: Vec<_> = listing.lines().filter_map(BranchRef::parse).collect();
         let branch_tips: HashSet<_> = refs.iter().map(|branch| branch.hash.clone()).collect();
-        // The bases follow from the anchor and branch refs alone.
+        // The bases follow from the anchor and branch refs alone, and the
+        // forks also from which branch tips are displayed.
         if let Some(previous) = &self.previous {
             if previous.anchor == anchor
                 && previous.refs == listing
                 && self.wanted.is_subset(&previous.wanted)
+                && previous
+                    .wanted
+                    .difference(&self.wanted)
+                    .all(|hash| !branch_tips.contains(hash))
             {
                 return Some(previous.clone());
             }
@@ -329,6 +334,9 @@ impl Request {
                     .enumerate()
                     .filter(|(index, _)| leaving[index / 64] & (1 << (index % 64)) != 0)
                     .map(|(_, tip)| tip.as_str())
+                    // A displayed tip, as in multi-revision Logs, stays in
+                    // the history rather than leaving it.
+                    .filter(|tip| !self.wanted.contains(*tip))
                     .collect();
                 let forks = forks(&refs, &tips, base, &anchor);
                 (!forks.is_empty()).then(|| (base.clone(), forks))
@@ -795,6 +803,16 @@ mod tests {
         };
         assert_eq!(app.commits[1].hash, base);
         assert_eq!(names(&app), ["feat-x", "feat-y", "wip"]);
+        // A branch whose commits the Log shows does not leave its history.
+        let mut shown = App::new(load_log_at(&["main".into(), "feat-y".into()], None).unwrap());
+        shown.settle_log();
+        let base_row = shown.commits.iter().position(|c| c.hash == base).unwrap();
+        let shown_names: Vec<_> = shown.commits[base_row]
+            .forks
+            .iter()
+            .map(|fork| fork.name.as_str())
+            .collect();
+        assert_eq!(shown_names, ["feat-x", "wip"]);
         let mut terminal = Terminal::new(TestBackend::new(100, 6)).unwrap();
         let screen = |terminal: &Terminal<TestBackend>| {
             terminal
@@ -814,6 +832,34 @@ mod tests {
         app.open_fork(&fork);
         let subjects: Vec<_> = app.commits.iter().map(|c| c.subject.as_str()).collect();
         assert_eq!(subjects, ["feat-y work"]);
+    }
+
+    #[test]
+    fn reused_bases_name_tips_no_longer_displayed() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "--allow-empty", "-qm", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-qb", "feat"]);
+        git(&["commit", "--allow-empty", "-qm", "feat work"]);
+        let feat = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "main"]);
+        git(&["commit", "--allow-empty", "-qm", "main tip"]);
+        let args = ["main".to_owned(), "feat".to_owned()];
+        let cancel = crate::git::Cancel::default();
+        let names = |bases: &super::Bases| {
+            bases.forks.get(&base).map_or_else(Vec::new, |forks| {
+                forks.iter().map(|fork| fork.name.clone()).collect()
+            })
+        };
+        // The displayed tip stays in the history.
+        let displayed = request(&args).bases(&cancel).unwrap();
+        assert!(names(&displayed).is_empty());
+        let mut hidden = request(&args);
+        hidden.wanted.remove(&feat);
+        hidden.previous = Some(displayed);
+        assert_eq!(names(&hidden.bases(&cancel).unwrap()), ["feat"]);
     }
 
     #[test]

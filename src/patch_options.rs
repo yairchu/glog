@@ -48,6 +48,7 @@ impl ColorMoved {
 pub struct Options {
     color_moved: Option<ColorMoved>,
     color_moved_ws: Option<String>,
+    context: Option<u32>,
 }
 
 fn parse_whitespace(value: &str) -> Result<String, String> {
@@ -95,6 +96,11 @@ pub fn parse_args(args: &[String]) -> Result<(Options, Vec<String>), String> {
             options.color_moved_ws = Some("no".into());
         } else if let Some(value) = arg.strip_prefix("--color-moved-ws=") {
             options.color_moved_ws = Some(parse_whitespace(value)?);
+        } else if let Some(value) = arg.strip_prefix("--context=") {
+            let lines = value
+                .parse()
+                .map_err(|_| format!("invalid --context {value:?}; expected a line count"))?;
+            options.context = Some(lines);
         } else {
             rest.push(arg.clone());
         }
@@ -106,9 +112,29 @@ pub fn parse_args(args: &[String]) -> Result<(Options, Vec<String>), String> {
 static SESSION_OPTIONS: OnceLock<Options> = OnceLock::new();
 
 pub fn initialize(options: Options) {
+    *CONTEXT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = options.context;
     SESSION_OPTIONS
         .set(options)
         .expect("patch options initialized once");
+}
+
+/// The session flags that reproduce this session's options, including
+/// context lines adjusted since it started.
+pub fn session_args() -> Vec<String> {
+    let options = SESSION_OPTIONS.get();
+    let color_moved = options
+        .and_then(|options| options.color_moved)
+        .map(|mode| format!("--color-moved={}", mode.as_str()));
+    let color_moved_ws = options
+        .and_then(|options| options.color_moved_ws.as_deref())
+        .map(|whitespace| format!("--color-moved-ws={whitespace}"));
+    let context = session_context().map(|lines| format!("--context={lines}"));
+    [color_moved, color_moved_ws, context]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// Retain Git's configured mode and whitespace policy unless overridden.
@@ -138,7 +164,7 @@ pub fn apply(command: &mut Command, directory: Option<&Path>) {
         });
     apply_mode(command, mode);
     // Options such as -U0 still take precedence over this configuration.
-    if let Some(lines) = context() {
+    if let Some(lines) = session_context() {
         command.args(["-c", &format!("diff.context={lines}")]);
     }
     if let Some(whitespace) = SESSION_OPTIONS
@@ -152,21 +178,28 @@ pub fn apply(command: &mut Command, directory: Option<&Path>) {
 /// Context lines chosen during this session; None keeps Git's setting.
 static CONTEXT: Mutex<Option<u32>> = Mutex::new(None);
 
-fn context() -> Option<u32> {
+/// The context lines chosen during this session, if any.
+pub fn session_context() -> Option<u32> {
     *CONTEXT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Grow or shrink patch context from the current count, starting from the
-/// patch's own `-U` option, given as `explicit`, or else the repository's
-/// `diff.context`, and return the new count.
+/// The context lines patches show without their own `-U`: the session's or
+/// else the repository's `diff.context`.
+pub fn effective_context(directory: Option<&Path>) -> u32 {
+    session_context().unwrap_or_else(|| configured_context(directory))
+}
+
+/// Grow or shrink patch context from the patch's own `-U` option, given as
+/// `explicit`, or else the session's count or the repository's
+/// `diff.context`, and return the new count, which becomes the session's.
 pub fn adjust_context(delta: i32, explicit: Option<u32>, directory: Option<&Path>) -> u32 {
     let mut context = CONTEXT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let current = context
-        .or(explicit)
+    let current = explicit
+        .or(*context)
         .unwrap_or_else(|| configured_context(directory));
     let lines = current.saturating_add_signed(delta);
     *context = Some(lines);
@@ -174,29 +207,33 @@ pub fn adjust_context(delta: i32, explicit: Option<u32>, directory: Option<&Path
 }
 
 /// The context lines that Git diff options such as `-U5` set, the last
-/// taking effect as in Git.
+/// taking effect as in Git. They take precedence over the session's.
 pub fn explicit_context(args: &[String]) -> Option<u32> {
     args.iter()
         .take_while(|arg| *arg != "--")
-        .filter_map(|arg| {
-            arg.strip_prefix("--unified=")
-                .or_else(|| arg.strip_prefix("-U"))
-                .and_then(|lines| lines.parse().ok())
-        })
+        .filter_map(|arg| unified(arg))
         .last()
 }
 
-/// The option to follow diff options with, so that the session's context
-/// lines replace any they set, which would otherwise take precedence over
-/// the configuration [`apply`] passes. Diffs without such options get none,
-/// as `-U` would also turn on a patch that options like `--stat` omit.
-pub fn context_override(args: &[String]) -> Option<String> {
-    override_with(args, context())
+fn unified(arg: &str) -> Option<u32> {
+    arg.strip_prefix("--unified=")
+        .or_else(|| arg.strip_prefix("-U"))
+        .and_then(|lines| lines.parse().ok())
 }
 
-fn override_with(args: &[String], lines: Option<u32>) -> Option<String> {
-    explicit_context(args)?;
-    lines.map(|lines| format!("--unified={lines}"))
+/// Diff options with their context lines set to `lines`.
+pub fn with_context(args: &[String], lines: u32) -> Vec<String> {
+    let options = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    let mut args = args.to_vec();
+    for arg in &mut args[..options] {
+        if unified(arg).is_some() {
+            *arg = format!("--unified={lines}");
+        }
+    }
+    args
 }
 
 /// Forget the session's context lines, as tests that adjust them must.
@@ -240,17 +277,14 @@ mod tests {
     use crate::git::tests::{git, CurrentDirGuard, TestDirectory};
 
     #[test]
-    fn adjusted_context_replaces_explicit_unified_options() {
+    fn adjusting_context_rewrites_explicit_unified_options() {
         let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
         let explicit = args(&["-U10", "A", "--unified=7", "B", "--", "-U1"]);
         assert_eq!(explicit_context(&explicit), Some(7));
-        assert_eq!(override_with(&explicit, None), None);
         assert_eq!(
-            override_with(&explicit, Some(4)).as_deref(),
-            Some("--unified=4")
+            with_context(&explicit, 4),
+            args(&["--unified=4", "A", "--unified=4", "B", "--", "-U1"])
         );
-        // Configuration already applies, and -U would add a patch to --stat.
-        assert_eq!(override_with(&args(&["--stat", "A", "B"]), Some(4)), None);
     }
 
     #[test]

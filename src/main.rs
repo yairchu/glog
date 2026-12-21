@@ -97,7 +97,12 @@ fn main() -> ExitCode {
     let _ = app.images.clear(&mut io::stdout());
     let restored = title_result.and(guard.restore());
     if app.restart && result.is_ok() && restored.is_ok() {
-        return installed.restart(&restart_args(&app, launched, &args));
+        let session = patch_options::session_args();
+        let args = restart_args(&app, launched, &args, &session);
+        // Dropping the views cancels their background Git commands, which
+        // would otherwise outlive this process or run beside the new glog.
+        drop(app);
+        return installed.restart(&args);
     }
     let result = result.and_then(|message| {
         restored?;
@@ -189,8 +194,10 @@ fn launch(
     inherited_blame_date: Option<&str>,
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
-    if let Some(link) = github_link::from_args(args) {
-        let (command, mut app) = link?.open(inherited_blame_date, cancel)?;
+    if let Some((settings, link)) = github_link_args(args) {
+        let link = link?;
+        initialize_session(settings, startup)?;
+        let (command, mut app) = link.open(inherited_blame_date, cancel)?;
         cancel.check()?;
         app.blame_date = inherited_blame_date.map(str::to_owned);
         initialize_views(&mut app, command, &[]);
@@ -209,11 +216,7 @@ fn launch(
         blame::date_style(&command_args)
     };
     let blame_date = blame_date.or_else(|| inherited_blame_date.map(str::to_owned));
-    if startup {
-        patch_options::initialize(settings);
-    } else if settings != patch_options::Options::default() {
-        return Err("Set color-moved options when starting glog".into());
-    }
+    initialize_session(settings, startup)?;
     let command_args = command_args.as_slice();
     let (log_format, mut log_options, git_args) = if command == Command::Log {
         log_format::parse_args(command_args)?
@@ -294,6 +297,24 @@ fn launch(
     Ok(Launch::Interactive(Box::new(app)))
 }
 
+/// The session options and link that the arguments consist of, if any,
+/// such as when restarting into a link with adjusted context lines.
+fn github_link_args(
+    args: &[String],
+) -> Option<(patch_options::Options, Result<github_link::Link, String>)> {
+    let (settings, rest) = patch_options::parse_args(args).ok()?;
+    Some((settings, github_link::from_args(&rest)?))
+}
+
+fn initialize_session(settings: patch_options::Options, startup: bool) -> Result<(), String> {
+    if startup {
+        patch_options::initialize(settings);
+    } else if settings != patch_options::Options::default() {
+        return Err("Set --color-moved and --context options when starting glog".into());
+    }
+    Ok(())
+}
+
 /// What a restart reopens: the active view and, as Status and an
 /// unrestricted Log share a view, whether it shows Status.
 fn restart_target(app: &App) -> (views::View, bool) {
@@ -304,24 +325,56 @@ fn restart_target(app: &App) -> (views::View, bool) {
     )
 }
 
-/// The command line that reopens the active view: the launch command for
-/// the view it opened, including typed commands, which work differently
-/// on the command line.
-fn restart_args(app: &App, launched: (views::View, bool), launch_args: &[String]) -> Vec<String> {
+/// The command line that reopens the active view with this session's
+/// options: the launch command for the view it opened, including typed
+/// commands, which work differently on the command line.
+fn restart_args(
+    app: &App,
+    launched: (views::View, bool),
+    launch_args: &[String],
+    session: &[String],
+) -> Vec<String> {
     use views::View;
     let target = restart_target(app);
-    if target == launched {
-        return launch_args.to_vec();
-    }
     let args: &[&str] = match target {
+        _ if target == launched => {
+            // + and - rewrite the shown commit's own -U rather than the
+            // session's context lines.
+            let shown = app
+                .commits
+                .get(app.selected)
+                .and_then(|commit| patch_options::explicit_context(&commit.diff_args));
+            let args = shown.map_or_else(
+                || launch_args.to_vec(),
+                |lines| patch_options::with_context(launch_args, lines),
+            );
+            return with_session_args(&args, session);
+        }
         (View::StatusLog, true) => &["status"],
         (View::StatusLog, false) => &[],
-        (View::Branches, _) => &["branch"],
+        (View::Branches, _) => &["branch", "--watch"],
         (View::Stashes, _) => &["stash", "--watch"],
         (View::Reflog, _) => &["reflog", "--watch"],
-        (View::Original | View::Command(_), _) => return launch_args.to_vec(),
+        (View::Original | View::Command(_), _) => return with_session_args(launch_args, session),
     };
-    args.iter().map(|&arg| arg.to_owned()).collect()
+    let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+    with_session_args(&args, session)
+}
+
+/// A command line with its session flags replaced by `session`, which
+/// follow the command's name and any `--exit-on-esc`.
+fn with_session_args(args: &[String], session: &[String]) -> Vec<String> {
+    let (command, command_args) = parse_command(args);
+    if command.has_literal_operands() {
+        return args.to_vec();
+    }
+    let leading = exit_on_esc_index(command, command_args).map_or(0, |index| index + 1);
+    let (leading, options) = command_args.split_at(leading);
+    let Ok((_, rest)) = patch_options::parse_args(options) else {
+        return args.to_vec();
+    };
+    let name = &args[..args.len() - command_args.len()];
+    [name, leading, session, &rest].concat()
 }
 
 fn initialize_views(app: &mut App, command: Command, git_args: &[String]) {
@@ -421,18 +474,24 @@ impl Command {
 /// it cannot consume a pattern, path, or another option's value.
 fn exit_on_esc_option(command: Command, args: &[String]) -> (bool, Vec<String>) {
     let mut args = args.to_vec();
+    let index = exit_on_esc_index(command, &args);
+    if let Some(index) = index {
+        args.remove(index);
+    }
+    (index.is_some(), args)
+}
+
+/// Where the command's arguments give `--exit-on-esc`, if they do: first,
+/// or after a stash or bisect subcommand. Log handles it as a log option.
+fn exit_on_esc_index(command: Command, args: &[String]) -> Option<usize> {
     if command == Command::Log {
-        return (false, args);
+        return None;
     }
     let index = usize::from(matches!(
         (command, args.first().map(String::as_str)),
         (Command::Stash, Some("list" | "show")) | (Command::Bisect, Some("log"))
     ));
-    let enabled = args.get(index).is_some_and(|arg| arg == "--exit-on-esc");
-    if enabled {
-        args.remove(index);
-    }
-    (enabled, args)
+    (args.get(index).is_some_and(|arg| arg == "--exit-on-esc")).then_some(index)
 }
 
 /// The command arguments name, defaulting to Log as on the command line.
@@ -721,9 +780,76 @@ mod tests {
             let args: Vec<String> = args.into_iter().map(String::from).collect();
             let mut app = launch(launched);
             let target = restart_target(&app);
-            assert_eq!(restart_args(&app, target, &args), args);
+            assert_eq!(restart_args(&app, target, &args, &[]), args);
             app.mode = other;
-            assert_eq!(restart_args(&app, target, &args), expected);
+            assert_eq!(restart_args(&app, target, &args, &[]), expected);
+        }
+    }
+
+    #[test]
+    fn restart_keeps_session_options_in_any_view() {
+        let args = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        let mut app = App::new(Vec::new());
+        app.views.activate(views::View::StatusLog);
+        app.mode = app::Mode::Status;
+        let launched = restart_target(&app);
+        let launch = args(&["status", "--color-moved=plain", "--context=1", "--", "-U2"]);
+        let session = args(&["--color-moved=plain", "--context=5"]);
+        let restart = |app: &App| restart_args(app, launched, &launch, &session);
+        let status = args(&["status", "--color-moved=plain", "--context=5", "--", "-U2"]);
+        assert_eq!(restart(&app), status);
+        app.mode = app::Mode::Log;
+        assert_eq!(restart(&app), session);
+        app.views.activate(views::View::Branches);
+        assert_eq!(
+            restart(&app),
+            args(&["branch", "--color-moved=plain", "--context=5", "--watch"])
+        );
+        // Typed commands keep their own arguments, such as grep's --context.
+        let grep = args(&["grep", "--context=1", "x"]);
+        assert_eq!(with_session_args(&grep, &session), grep);
+    }
+
+    #[test]
+    fn restart_keeps_context_adjusted_from_an_explicit_unified() {
+        let args = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        let mut commit = log_format::tests::commit();
+        commit.diff_args = args(&["--unified=7"]);
+        let app = App::new(vec![commit]);
+        let launched = restart_target(&app);
+        let launch = args(&["show", "-U5", "HEAD"]);
+        assert_eq!(
+            restart_args(&app, launched, &launch, &args(&["--context=7"])),
+            args(&["show", "--context=7", "--unified=7", "HEAD"])
+        );
+    }
+
+    #[test]
+    fn restart_reopens_github_links() {
+        let link = vec!["https://github.com/o/r/pulls".to_owned()];
+        let restarted = with_session_args(&link, &["--context=4".to_owned()]);
+        let Err(error) = launch(&restarted, false, None, &git::Cancel::default()) else {
+            panic!("{restarted:?} launched");
+        };
+        assert_eq!(error, "Only GitHub blame, file, and commit links open here");
+    }
+
+    #[test]
+    fn restart_keeps_exit_on_esc() {
+        let args = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        let session = args(&["--context=4"]);
+        for (launch, forwarded) in [
+            (args(&["show", "--exit-on-esc", "HEAD"]), args(&["HEAD"])),
+            (
+                args(&["stash", "show", "--exit-on-esc", "stash@{1}"]),
+                args(&["show", "stash@{1}"]),
+            ),
+        ] {
+            let restarted = with_session_args(&launch, &session);
+            let (command, command_args) = parse_command(&restarted);
+            let (enabled, rest) = exit_on_esc_option(command, command_args);
+            assert!(enabled, "{restarted:?}");
+            assert_eq!(patch_options::parse_args(&rest).unwrap().1, forwarded);
         }
     }
 

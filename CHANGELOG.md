@@ -8,7 +8,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 ### Added
 
 - Press `+` or `-` in Show to show one more or one fewer context line around
-  changes.
+  changes. Later patches keep the new count, except diffs given their own
+  `-U`.
 - Changed Git dependency revisions in stack.yaml, CMake (CPM and
   FetchContent), Cargo.toml, Cargo.lock and flake.lock patches are underlined;
   click one to offer comparing the two revisions on GitHub. Expanding a
@@ -21,7 +22,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   doesn't have focus, waiting up to 30 seconds between checks that find
   nothing, and check right away when it regains focus.
 - When a new glog is installed, returning to a running one says so; type
-  `:restart` to reopen the current view in it.
+  `:restart` to reopen the current view in it, keeping options such as
+  `--color-moved` and the context lines set with `+` and `-`.
 
 ### Fixed
 
@@ -31,7 +33,10 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   cannot be used together". Reversed history is drawn with its graph upside
   down.
 - Selected rows, cursors and bars stay readable in themes whose bright black
-  is as light as their text: their background is now a fixed dark grey.
+  is as light as their text: on terminals with 256 colours, their background
+  is now a fixed dark grey.
+- In diffs without context lines, `e` and blame no longer open the line before
+  a change that only adds or only removes lines.
 
 ## 1.6.0 - 2026-12-18
 

@@ -456,12 +456,11 @@ fn converted_worktree(path: &[u8], repository: &git::Repository) -> Result<Vec<u
 pub(crate) fn patch_position(patch: &str, row: usize) -> Option<(Option<usize>, usize)> {
     let position = crate::hunk::position(patch, row)?;
     let (parent, number) = match position.row {
-        // A result range starting at 0 is empty: the file was deleted.
-        crate::hunk::Row::Header if position.new == 0 => {
-            let parent = position.old.iter().position(|&number| number > 0)?;
+        crate::hunk::Row::Header { old, new: (0, 0) } => {
+            let parent = old.iter().position(|&(_, count)| count > 0)?;
             (Some(parent), position.old[parent])
         }
-        crate::hunk::Row::Header => (None, position.new),
+        crate::hunk::Row::Header { .. } => (None, position.new),
         crate::hunk::Row::Line { result: true, .. } => (None, position.new),
         crate::hunk::Row::Line { parents, .. } => {
             let parent = parents.iter().position(|&present| present)?;
@@ -2467,7 +2466,7 @@ mod tests {
         assert_eq!(app.blame_wrap.cursor, (0, 3));
         assert_eq!(app.visible_log_rows, [Some(0); 3]);
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(0, 3)].bg, crate::ui::DARK_GRAY_BACKGROUND);
+        assert_eq!(buffer[(0, 3)].bg, crate::ui::dark_gray_background());
         assert_eq!(buffer[(0, 2)].bg, ratatui::style::Color::Reset);
 
         app.next_match(false);
@@ -2557,7 +2556,7 @@ mod tests {
             let rows = app.log_row_origin..app.log_row_origin + app.visible_log_rows.len() as u16;
             assert!(
                 rows.into_iter().any(|y| (0..buffer.area.width)
-                    .any(|x| buffer[(x, y)].bg == crate::ui::DARK_GRAY_BACKGROUND)),
+                    .any(|x| buffer[(x, y)].bg == crate::ui::dark_gray_background())),
                 "cursor disappeared after {step} Down presses"
             );
             input::handle(Event::Key(KeyEvent::from(KeyCode::Down)), &mut app);
@@ -2643,7 +2642,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             terminal.backend().buffer()[(column, row)].bg,
-            crate::ui::DARK_GRAY_BACKGROUND
+            crate::ui::dark_gray_background()
         );
         input::handle(click, &mut app);
         assert_eq!(app.mode, Mode::Show);
@@ -4483,6 +4482,12 @@ mod tests {
         assert_eq!(patch_position(patch, 2), Some((None, 2)));
         assert_eq!(patch_position(patch, 3), Some((Some(0), 3)));
         assert_eq!(patch_position(patch, 4), Some((None, 3)));
+    }
+
+    #[test]
+    fn deleted_file_headers_blame_a_parent_that_had_it() {
+        let patch = "@@@ -0,0 -1,3 +0,0 @@@\n -a\n -b\n -c\n";
+        assert_eq!(patch_position(patch, 0), Some((Some(1), 1)));
     }
 
     #[test]
