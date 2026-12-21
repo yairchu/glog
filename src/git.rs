@@ -4836,6 +4836,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn submodule_url_reads_large_gitmodules() {
+        let mut gitmodules =
+            b"[submodule \"dep\"]\npath = deps/dep\nurl = https://github.com/owner/dep.git\n"
+                .to_vec();
+        // Git echoes the settings to stdout while it is still reading stdin.
+        gitmodules.extend_from_slice(b"ignored = value\n".repeat(100_000).as_slice());
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(super::submodule_url(&gitmodules, b"deps/dep", None));
+        });
+
+        assert_eq!(
+            receive
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("git config stalled while reading .gitmodules")
+                .as_deref(),
+            Some("https://github.com/owner/dep.git")
+        );
+    }
+
+    #[test]
     fn unavailable_submodules_offer_github_comparisons() {
         let directory = TestDirectory::new();
         let _guard = CurrentDirGuard::enter(directory.path());
