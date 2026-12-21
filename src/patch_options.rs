@@ -184,6 +184,12 @@ fn context() -> Option<u32> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The context lines patches show without their own `-U`: the session's or
+/// else the repository's `diff.context`.
+pub fn effective_context(directory: Option<&Path>) -> u32 {
+    context().unwrap_or_else(|| configured_context(directory))
+}
+
 /// Grow or shrink patch context from the patch's own `-U` option, given as
 /// `explicit`, or else the session's count or the repository's
 /// `diff.context`, and return the new count, which becomes the session's.
