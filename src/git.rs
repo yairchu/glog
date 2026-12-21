@@ -4822,6 +4822,15 @@ pub(crate) mod tests {
         git(&["commit", "-qam", "bump"]);
         let mut app = load_show_app(&["HEAD".into()]).unwrap();
         app.resolve_pins(0..app.show_rows.len());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.resolving_pins() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "pin links did not arrive"
+            );
+            app.poll_pins();
+            std::thread::yield_now();
+        }
         let url = format!("https://github.com/owner/dep/compare/{old}...{new}");
         for (marker, revision) in [("-", &old), ("+", &new)] {
             let index = app

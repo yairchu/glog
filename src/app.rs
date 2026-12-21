@@ -451,6 +451,25 @@ impl App {
     }
 }
 
+/// GitHub comparisons of dependency pins, keyed by file index, then by the
+/// source line of the patch row whose revision they underline, with the
+/// reads of files still being linked. Clearing drops both together.
+#[derive(Default)]
+struct PinLinks {
+    links: HashMap<usize, HashMap<usize, Vec<crate::commit_links::Link>>>,
+    reads: HashMap<usize, git::BackgroundRead<HashMap<usize, Vec<crate::commit_links::Link>>>>,
+}
+
+impl PinLinks {
+    fn started(&self, file: usize) -> bool {
+        self.links.contains_key(&file) || self.reads.contains_key(&file)
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
 struct PendingMessageLink {
     revision: String,
     task: crate::activity::Task,
@@ -673,9 +692,7 @@ pub struct App {
     cache_order: VecDeque<String>,
     show_files: Vec<FileSection>,
     hunk_scopes: HashMap<usize, HashMap<usize, String>>,
-    /// GitHub comparisons of dependency pins, keyed by file index, then by
-    /// the source line of the patch row whose revision they underline.
-    pin_links: HashMap<usize, HashMap<usize, Vec<crate::commit_links::Link>>>,
+    pin_links: PinLinks,
     pending_hunk_search: Option<HunkSearch>,
     // Raw untracked patches stay raw after their lazy placeholders are replaced.
     raw_untracked_files: HashSet<Vec<u8>>,
@@ -835,7 +852,7 @@ impl App {
             cache_order: VecDeque::new(),
             show_files: Vec::new(),
             hunk_scopes: HashMap::new(),
-            pin_links: HashMap::new(),
+            pin_links: PinLinks::default(),
             pending_hunk_search: None,
             raw_untracked_files: HashSet::new(),
             expanded_folds: HashSet::new(),
@@ -3727,31 +3744,67 @@ impl App {
         changed
     }
 
-    /// Link the dependency pins changed in the manifests with rows in `rows`.
+    /// Start linking the dependency pins changed in the manifests with rows
+    /// in `rows`. The links read file versions from Git, so they arrive in
+    /// [`Self::poll_pins`].
     pub(crate) fn resolve_pins(&mut self, rows: std::ops::Range<usize>) {
         let rows = rows.start.min(self.show_rows.len())..rows.end.min(self.show_rows.len());
-        let mut pending = Vec::new();
         for index in rows {
-            if let Some(file) = self.show_rows[index]
+            let Some(file) = self.show_rows[index]
                 .patch_file()
                 .filter(|_| !self.submodule_rows.contains_key(&index))
-                .filter(|file| !self.pin_links.contains_key(file) && !pending.contains(file))
-            {
-                pending.push(file);
+                .filter(|file| !self.pin_links.started(*file))
+            else {
+                continue;
+            };
+            match self.file_pin_links(file) {
+                Some(read) => {
+                    let read = git::BackgroundRead::start(move |_| read().unwrap_or_default());
+                    self.pin_links.reads.insert(file, read);
+                }
+                None => {
+                    self.pin_links.links.insert(file, HashMap::new());
+                }
             }
-        }
-        for file in pending {
-            let links = self.file_pin_links(file).unwrap_or_default();
-            self.pin_links.insert(file, links);
         }
     }
 
+    /// Apply pin links read since the last poll.
+    pub fn poll_pins(&mut self) -> bool {
+        let mut received = Vec::new();
+        self.pin_links
+            .reads
+            .retain(|file, read| match read.try_recv() {
+                Ok(links) => {
+                    received.push((*file, links));
+                    false
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => true,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    received.push((*file, HashMap::new()));
+                    false
+                }
+            });
+        let changed = !received.is_empty();
+        self.pin_links.links.extend(received);
+        changed
+    }
+
+    /// Whether pin links are still being read for displayed files.
+    pub fn resolving_pins(&self) -> bool {
+        !self.pin_links.reads.is_empty()
+    }
+
+    /// The read linking a file's changed pins, which runs Git, or `None`
+    /// when the file has none to link.
     fn file_pin_links(
         &self,
         file_index: usize,
-    ) -> Option<HashMap<usize, Vec<crate::commit_links::Link>>> {
+    ) -> Option<
+        impl FnOnce() -> Option<HashMap<usize, Vec<crate::commit_links::Link>>> + Send + 'static,
+    > {
         let file = &self.show_files[file_index];
-        let path = String::from_utf8_lossy(&file.path_bytes);
+        let path = String::from_utf8_lossy(&file.path_bytes).into_owned();
         if !crate::pins::supports(&path) || file.submodule.is_some() {
             return None;
         }
@@ -3762,68 +3815,72 @@ impl App {
             .take(file.end - file.start)
             .collect::<Vec<_>>()
             .join("\n");
-        let positions: Vec<_> = crate::hunk::positions(&patch).collect();
-        // Combined diffs have no single old side to compare against.
-        if positions
-            .iter()
-            .flatten()
-            .any(|position| position.old.len() != 1)
-        {
-            return None;
-        }
         let repository = self.scope_repository()?;
         let sides = self.patch_sides(file).ok()?;
-        let read = |parent| {
-            let (version, path) =
-                crate::blame::patch_file(&sides, &patch, parent, &file.path_bytes, &repository)
-                    .ok()?;
-            let contents =
-                crate::blame::snapshot_contents(&version, &path, &repository, false).ok()?;
-            String::from_utf8(contents).ok()
-        };
-        let (old, new) = (read(Some(0))?, read(None)?);
-        let mut links: HashMap<usize, Vec<crate::commit_links::Link>> = HashMap::new();
-        for change in crate::pins::changes(&path, &old, &new) {
-            let Some(repository) = crate::pins::github(&change.old.repository)
-                .filter(|old| crate::pins::github(&change.new.repository).as_ref() == Some(old))
-            else {
-                continue;
+        let (start, path_bytes) = (file.start, file.path_bytes.clone());
+        Some(move || {
+            let positions: Vec<_> = crate::hunk::positions(&patch).collect();
+            // Combined diffs have no single old side to compare against.
+            if positions
+                .iter()
+                .flatten()
+                .any(|position| position.old.len() != 1)
+            {
+                return None;
+            }
+            let read = |parent| {
+                let (version, path) =
+                    crate::blame::patch_file(&sides, &patch, parent, &path_bytes, &repository)
+                        .ok()?;
+                let contents =
+                    crate::blame::snapshot_contents(&version, &path, &repository, false).ok()?;
+                String::from_utf8(contents).ok()
             };
-            let target = github_comparison(&repository, &change.old.revision, &change.new.revision);
-            for (pin, result) in [(&change.old, false), (&change.new, true)] {
-                let line = pin.line as u32 + 1;
-                let row = positions.iter().position(|position| {
-                    position
-                        .as_ref()
-                        .is_some_and(|position| match &position.row {
-                            crate::hunk::Row::Line {
-                                result: present,
-                                parents,
-                            } => {
-                                *present == result
-                                    && parents == &[!result]
-                                    && if result {
-                                        position.new == line
-                                    } else {
-                                        position.old == [line]
-                                    }
-                            }
-                            _ => false,
-                        })
-                });
-                if let Some(row) = row {
-                    // Patch rows start with their +/- marker.
-                    links
-                        .entry(file.start + row)
-                        .or_default()
-                        .push(crate::commit_links::Link {
-                            range: pin.columns.start + 1..pin.columns.end + 1,
-                            target: target.clone(),
-                        });
+            let (old, new) = (read(Some(0))?, read(None)?);
+            let mut links: HashMap<usize, Vec<crate::commit_links::Link>> = HashMap::new();
+            for change in crate::pins::changes(&path, &old, &new) {
+                let Some(repository) = crate::pins::github(&change.old.repository).filter(|old| {
+                    crate::pins::github(&change.new.repository).as_ref() == Some(old)
+                }) else {
+                    continue;
+                };
+                let target =
+                    github_comparison(&repository, &change.old.revision, &change.new.revision);
+                for (pin, result) in [(&change.old, false), (&change.new, true)] {
+                    let line = pin.line as u32 + 1;
+                    let row = positions.iter().position(|position| {
+                        position
+                            .as_ref()
+                            .is_some_and(|position| match &position.row {
+                                crate::hunk::Row::Line {
+                                    result: present,
+                                    parents,
+                                } => {
+                                    *present == result
+                                        && parents == &[!result]
+                                        && if result {
+                                            position.new == line
+                                        } else {
+                                            position.old == [line]
+                                        }
+                                }
+                                _ => false,
+                            })
+                    });
+                    if let Some(row) = row {
+                        // Patch rows start with their +/- marker.
+                        links
+                            .entry(start + row)
+                            .or_default()
+                            .push(crate::commit_links::Link {
+                                range: pin.columns.start + 1..pin.columns.end + 1,
+                                target: target.clone(),
+                            });
+                    }
                 }
             }
-        }
-        Some(links)
+            Some(links)
+        })
     }
 
     /// The GitHub comparison of a submodule's recorded commits, from the
@@ -3857,7 +3914,7 @@ impl App {
         let file = row
             .patch_file()
             .filter(|_| !self.submodule_rows.contains_key(&index))?;
-        self.pin_links.get(&file)?.get(&row.source)
+        self.pin_links.links.get(&file)?.get(&row.source)
     }
 
     fn update_child_patch_rows(&mut self, path: &[u8]) {

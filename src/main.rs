@@ -821,6 +821,7 @@ fn run<B: ratatui::backend::Backend>(
         }
         changed |= app.poll_log();
         changed |= app.poll_code_counts();
+        changed |= app.poll_pins();
         changed |= app.poll_keyboard_layout_hint(Instant::now());
         changed |= app.poll_activity(Instant::now());
         if changed {
@@ -837,6 +838,7 @@ fn run<B: ratatui::backend::Backend>(
             || app.loading_prompt_candidates()
             || app.loading_message_link()
             || app.checking_show_link()
+            || app.resolving_pins()
             || app.diagnosing_editor_path()
             || app.keyboard_layout_hint.is_some_and(|hint| hint.flashing)
         {
