@@ -979,6 +979,62 @@ mod tests {
     }
 
     #[test]
+    fn restart_reopens_a_followed_log() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q", "-b", "main"]);
+        let commit = |subject: &str| {
+            std::fs::write("file.txt", format!("{subject}\n")).unwrap();
+            git(&["add", "file.txt"]);
+            git(&["commit", "-qm", subject]);
+        };
+        commit("base");
+        let anchor = git(&["rev-parse", "HEAD"]);
+        git(&["switch", "-qc", "feat-x"]);
+        commit("feat one");
+        commit("feat two");
+        git(&["switch", "-q", "main"]);
+        commit("main work");
+
+        let open = |args: &[String]| {
+            let Ok(Launch::Interactive(app)) = launch(args, false, None, &git::Cancel::default())
+            else {
+                panic!("{args:?} did not open");
+            };
+            app
+        };
+        let args = vec!["log".to_owned()];
+        let mut app = open(&args);
+        let launched = restart_target(&app);
+        app.open_fork(&git::Fork {
+            name: "feat-x".into(),
+            refname: "refs/heads/feat-x".into(),
+            anchor: anchor.trim().to_owned(),
+        });
+        let subjects = |app: &App| -> Vec<String> {
+            app.commits
+                .iter()
+                .map(|commit| commit.subject.clone())
+                .collect()
+        };
+        assert_eq!(subjects(&app), ["feat two", "feat one"]);
+        app.move_selection(1);
+        for mode in [app::Mode::Log, app::Mode::Show] {
+            if app.mode != mode {
+                app.switch_mode();
+            }
+            let restart = restart_args(&app, launched, &args, &[]);
+            let reopened = open(&restart);
+            assert_eq!(reopened.mode, app.mode, "{restart:?}");
+            assert_eq!(subjects(&reopened), subjects(&app), "{restart:?}");
+            if mode == app::Mode::Show {
+                assert_eq!(reopened.commits[reopened.selected].subject, "feat one");
+            }
+        }
+    }
+
+    #[test]
     fn restart_reopens_a_command_from_the_prompt() {
         use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
         use git::tests::{git, CurrentDirGuard, TestDirectory};
