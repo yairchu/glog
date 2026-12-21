@@ -1110,6 +1110,59 @@ mod tests {
     }
 
     #[test]
+    fn restart_keeps_watching_a_branch_log_from_a_watched_picker() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q", "-b", "main"]);
+        let commit = |subject: &str| {
+            std::fs::write("file.txt", format!("{subject}\n")).unwrap();
+            git(&["add", "file.txt"]);
+            git(&["commit", "-qm", subject]);
+        };
+        commit("base");
+        git(&["switch", "-qc", "feat-x"]);
+        commit("feat one");
+        git(&["switch", "-q", "main"]);
+        commit("main work");
+
+        let open = |args: &[String]| {
+            let Ok(Launch::Interactive(app)) = launch(args, false, None, &git::Cancel::default())
+            else {
+                panic!("{args:?} did not open");
+            };
+            app
+        };
+        let args = ["branch", "--watch"].map(str::to_owned);
+        let mut app = open(&args);
+        let launched = restart_target(&app);
+        app.selected = app
+            .commits
+            .iter()
+            .position(|row| {
+                row.branch()
+                    .is_some_and(|node| node.branches.iter().any(|b| b.name == "feat-x"))
+            })
+            .unwrap();
+        app.open_branch();
+        let restart = restart_args(&app, launched, &args, &[]);
+        let reopened = open(&restart);
+
+        git(&["switch", "-q", "feat-x"]);
+        commit("feat two");
+        assert!(reopened.watch, "{restart:?} does not watch");
+        let source = reopened.watch_source.as_ref().unwrap();
+        let subjects: Vec<_> = source
+            .load(None)
+            .unwrap()
+            .commits
+            .into_iter()
+            .map(|commit| commit.subject)
+            .collect();
+        assert_eq!(subjects, ["feat two", "feat one"], "{restart:?}");
+    }
+
+    #[test]
     fn restart_reopens_views_left_with_nothing_to_show() {
         use git::tests::{git, CurrentDirGuard, TestDirectory};
         let directory = TestDirectory::new();
