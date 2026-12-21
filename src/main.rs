@@ -98,7 +98,11 @@ fn main() -> ExitCode {
     let restored = title_result.and(guard.restore());
     if app.restart && result.is_ok() && restored.is_ok() {
         let session = patch_options::session_args();
-        return installed.restart(&restart_args(&app, launched, &args, &session));
+        let args = restart_args(&app, launched, &args, &session);
+        // Dropping the views cancels their background Git commands, which
+        // would otherwise outlive this process or run beside the new glog.
+        drop(app);
+        return installed.restart(&args);
     }
     let result = result.and_then(|message| {
         restored?;
