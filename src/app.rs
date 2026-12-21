@@ -651,6 +651,7 @@ pub struct App {
     pub quit: bool,
     /// Quitting to start the installed glog in this view.
     pub restart: bool,
+    pub(crate) prompt_launch_args: Vec<String>,
     pub exit_on_esc: bool,
     pub pending_history: Option<Vec<String>>,
     pub show_paths: Vec<String>,
@@ -804,6 +805,7 @@ impl App {
             show_tab_end: 19,
             quit: false,
             restart: false,
+            prompt_launch_args: Vec::new(),
             exit_on_esc: false,
             pending_history: None,
             show_paths: Vec::new(),
@@ -5693,8 +5695,9 @@ impl App {
             status.enable_images(target.images.enabled);
         }
         target.rebuild_show_rows();
+        let args = std::mem::take(&mut target.prompt_launch_args);
         std::mem::swap(self, &mut target);
-        self.views.open_command(label, target);
+        self.views.open_command(label, args, target);
         self.redraw = true;
     }
 

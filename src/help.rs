@@ -614,6 +614,13 @@ Use / or ? to search paths, and z or Z to fold directories.")],
             operands: NO_OPERANDS,
             sections: &[("GitHub files", "Uses GitHub CLI's gh repo read-file command (gh 2.95.0 or later). If the exact path is absent, PATH:LINE starts at a line. Use -- to request only the literal path. Press : to jump to a source line and e to open it in your browser.")],
         },
+        (OpenFile, _) => Page {
+            usage: "glog --open-file [options] -- PATH[:LINE]",
+            options: &[],
+            patch_options: true,
+            operands: Operands { pattern: false, kinds: &[Kind::Path], pathspecs: false },
+            sections: &[],
+        },
         (Status, _) => Page {
             usage: "glog status",
             options: &[],
