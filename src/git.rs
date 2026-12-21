@@ -2102,22 +2102,11 @@ pub(crate) fn submodule_url(
     path: &[u8],
     superproject: Option<&str>,
 ) -> Option<String> {
-    let mut config = read_command()
-        .args(["config", "--file", "-", "--null", "--list"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    // .gitmodules files are small enough to fit the pipe's buffer.
-    config.stdin.take()?.write_all(gitmodules).ok()?;
-    let output = config.wait_with_output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
+    let mut config = read_command();
+    config.args(["config", "--file", "-", "--null", "--list"]);
+    let output = pipe_through_bytes(&mut config, gitmodules)?;
     // Each entry is `KEY\nVALUE`; submodule names may hold dots.
     let entries: Vec<_> = output
-        .stdout
         .split(|&byte| byte == 0)
         .filter_map(|entry| {
             let newline = entry.iter().position(|&byte| byte == b'\n')?;
