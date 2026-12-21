@@ -33,7 +33,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   cannot be used together". Reversed history is drawn with its graph upside
   down.
 - Selected rows, cursors and bars stay readable in themes whose bright black
-  is as light as their text: their background is now a fixed dark grey.
+  is as light as their text: on terminals with 256 colours, their background
+  is now a fixed dark grey.
 - In diffs without context lines, `e` and blame no longer open the line before
   a change that only adds or only removes lines.
 

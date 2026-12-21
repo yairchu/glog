@@ -2875,9 +2875,29 @@ pub(crate) fn dark_gray_background() -> Color {
 }
 
 /// The highlight background for a terminal with the given `TERM` and
-/// `COLORTERM`.
-fn highlight_background(_term: Option<&str>, _colorterm: Option<&str>) -> Color {
-    Color::Indexed(238)
+/// `COLORTERM`. Terminals limited to 16 colours ignore the 256-colour grey,
+/// leaving highlights invisible, so they get ANSI bright black. Without
+/// `TERM`, as on Windows, the terminal is assumed to have 256 colours.
+fn highlight_background(term: Option<&str>, colorterm: Option<&str>) -> Color {
+    let many_colours = colorterm.is_some_and(|colorterm| !colorterm.is_empty())
+        || term.is_none_or(|term| {
+            [
+                "256",
+                "direct",
+                "kitty",
+                "alacritty",
+                "wezterm",
+                "ghostty",
+                "foot",
+            ]
+            .iter()
+            .any(|name| term.contains(name))
+        });
+    if many_colours {
+        Color::Indexed(238)
+    } else {
+        Color::DarkGray
+    }
 }
 
 fn brighten_background(color: Color) -> Color {
