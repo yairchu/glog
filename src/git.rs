@@ -7198,6 +7198,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn reverse_does_not_consume_arguments_after_end_of_options() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        for subject in ["older --end-of-options", "newer --end-of-options"] {
+            git(&["commit", "-q", "--allow-empty", "-m", subject]);
+        }
+
+        let invalid = ["--end-of-options", "--reverse"].map(str::to_owned);
+        assert!(
+            load_log(&invalid).is_err(),
+            "Git must see the trailing --reverse"
+        );
+
+        for valid in [
+            &["--reverse", "--end-of-options", "HEAD"][..],
+            &["--grep", "--end-of-options", "--reverse"],
+        ] {
+            let args: Vec<_> = valid.iter().map(|arg| (*arg).to_owned()).collect();
+            let commits = load_log(&args).unwrap();
+            let subjects: Vec<_> = commits
+                .iter()
+                .map(|commit| commit.subject.as_str())
+                .collect();
+            assert_eq!(
+                subjects,
+                ["older --end-of-options", "newer --end-of-options"],
+                "{valid:?}"
+            );
+        }
+    }
+
+    #[test]
     fn reversed_watch_lists_the_working_tree_after_the_newest_commit() {
         let repository = TestDirectory::new();
         let git = |args: &[&str]| {
