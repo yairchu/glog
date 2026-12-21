@@ -609,6 +609,7 @@ pub struct App {
     pub(crate) show_pan: crate::pager::Pan,
     pub(crate) blame_pan: crate::pager::Pan,
     pub(crate) blame_wrap: crate::ui::BlameWrap,
+    pub(crate) hide_blame_line_numbers: bool,
     pub show_scroll: Option<ShowScroll>,
     pub status: Option<String>,
     pub(crate) keyboard_layout_hint: Option<KeyboardLayoutHint>,
@@ -769,6 +770,7 @@ impl App {
             show_pan: Default::default(),
             blame_pan: Default::default(),
             blame_wrap: Default::default(),
+            hide_blame_line_numbers: false,
             show_scroll: None,
             status: None,
             keyboard_layout_hint: None,
@@ -5242,6 +5244,7 @@ impl App {
         }
         view.set_show_wrap(self.show_wrap);
         view.set_blame_wrap(self.blame_wrap.enabled);
+        view.hide_blame_line_numbers = self.hide_blame_line_numbers;
         view.views = std::mem::take(&mut self.views);
         self.transfer_terminal(view);
         // Patches loaded before context lines were adjusted elsewhere.

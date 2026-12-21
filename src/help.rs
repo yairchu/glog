@@ -745,7 +745,7 @@ including saved untracked files.";
 const BLAME: &str = "Blame shows which commit last changed each line; Enter opens it, p blames
 the file before that commit (at HEAD for uncommitted lines), and Backspace returns.
 Use -L LINE to start at a line, or file:LINE if that exact path is absent.
-Press B to hide the blame columns, leaving a plain file view, or show them again.
+Press B to toggle blame columns and L to toggle line numbers in Blame or File.
 Use -- to request only the literal path. In Blame or File, press : and enter a source line number.";
 
 const GITHUB: &str =

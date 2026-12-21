@@ -7,6 +7,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Added
 
+- Press `L` in File or Blame to toggle line numbers when copying code.
+
 - Press `+` or `-` in Show to show one more or one fewer context line around
   changes. Later patches keep the new count, except diffs given their own
   `-U`.

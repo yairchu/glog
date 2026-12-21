@@ -455,6 +455,9 @@ fn apply(event: Event, app: &mut App) {
             KeyCode::Char('T') if app.mode == Mode::Show => app.toggle_file_filter(None),
             KeyCode::Char('B') if app.mode == Mode::Show => app.blame_show_line(),
             KeyCode::Char('B') if blame(app) => app.toggle_attribution(),
+            KeyCode::Char('L') if blame(app) => {
+                app.hide_blame_line_numbers = !app.hide_blame_line_numbers;
+            }
             KeyCode::Char('F') if app.mode == Mode::Show => app.open_show_file(),
             KeyCode::Char('+' | '=') if app.mode == Mode::Show => app.adjust_show_context(1),
             KeyCode::Char('-') if app.mode == Mode::Show => app.adjust_show_context(-1),

@@ -1983,7 +1983,7 @@ pub fn row(
     details: bool,
     format: &LogFormat,
 ) -> crate::log_format::Row {
-    let (mut spans, stand_ins) = gutter(commit, line, details, format);
+    let (mut spans, stand_ins) = gutter(commit, line, details, format, true);
     spans.extend(line.text(format));
     crate::log_format::Row {
         spans,
@@ -2000,6 +2000,7 @@ pub(crate) fn gutter(
     line: &BlameLine,
     details: bool,
     format: &LogFormat,
+    show_line_number: bool,
 ) -> (Vec<Span<'static>>, crate::ui::StandIns) {
     let file = &line.file;
     let mut spans = Vec::new();
@@ -2068,10 +2069,12 @@ pub(crate) fn gutter(
         }
         spans.push(Span::raw(" ".repeat(blank)));
     }
-    spans.push(Span::styled(
-        format!("{:>width$} ", line.number, width = file.number_width),
-        Style::default().fg(Color::DarkGray),
-    ));
+    if show_line_number {
+        spans.push(Span::styled(
+            format!("{:>width$} ", line.number, width = file.number_width),
+            Style::default().fg(Color::DarkGray),
+        ));
+    }
     (spans, stand_ins)
 }
 
@@ -2406,6 +2409,49 @@ mod tests {
         let (rows, selected) = load(&["HEAD".into(), path.to_str().unwrap().into()], None).unwrap();
         assert_eq!((rows.len(), selected), (1, 0));
         assert_eq!(code(rows[0].blame().unwrap()), "exact");
+    }
+
+    #[test]
+    fn file_line_numbers_toggle_without_changing_attribution_or_selection() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("file.txt", "first\n    indented();\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add"]);
+        let mut app = load_app(&["file.txt".into()], None).unwrap();
+        let press = |app: &mut App, code| input::handle(Event::Key(KeyEvent::from(code)), app);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 6)).unwrap();
+        let render = |terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+                      app: &mut App| {
+            terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+            assert_eq!(app.selected, 1);
+            let buffer = terminal.backend().buffer();
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, app.log_row_origin + 1)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        };
+        press(&mut app, KeyCode::Down);
+        let with_attribution = render(&mut terminal, &mut app);
+        let attribution = with_attribution.strip_suffix("2     indented();").unwrap();
+        assert!(!attribution.is_empty());
+        press(&mut app, KeyCode::Char('L'));
+        assert_eq!(
+            render(&mut terminal, &mut app),
+            format!("{attribution}    indented();")
+        );
+        press(&mut app, KeyCode::Char('B'));
+
+        for _ in 0..2 {
+            assert_eq!(render(&mut terminal, &mut app), "    indented();");
+            press(&mut app, KeyCode::Char('L'));
+            assert_eq!(render(&mut terminal, &mut app), "2     indented();");
+            press(&mut app, KeyCode::Char('L'));
+            press(&mut app, KeyCode::Char('S'));
+        }
     }
 
     #[test]

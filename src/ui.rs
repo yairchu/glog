@@ -324,10 +324,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else if app.mode == Mode::Log && app.history == History::Stash {
         "↑/k ↓/j  Shift-←/→ stash  Enter show  a author  d date  / ? search".to_owned()
     } else if app.mode == Mode::Log && file_view {
-        "↑/k ↓/j  ←/→ pan  S wrap  :number line  B blame  a author  d date  x hash  / ? search"
+        "↑/k ↓/j  ←/→ pan  S wrap  L numbers  :number line  B blame  a author  d date  x hash  / ? search"
             .to_owned()
     } else if app.mode == Mode::Log && app.history == History::Blame {
-        "↑/k ↓/j  ←/→ pan  S wrap  :number line  Shift-←/→ chunk  Enter show  p blame parent  a author  d date  x hash  / ? search"
+        "↑/k ↓/j  ←/→ pan  S wrap  L numbers  :number line  Shift-←/→ chunk  Enter show  p blame parent  a author  d date  x hash  / ? search"
             .to_owned()
     } else if app.mode == Mode::Log {
         // Keep the hint short by omitting the row format toggles (x hash,
@@ -1043,6 +1043,7 @@ const HELP_ROWS: &[HelpRow] = &[
     ),
     ("M", &[(list(LOG), "hide / show merge commits")]),
     ("p", &[(list(BLAME), "blame the file before this commit")]),
+    ("L", &[(list(BLAME | FILE), "toggle line numbers")]),
     (
         "Backspace",
         &[
@@ -1595,6 +1596,7 @@ fn blame_line(app: &App, index: usize, first_visible: bool) -> (Line<'static>, u
         blame,
         blame.starts_chunk || first_visible,
         &app.log_format,
+        !app.hide_blame_line_numbers,
     );
     let gutter_len = spans.iter().map(|span| span.content.len()).sum();
     spans.extend(blame.text(&app.log_format));
