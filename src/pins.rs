@@ -895,6 +895,49 @@ source = \"registry+https://github.com/rust-lang/crates.io-index\"
     }
 
     #[test]
+    fn stack_comparisons_skip_insertions_and_ambiguous_replacements() {
+        let stack = |entries: &[(&str, &str)]| {
+            let mut text = "extra-deps:\n".to_owned();
+            for (revision, subdir) in entries {
+                text.push_str(&format!(
+                    "- git: https://github.com/a/one\n  commit: {revision}\n  subdirs: [{subdir}]\n"
+                ));
+            }
+            text
+        };
+        for (old, new, expected) in [
+            (
+                &[("v1", "core")][..],
+                &[("v2", "extra"), ("v1", "core")][..],
+                &[][..],
+            ),
+            (&[("v2", "extra"), ("v1", "core")], &[("v1", "core")], &[]),
+            (
+                &[("v1", "core"), ("v2", "extra")],
+                &[("v2", "extra"), ("v1", "core")],
+                &[],
+            ),
+            (
+                &[("v1", "core"), ("v2", "extra")],
+                &[("v2", "extra"), ("v3", "core")],
+                &[("v1", "v3")],
+            ),
+            (
+                &[("v1", "core"), ("v2", "extra")],
+                &[("v3", "other"), ("v4", "more")],
+                &[],
+            ),
+        ] {
+            let changes = changes("stack.yaml", &stack(old), &stack(new));
+            let pairs: Vec<_> = changes
+                .iter()
+                .map(|change| (change.old.revision.as_str(), change.new.revision.as_str()))
+                .collect();
+            assert_eq!(pairs, expected, "{old:?} -> {new:?}");
+        }
+    }
+
+    #[test]
     fn changes_pair_pins_of_one_repository_by_name() {
         let lock = |nodes: &[(&str, &str)]| {
             let nodes: Vec<_> = nodes
