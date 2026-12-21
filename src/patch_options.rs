@@ -74,7 +74,7 @@ pub fn parse_args(args: &[String]) -> Result<(Options, Vec<String>), String> {
     let mut rest = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        if arg == "--" {
+        if crate::git::is_options_end(arg) {
             rest.push(arg.clone());
             rest.extend(args.cloned());
             break;
@@ -210,7 +210,7 @@ pub fn adjust_context(delta: i32, explicit: Option<u32>, directory: Option<&Path
 /// taking effect as in Git. They take precedence over the session's.
 pub fn explicit_context(args: &[String]) -> Option<u32> {
     args.iter()
-        .take_while(|arg| *arg != "--")
+        .take_while(|arg| !crate::git::is_options_end(arg))
         .filter_map(|arg| unified_context(arg))
         .last()
 }
@@ -225,7 +225,7 @@ pub(crate) fn unified_context(arg: &str) -> Option<u32> {
 pub fn with_context(args: &[String], lines: u32) -> Vec<String> {
     let options = args
         .iter()
-        .position(|arg| arg == "--")
+        .position(|arg| crate::git::is_options_end(arg))
         .unwrap_or(args.len());
     let mut args = args.to_vec();
     for arg in &mut args[..options] {

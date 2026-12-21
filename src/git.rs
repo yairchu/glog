@@ -1066,12 +1066,16 @@ fn log_probe(global: &[&str], options: &[&str], args: &[String]) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+pub(crate) fn is_options_end(arg: &str) -> bool {
+    matches!(arg, "--" | "--end-of-options")
+}
+
 /// Where Git stops reading options in Log arguments: at `--` or
 /// `--end-of-options`, but not at a search pattern that looks like the latter.
 fn options_end(args: &[String]) -> usize {
     let mut index = 0;
     while let Some(arg) = args.get(index) {
-        if arg == "--" || arg == "--end-of-options" {
+        if is_options_end(arg) {
             return index;
         }
         index += if crate::log_format::takes_pattern(arg) {

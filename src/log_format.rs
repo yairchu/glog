@@ -976,7 +976,7 @@ pub fn parse_args(args: &[String]) -> Result<(LogFormat, LogOptions, Vec<String>
             git_args.push(pattern.clone());
             continue;
         }
-        if arg == "--" {
+        if crate::git::is_options_end(arg) {
             git_args.push(arg.clone());
             git_args.extend(args.cloned());
             break;
@@ -1057,6 +1057,23 @@ pub fn parse_args(args: &[String]) -> Result<(LogFormat, LogOptions, Vec<String>
 pub(crate) mod tests {
     use super::*;
     use crate::git::ReflogEntry;
+
+    #[test]
+    fn log_preserves_flags_after_end_of_options() {
+        let args = [
+            "--grep",
+            "--end-of-options",
+            "--end-of-options",
+            "--context=4",
+            "--watch",
+        ]
+        .map(str::to_owned);
+        let (settings, rest) = crate::patch_options::parse_args(&args).unwrap();
+        assert_eq!(settings, crate::patch_options::Options::default());
+        let (_, options, forwarded) = super::parse_args(&rest).unwrap();
+        assert!(!options.watch);
+        assert_eq!(forwarded, args);
+    }
 
     #[test]
     fn reflog_actions_and_subject_types_have_distinct_colors() {
