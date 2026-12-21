@@ -3054,6 +3054,27 @@ mod tests {
     use ratatui::{backend::TestBackend, Terminal};
 
     #[test]
+    fn highlights_use_ansi_grey_without_256_colours() {
+        for term in ["linux", "xterm", "vt100", "screen"] {
+            assert_eq!(highlight_background(Some(term), None), Color::DarkGray);
+        }
+        for (term, colorterm) in [
+            (Some("xterm-256color"), None),
+            (Some("tmux-256color"), None),
+            (Some("xterm-kitty"), None),
+            (Some("xterm"), Some("truecolor")),
+            // Windows terminals set no TERM.
+            (None, None),
+        ] {
+            assert_eq!(
+                highlight_background(term, colorterm),
+                Color::Indexed(238),
+                "{term:?} {colorterm:?}"
+            );
+        }
+    }
+
+    #[test]
     fn every_help_screen_lists_the_command_prompt_and_view_menu() {
         for (name, view) in [
             ("Log", HelpView::Log),
