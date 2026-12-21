@@ -198,7 +198,7 @@ fn launch(
     inherited_blame_date: Option<&str>,
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
-    let (args, resume) = split_restart_mode(args);
+    let (args, open_when_empty, resume) = split_restart_args(args);
     if let Some((settings, link)) = github_link_args(args) {
         let link = link?;
         initialize_session(settings, startup)?;
@@ -257,7 +257,7 @@ fn launch(
         Command::Reflog => git::load_reflog_app(command_args),
         Command::Stash => stash::load_app(command_args),
         Command::Bisect => bisect::load_app(command_args),
-        Command::Branch => match branches::load(command_args) {
+        Command::Branch => match branches::load(command_args, open_when_empty) {
             Ok(branches::Launch::Print(text)) => return Ok(Launch::Print(text)),
             Ok(branches::Launch::Interactive(app)) => Ok(*app),
             Err(error) => Err(error),
@@ -276,7 +276,7 @@ fn launch(
     let watch = watch || app.watch;
     initialize_views(&mut app, command, &git_args);
     // Watching waits for content, as Status always does.
-    if !watch && app.pending_reflog.is_none() && app.is_empty() {
+    if !watch && !open_when_empty && app.pending_reflog.is_none() && app.is_empty() {
         return Ok(Launch::Empty(command.empty_message(app.history)));
     }
 
@@ -359,6 +359,9 @@ fn restart_view(app: &App) -> (&App, Option<Vec<String>>) {
     }
 }
 
+/// Open the view even with nothing to show, rather than saying so or
+/// printing it and exiting, as restarts must not quit.
+const OPEN_WHEN_EMPTY: &str = "--open-when-empty";
 const RESTART_SHOW: &str = "--restart-show=";
 const RESTART_LOG: &str = "--restart-log";
 
@@ -367,7 +370,17 @@ enum RestartMode<'a> {
     Show(&'a str),
 }
 
-/// Split the internal restart argument from the original command line.
+/// Split the internal restart arguments from the original command line:
+/// whether to open the view even when empty, and the mode to restore.
+fn split_restart_args(args: &[String]) -> (&[String], bool, Option<RestartMode<'_>>) {
+    let (args, open_when_empty) = match args.split_first() {
+        Some((first, rest)) if first == OPEN_WHEN_EMPTY => (rest, true),
+        _ => (args, false),
+    };
+    let (args, mode) = split_restart_mode(args);
+    (args, open_when_empty, mode)
+}
+
 fn split_restart_mode(args: &[String]) -> (&[String], Option<RestartMode<'_>>) {
     let Some((first, rest)) = args.split_first() else {
         return (args, None);
@@ -413,9 +426,22 @@ fn restore_restart_mode(app: &mut App, mode: RestartMode<'_>) {
 }
 
 /// The command line that reopens the active view with this session's
-/// options: the launch command for the view it opened, including typed
-/// commands, which work differently on the command line.
+/// options, even if it is left with nothing to show: the launch command for
+/// the view it opened, including typed commands, which work differently on
+/// the command line.
 fn restart_args(
+    app: &App,
+    launched: (views::View, bool),
+    launch_args: &[String],
+    session: &[String],
+) -> Vec<String> {
+    let mut args = reopen_args(app, launched, launch_args, session);
+    args.insert(0, OPEN_WHEN_EMPTY.to_owned());
+    args
+}
+
+/// The command line that reopens the active view, as for [`restart_args`].
+fn reopen_args(
     app: &App,
     launched: (views::View, bool),
     launch_args: &[String],
@@ -448,7 +474,7 @@ fn restart_args(
         reopened = defaults.iter().map(|&arg| arg.to_owned()).collect();
         &reopened
     };
-    let (args, _) = split_restart_mode(args);
+    let (args, _, _) = split_restart_args(args);
     let command = parse_command(args).0;
     if command.has_literal_operands() {
         return args.to_vec();
@@ -897,9 +923,9 @@ mod tests {
             let args: Vec<String> = args.into_iter().map(String::from).collect();
             let mut app = launch(launched);
             let target = restart_target(&app);
-            assert_eq!(restart_args(&app, target, &args, &[]), args);
+            assert_eq!(reopen_args(&app, target, &args, &[]), args);
             app.mode = other;
-            assert_eq!(restart_args(&app, target, &args, &[]), expected);
+            assert_eq!(reopen_args(&app, target, &args, &[]), expected);
         }
     }
 
@@ -1136,7 +1162,7 @@ mod tests {
             }
             assert!(app.views.in_command());
             let restart = restart_args(&app, launched, &[], &["--context=4".into()]);
-            assert_eq!(split_restart_mode(&restart).0, expected);
+            assert_eq!(split_restart_args(&restart).0, expected);
             let args = restart_args(&app, launched, &[], &[]);
             let Ok(Launch::Interactive(reopened)) =
                 launch(&args, false, None, &git::Cancel::default())
@@ -1157,7 +1183,7 @@ mod tests {
         let launched = restart_target(&app);
         let launch = args(&["status", "--color-moved=plain", "--context=1", "--", "-U2"]);
         let session = args(&["--color-moved=plain", "--context=5"]);
-        let restart = |app: &App| restart_args(app, launched, &launch, &session);
+        let restart = |app: &App| reopen_args(app, launched, &launch, &session);
         let status = args(&["status", "--color-moved=plain", "--context=5", "--", "-U2"]);
         assert_eq!(restart(&app), status);
         app.mode = app::Mode::Log;
@@ -1182,7 +1208,7 @@ mod tests {
         let launched = restart_target(&app);
         let launch = args(&["diff", "-U5", "HEAD"]);
         assert_eq!(
-            restart_args(&app, launched, &launch, &args(&["--context=7"])),
+            reopen_args(&app, launched, &launch, &args(&["--context=7"])),
             args(&["diff", "--context=7", "--unified=7", "HEAD"])
         );
     }

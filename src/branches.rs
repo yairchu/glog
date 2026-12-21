@@ -91,14 +91,16 @@ pub fn summary(app: &App) -> Vec<Line<'static>> {
     lines
 }
 
-pub fn load(args: &[String]) -> Result<Launch, String> {
+/// Unless `open_when_empty`, a list Git prints just as well, with no other
+/// branch to pick, is printed rather than opened.
+pub fn load(args: &[String], open_when_empty: bool) -> Result<Launch, String> {
     let (watch, date) = parse_args(args)?;
     let source = crate::app::WatchSource::Branches(args.to_vec());
     let snapshot = watch.then(|| source.snapshot(None));
     let tips = local_tips()?;
     let count: usize = tips.values().map(Vec::len).sum();
     let current = tips.values().flatten().any(|branch| branch.current);
-    if !watch && (count == 0 || (count == 1 && current)) {
+    if !watch && !open_when_empty && (count == 0 || (count == 1 && current)) {
         // Match Git's own empty/unborn and single-current-branch output.
         let output = git::read_command()
             .args(["--no-pager", "branch", "--list"])
@@ -1310,7 +1312,7 @@ mod tests {
     }
 
     fn interactive() -> Box<App> {
-        match load(&[]).unwrap() {
+        match load(&[], false).unwrap() {
             Launch::Interactive(app) => app,
             Launch::Print(text) => panic!("expected interactive branches, got {text:?}"),
         }
@@ -1511,7 +1513,7 @@ mod tests {
         let _cwd = CurrentDirGuard::enter(directory.path());
         git(&["init", "-qb", "main"]);
         let Launch::Interactive(mut app) =
-            load(&["--watch".into(), "--date=iso-strict".into()]).unwrap()
+            load(&["--watch".into(), "--date=iso-strict".into()], false).unwrap()
         else {
             panic!("watch must keep the empty picker open");
         };
@@ -1848,7 +1850,7 @@ mod tests {
         git(&["update-ref", "refs/heads/main", &main]);
         git(&["update-ref", "refs/remotes/origin/main", &base]);
         // Keep the single-local-branch fast path even with a tracking ref.
-        assert!(matches!(load(&[]).unwrap(), Launch::Print(_)));
+        assert!(matches!(load(&[], false).unwrap(), Launch::Print(_)));
         git(&["update-ref", "refs/heads/feature", &feature]);
         // Recognize origin/main even in a repository lacking origin/HEAD.
         let mut app = interactive();
@@ -2093,7 +2095,7 @@ mod tests {
             .log_format
             .text(&app.commits[app.selected])
             .contains("HEAD -> main"));
-        let Launch::Interactive(app) = load(&["--date=iso-strict".into()]).unwrap() else {
+        let Launch::Interactive(app) = load(&["--date=iso-strict".into()], false).unwrap() else {
             panic!("expected graph")
         };
         assert!(updated(&app, &root)
@@ -2102,8 +2104,8 @@ mod tests {
         assert!(updated(&app, &base)
             .unwrap()
             .starts_with("1999-01-01T00:00:00"));
-        assert!(load(&["--date=format:%n".into()]).is_err());
-        assert!(load(&["--date=invalid-date-style".into()]).is_err());
+        assert!(load(&["--date=format:%n".into()], false).is_err());
+        assert!(load(&["--date=invalid-date-style".into()], false).is_err());
     }
 
     #[test]
@@ -2111,12 +2113,12 @@ mod tests {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
         git(&["init", "-qb", "main"]);
-        assert!(matches!(load(&[]).unwrap(), Launch::Print(text) if text.is_empty()));
+        assert!(matches!(load(&[], false).unwrap(), Launch::Print(text) if text.is_empty()));
         let tree = git(&["write-tree"]);
         let root = commit(&tree, "root", &[]);
         git(&["update-ref", "refs/heads/main", &root]);
         assert!(
-            matches!(load(&[]).unwrap(), Launch::Print(text) if text.trim() == git(&["branch", "--list"]))
+            matches!(load(&[], false).unwrap(), Launch::Print(text) if text.trim() == git(&["branch", "--list"]))
         );
         git(&["branch", "alias"]);
         assert_eq!(interactive().commits.len(), 1);
@@ -2126,7 +2128,11 @@ mod tests {
         assert_eq!(app.commits.len(), 1);
         assert!(!app.commits[0].branch().unwrap().branches[0].current);
         for args in [vec!["-d", "main"], vec!["new-branch"], vec!["--all"]] {
-            assert!(load(&args.into_iter().map(str::to_owned).collect::<Vec<_>>()).is_err());
+            assert!(load(
+                &args.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                false
+            )
+            .is_err());
         }
     }
 }
