@@ -4406,6 +4406,17 @@ impl App {
             }),
             _ => None,
         };
+        // A restart watches the branch itself, rather than the hash it was at.
+        let restart_args = match &watch_source {
+            Some(WatchSource::BranchLog { branch, .. }) => {
+                let revisions = std::iter::once(branch.refname()).chain(args[1..].iter().cloned());
+                command_line(
+                    "log",
+                    std::iter::once("--watch".to_owned()).chain(revisions),
+                )
+            }
+            _ => command_line("log", args.clone()),
+        };
         let loaded = git::load_log_at(&args, self.repository.as_ref()).and_then(|commits| {
             if commits.is_empty() {
                 return Err("No commits between this node and its shared ancestors".into());
@@ -4418,7 +4429,7 @@ impl App {
             target.refresh_log_folds();
             Ok(target)
         });
-        self.enter_followed(loaded, Some(command_line("log", args)));
+        self.enter_followed(loaded, Some(restart_args));
     }
 
     /// Open the commits of a branch leaving the history, as the Branches

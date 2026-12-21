@@ -34,6 +34,17 @@ pub struct Branch {
 }
 
 impl Branch {
+    pub fn refname(&self) -> String {
+        format!(
+            "refs/{}/{}",
+            match self.kind {
+                BranchKind::Local => "heads",
+                BranchKind::Remote => "remotes",
+            },
+            self.name
+        )
+    }
+
     pub fn remote_name(&self) -> Option<&str> {
         self.counterpart.as_ref().map(|remote| remote.name.as_str())
     }
@@ -857,17 +868,6 @@ pub fn followed_log_args(rows: &[Commit], branch: &Branch) -> Result<Vec<String>
     Ok(log_args(node, rows))
 }
 
-fn branch_ref(branch: &Branch) -> String {
-    format!(
-        "refs/{}/{}",
-        match branch.kind {
-            BranchKind::Local => "heads",
-            BranchKind::Remote => "remotes",
-        },
-        branch.name
-    )
-}
-
 /// A missing reflog leaves the update time unknown. A ref that moved after
 /// the graph snapshot must not lend its new timestamp to the pinned old tip.
 fn ref_update(reference: &str, hash: &str, date: &str) -> Option<String> {
@@ -918,14 +918,14 @@ fn branch_updates(rows: &[Commit], date: &str) -> Vec<Result<Option<String>, Str
 
 fn latest_update(branches: &[Branch], hash: &str, date: &str) -> Result<Option<String>, String> {
     let reference = if let [branch] = branches {
-        Some(branch_ref(branch))
+        Some(branch.refname())
     } else {
         // Aliases may have moved at different times. Compare reflog epochs,
         // then ask Git to format the newest event using the requested style.
         branches
             .iter()
             .filter_map(|branch| {
-                let reference = branch_ref(branch);
+                let reference = branch.refname();
                 let raw = ref_update(&reference, hash, "raw")?;
                 let timestamp = raw.split_whitespace().next()?.parse::<i64>().ok()?;
                 Some((timestamp, reference))
