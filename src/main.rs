@@ -198,6 +198,25 @@ fn launch(
     inherited_blame_date: Option<&str>,
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
+    let background_reflog = startup && io::stdout().is_terminal();
+    launch_in(
+        args,
+        startup,
+        background_reflog,
+        inherited_blame_date,
+        cancel,
+    )
+}
+
+/// [`launch`], loading a Reflog in the background when `background_reflog`,
+/// as on a terminal, where its first entries show while the rest load.
+fn launch_in(
+    args: &[String],
+    startup: bool,
+    background_reflog: bool,
+    inherited_blame_date: Option<&str>,
+    cancel: &git::Cancel,
+) -> Result<Launch, String> {
     let (args, open_when_empty, resume) = split_restart_args(args);
     if let Some((settings, link)) = github_link_args(args) {
         let link = link?;
@@ -251,9 +270,7 @@ fn launch(
         Command::LsFiles => grep::load_files(command_args, cancel),
         Command::GithubSearch => github_search::load_app(command_args, cancel),
         Command::GithubReadFile => github_search::load_file_app(command_args, cancel),
-        Command::Reflog if startup && io::stdout().is_terminal() => {
-            Ok(git::start_reflog_app(command_args))
-        }
+        Command::Reflog if background_reflog => Ok(git::start_reflog_app(command_args)),
         Command::Reflog => git::load_reflog_app(command_args),
         Command::Stash => stash::load_app(command_args),
         Command::Bisect => bisect::load_app(command_args),
@@ -702,6 +719,23 @@ fn start_terminal() -> io::Result<Terminal<ratatui::backend::CrosstermBackend<io
     }
 }
 
+/// Apply the Reflog's progress, whether it changed anything or, when a
+/// standalone Reflog fails or finishes with nothing to show, how glog exits.
+fn poll_reflog(app: &mut App) -> Result<bool, io::Result<Option<&'static str>>> {
+    let standalone = app.opening_reflog() && app.views.saved.is_empty();
+    match app.poll_reflog() {
+        Ok(true) if standalone && app.commits.is_empty() && !app.watch => {
+            Err(Ok(Some(Command::Reflog.empty_message(app.history))))
+        }
+        Ok(loaded) => Ok(loaded),
+        Err(error) if standalone => Err(Err(io::Error::other(error))),
+        Err(error) => {
+            app.status = Some(error);
+            Ok(true)
+        }
+    }
+}
+
 fn run<B: ratatui::backend::Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
@@ -780,17 +814,9 @@ fn run<B: ratatui::backend::Backend>(
             changed |= app.branch_similarity.poll(&mut app.commits);
         }
         changed |= app.poll_browser();
-        let opening_standalone_reflog = app.opening_reflog() && app.views.saved.is_empty();
-        match app.poll_reflog() {
-            Ok(true) if opening_standalone_reflog && app.commits.is_empty() && !app.watch => {
-                return Ok(Some(Command::Reflog.empty_message(app.history)))
-            }
+        match poll_reflog(app) {
             Ok(loaded) => changed |= loaded,
-            Err(error) if opening_standalone_reflog => return Err(io::Error::other(error)),
-            Err(error) => {
-                app.status = Some(error);
-                changed = true;
-            }
+            Err(exit) => return exit,
         }
         changed |= app.poll_log();
         changed |= app.poll_code_counts();
@@ -1123,6 +1149,31 @@ mod tests {
                 matches!(reopened, Ok(Launch::Interactive(_))),
                 "{restart:?} did not reopen"
             );
+        }
+    }
+
+    #[test]
+    fn restart_reopens_a_reflog_loading_with_nothing_to_show() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write("file.txt", "one\n").unwrap();
+        git(&["add", "file.txt"]);
+        git(&["commit", "-qm", "initial"]);
+        git(&["tag", "unlogged"]);
+
+        let args = ["--open-when-empty", "reflog", "unlogged"].map(str::to_owned);
+        let Ok(Launch::Interactive(mut app)) =
+            launch_in(&args, false, true, None, &git::Cancel::default())
+        else {
+            panic!("{args:?} did not open");
+        };
+        while app.pending_reflog.is_some() {
+            if let Err(exit) = poll_reflog(&mut app) {
+                panic!("{args:?} exited: {exit:?}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
