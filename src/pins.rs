@@ -17,6 +17,8 @@ pub struct Pin {
     /// The dependency's name in the manifest, which tells apart entries of
     /// one repository. None where the format names none.
     pub name: Option<String>,
+    /// The Cargo table containing the dependency.
+    table: Option<String>,
     /// The zero-based line holding the revision's text.
     pub line: usize,
     /// The byte range of the revision's text within its line. Shorthands such
@@ -79,7 +81,13 @@ pub fn pins(path: &str, text: &str) -> Vec<Pin> {
 /// The pins of `path` whose revision differs between its `old` and `new`
 /// contents. Pins pair up by repository and name, in order.
 pub fn changes(path: &str, old: &str, new: &str) -> Vec<Change> {
-    let key = |pin: &Pin| (repository_key(&pin.repository), pin.name.clone());
+    let key = |pin: &Pin| {
+        (
+            repository_key(&pin.repository),
+            pin.name.clone(),
+            pin.table.clone(),
+        )
+    };
     let mut old: Vec<_> = pins(path, old).into_iter().map(Some).collect();
     pins(path, new)
         .into_iter()
@@ -150,6 +158,7 @@ impl Value {
             repository,
             revision: self.text.clone(),
             name: None,
+            table: None,
             line: self.line,
             columns: self.columns.clone(),
         }
@@ -162,6 +171,7 @@ impl Value {
             repository,
             revision: self.text[range.clone()].to_owned(),
             name: None,
+            table: None,
             line: self.line,
             columns: start + range.start..start + range.end,
         }
@@ -500,25 +510,31 @@ fn cpm_uri(uri: &Value) -> Option<Pin> {
 /// Dependencies with `git` and `rev` or `tag`, inline or as tables.
 fn cargo_manifest(text: &str) -> Vec<Pin> {
     fn finish(
+        table: &str,
         name: &str,
         git: &mut Option<String>,
         revision: &mut Option<Value>,
         pins: &mut Vec<Pin>,
     ) {
         if let Some((git, revision)) = git.take().zip(revision.take()) {
-            pins.push(revision.pin(git).named(Some(name.to_owned())));
+            let mut pin = revision.pin(git).named(Some(name.to_owned()));
+            pin.table = Some(table.to_owned());
+            pins.push(pin);
         }
     }
     let unquoted = |key: &str| key.trim().trim_matches(['"', '\'']).to_owned();
     let mut pins = Vec::new();
     // Keys of a `[dependencies.NAME]` style table.
-    let (mut table, mut git, mut revision) = (String::new(), None, None);
+    let (mut table, mut git, mut revision) = ("", None, None);
+    let finish_table = |table: &str, git: &mut _, revision: &mut _, pins: &mut _| {
+        let (scope, name) = table.rsplit_once('.').unwrap_or(("", table));
+        finish(scope, &unquoted(name), git, revision, pins);
+    };
     for (number, line) in text.lines().enumerate() {
         let line = without_comment(line);
         if let Some(header) = line.trim_start().strip_prefix('[') {
-            finish(&table, &mut git, &mut revision, &mut pins);
-            let header = header.trim_end().trim_end_matches(']');
-            table = unquoted(header.rsplit('.').next().unwrap_or(header));
+            finish_table(table, &mut git, &mut revision, &mut pins);
+            table = header.trim_end().trim_end_matches(']').trim();
             continue;
         }
         let Some(equals) = line.find('=') else {
@@ -534,7 +550,7 @@ fn cargo_manifest(text: &str) -> Vec<Pin> {
                     _ => {}
                 }
             }
-            finish(&name, &mut git, &mut revision, &mut pins);
+            finish(table, &name, &mut git, &mut revision, &mut pins);
         } else if let Some((key, value)) = pairs(line, 0, number, '=').pop() {
             match key.as_str() {
                 "git" => git = Some(value.text),
@@ -543,7 +559,7 @@ fn cargo_manifest(text: &str) -> Vec<Pin> {
             }
         }
     }
-    finish(&table, &mut git, &mut revision, &mut pins);
+    finish_table(table, &mut git, &mut revision, &mut pins);
     pins
 }
 
@@ -793,6 +809,21 @@ source = \"registry+https://github.com/rust-lang/crates.io-index\"
             [format!("https://github.com/a/one {NEW}")]
         );
         assert_eq!(names("Cargo.lock", &lock), [Some("one".to_owned())]);
+    }
+
+    #[test]
+    fn cargo_changes_distinguish_dependency_tables() {
+        let dependency = |revision| {
+            format!("foo = {{ git = \"https://github.com/a/foo\", rev = \"{revision}\" }}\n")
+        };
+        let regular = format!("[dependencies]\n{}", dependency(OLD));
+        let development = format!("[dev-dependencies]\n{}", dependency(NEW));
+        assert!(changes(
+            "Cargo.toml",
+            &format!("{regular}{development}"),
+            &development,
+        )
+        .is_empty());
     }
 
     #[test]
