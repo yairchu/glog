@@ -810,6 +810,49 @@ mod tests {
     }
 
     #[test]
+    fn restart_reopens_the_patch_selected_in_log() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        for content in ["first", "second", "third"] {
+            std::fs::write("file.txt", format!("{content}\n")).unwrap();
+            git(&["add", "file.txt"]);
+            git(&["commit", "-qm", content]);
+        }
+
+        let launch_log = |args: &[String]| {
+            let Ok(Launch::Interactive(app)) = launch(args, false, None, &git::Cancel::default())
+            else {
+                panic!("{args:?} did not open");
+            };
+            app
+        };
+        let args = ["log", "-2", "--", "file.txt"].map(String::from);
+        let mut app = launch_log(&args);
+        let launched = restart_target(&app);
+        app.move_selection(1);
+        assert_eq!(app.commits[app.selected].subject, "second");
+        app.switch_mode();
+        assert_eq!(app.mode, app::Mode::Show);
+
+        let restart = restart_args(&app, launched, &args, &[]);
+        let mut reopened = launch_log(&restart);
+        assert_eq!(reopened.mode, app::Mode::Show);
+        assert_eq!(
+            reopened.commits[reopened.selected].hash,
+            app.commits[app.selected].hash
+        );
+        reopened.switch_mode();
+        assert_eq!(reopened.mode, app::Mode::Log);
+        assert_eq!(reopened.commits.len(), 2);
+        assert_eq!(
+            restart_args(&reopened, restart_target(&reopened), &restart, &[]),
+            args
+        );
+    }
+
+    #[test]
     fn restart_reopens_a_command_from_the_prompt() {
         use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
         use git::tests::{git, CurrentDirGuard, TestDirectory};
