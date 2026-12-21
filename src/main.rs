@@ -64,7 +64,7 @@ fn main() -> ExitCode {
         println!("{information}");
         return ExitCode::SUCCESS;
     }
-    let mut app = match launch(&args, true, None, &git::Cancel::default()) {
+    let mut app = match launch_or_fall_back(&args, true, &git::Cancel::default()) {
         Ok(Launch::Interactive(app)) => app,
         Ok(Launch::Print(text)) => {
             print!("{text}");
@@ -206,6 +206,27 @@ fn launch(
         inherited_blame_date,
         cancel,
     )
+}
+
+/// [`launch`] at startup. A restart whose command line no longer loads, as
+/// when the branch it reopens was deleted, opens the default view with the
+/// error instead, as restarts must not quit.
+fn launch_or_fall_back(
+    args: &[String],
+    startup: bool,
+    cancel: &git::Cancel,
+) -> Result<Launch, String> {
+    let error = match launch(args, startup, None, cancel) {
+        Err(error) if args.first().is_some_and(|first| first == OPEN_WHEN_EMPTY) => error,
+        launched => return launched,
+    };
+    // The failed launch may have already set this session's options.
+    let startup = startup && !patch_options::initialized();
+    let mut launched = launch(&[OPEN_WHEN_EMPTY.to_owned()], startup, None, cancel);
+    if let Ok(Launch::Interactive(app)) = &mut launched {
+        app.status = Some(error);
+    }
+    launched
 }
 
 /// [`launch`], loading a Reflog in the background when `background_reflog`,
@@ -1207,6 +1228,25 @@ mod tests {
                 "{restart:?} did not reopen"
             );
         }
+    }
+
+    #[test]
+    fn restart_opens_the_default_view_when_its_branch_is_gone() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write("file.txt", "one\n").unwrap();
+        git(&["add", "file.txt"]);
+        git(&["commit", "-qm", "initial"]);
+
+        let args = ["--open-when-empty", "log", "refs/heads/deleted", "--"].map(str::to_owned);
+        let Ok(Launch::Interactive(app)) =
+            launch_or_fall_back(&args, false, &git::Cancel::default())
+        else {
+            panic!("{args:?} did not open");
+        };
+        assert!(app.status.is_some(), "{args:?} did not report its error");
     }
 
     #[test]

@@ -120,6 +120,11 @@ pub fn initialize(options: Options) {
         .expect("patch options initialized once");
 }
 
+/// Whether this session's options are already set.
+pub fn initialized() -> bool {
+    SESSION_OPTIONS.get().is_some()
+}
+
 /// The session flags that reproduce this session's options, including
 /// context lines adjusted since it started.
 pub fn session_args() -> Vec<String> {
