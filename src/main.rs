@@ -263,15 +263,7 @@ fn launch(
             Err(error) => Err(error),
         },
         Command::Blame => blame::load_app(command_args, blame_date.as_deref()),
-        Command::OpenFile => {
-            let [separator, path] = command_args else {
-                return Err("Expected -- and one file to reopen".into());
-            };
-            if separator != "--" {
-                return Err("Expected -- before the file to reopen".into());
-            }
-            blame::load_typed_file(path).ok_or_else(|| format!("Could not reopen {path}"))?
-        }
+        Command::OpenFile => blame::reopen_file(command_args),
         Command::Log => match &watch_source {
             Some(source) if watch => source.load_cancellable(None, cancel),
             _ => git::load_log_cancellable(&git_args, None, cancel),
@@ -407,7 +399,18 @@ fn restart_args(
     use views::View;
     let target = restart_target(app);
     let reopened: Vec<String>;
-    let args = if let Some(args) = app.views.active_command_args() {
+    let mut file = app
+        .commits
+        .get(app.selected)
+        .filter(|_| app.mode == app::Mode::Log && app.file_view())
+        .and_then(git::Commit::blame)
+        .and_then(blame::BlameLine::file_restart_args);
+    if let Some(args) = file.as_mut().filter(|_| app.exit_on_esc) {
+        args.insert(1, "--exit-on-esc".into());
+    }
+    let args = if let Some(args) = file.as_deref() {
+        args
+    } else if let Some(args) = app.views.active_command_args() {
         args
     } else if target == launched || target.0 == View::Original {
         launch_args
@@ -935,6 +938,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn restart_reopens_a_file_followed_from_show() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("source file.txt", "one\ntwo\n").unwrap();
+        git(&["add", "source file.txt"]);
+        git(&["commit", "-qm", "initial"]);
+
+        let open = |args: &[String]| {
+            let Ok(Launch::Interactive(app)) = launch(args, false, None, &git::Cancel::default())
+            else {
+                panic!("{args:?} did not open");
+            };
+            app
+        };
+        let args = ["show", "--exit-on-esc", "HEAD"].map(str::to_owned);
+        let mut app = open(&args);
+        let launched = restart_target(&app);
+        app.show_cursor = app
+            .show_rows
+            .iter()
+            .position(|row| row.file.is_some())
+            .unwrap();
+        app.open_show_file();
+        assert!(app.file_view());
+        app.selected = 1;
+        let line = app.commits[app.selected].blame().unwrap();
+        assert_eq!(line.number, 2);
+
+        let reopened = open(&restart_args(&app, launched, &args, &[]));
+        assert_eq!(reopened.history, app.history);
+        assert!(reopened.exit_on_esc);
+        assert_eq!(reopened.commits[reopened.selected].blame(), Some(line));
     }
 
     #[test]

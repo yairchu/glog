@@ -545,6 +545,32 @@ pub(crate) fn prefixed_path(path: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// Open `path` as it is in `revision`, a resolved commit hash.
+pub(crate) fn reopen_file(args: &[String]) -> Result<crate::app::App, String> {
+    let invalid = || "Invalid arguments for reopening a file".to_owned();
+    match args {
+        [separator, path] if separator == "--" => {
+            load_typed_file(path).ok_or_else(|| format!("Could not reopen {path}"))?
+        }
+        [separator, revision, path, directory, bare, textconv, line] if separator == "--" => {
+            let path = git::hex_decode(path).ok_or_else(invalid)?;
+            let directory = git::hex_decode(directory).ok_or_else(invalid)?;
+            let bare = bare.parse().map_err(|_| invalid())?;
+            let textconv = textconv.parse().map_err(|_| invalid())?;
+            let line = line.parse().map_err(|_| invalid())?;
+            let repository = git::Repository::from_location(git::raw_path(&directory), bare);
+            read_file_at(
+                revision.clone(),
+                path,
+                repository,
+                Some(line),
+                false,
+                textconv,
+            )
+        }
+        _ => Err(invalid()),
+    }
+}
+
 pub fn load_file(revision: String, path: &str) -> Result<crate::app::App, String> {
     if path.is_empty() {
         return Err("use glog show REV:path to read a committed text file".into());
@@ -869,6 +895,23 @@ pub struct BlameLine {
 }
 
 impl BlameLine {
+    pub(crate) fn file_restart_args(&self) -> Option<Vec<String>> {
+        let crate::editor::Source::Revision(revision) = &self.file.editor_source else {
+            return None;
+        };
+        let repository = &self.file.repository;
+        Some(vec![
+            "--open-file".into(),
+            "--".into(),
+            revision.clone(),
+            git::hex_encode(&self.file.path),
+            git::hex_encode(&git::path_bytes(repository.directory())),
+            repository.is_bare().to_string(),
+            self.file.textconv.to_string(),
+            self.number.to_string(),
+        ])
+    }
+
     pub fn is_symlink(&self) -> bool {
         self.file.symlink.is_some()
     }
