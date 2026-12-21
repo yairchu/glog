@@ -501,12 +501,11 @@ path arguments still select which history Git loads.
 
 In Log, press `t` or click **[t hide TYPE]** in the top bar to hide the
 selected commit's type. For example, on `test(failing): reproduce crash`, this
-hides `test` commits except branch points and commits labelled with refs
-(branches, remote branches, tags, or `HEAD`), which stay visible as context.
-Merges whose merged commits are all hidden are hidden too, unless their own
-subjects have a shown type.
-Branch points are commits with multiple children in the loaded history,
-including connections through intermediate commits omitted by Git.
+hides `test` commits except those labelled with refs (branches, remote
+branches, tags, or `HEAD`) and branch points where shown branches fork, which
+stay visible as context. Branch points include connections through
+intermediate commits omitted by Git. Merges whose merged commits are all hidden
+are hidden too, unless their own subjects have a shown type.
 Scopes and breaking-change markers (`feat!:`,
 `feat(api)!:`) are supported, as are custom types and issue-number
 extensions such as `test #234(failing):`, `docs #290(manual):`, and

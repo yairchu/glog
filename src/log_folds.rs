@@ -1107,36 +1107,42 @@ impl Folds {
             .or_else(|| self.view.merged_types.get(&index).cloned())
     }
 
-    /// Whether the filters hide a row by its own subject or parents.
+    /// Whether the filters hide a row by its own subject or parents, until
+    /// they are applied. Branch points stay as context meanwhile.
     fn hidden_itself(&self, index: usize, commit: &Commit) -> bool {
-        if self.reflog.is_some() {
-            return false;
-        }
-        // A shown folded merge stands in for its hidden side history and is
-        // where `z` expands it, so filters leave it in place.
-        if self.view.layout.visible.get(index) == Some(&true)
+        self.reflog.is_none()
+            && !self.stands_in(index)
+            && (self.merge_filtered(commit)
+                || (self.view.graph.branch_points.get(index) != Some(&true)
+                    && self.type_filtered(commit)))
+    }
+
+    /// A shown folded merge stands in for its hidden side history and is
+    /// where `z` expands it, so filters leave it in place.
+    fn stands_in(&self, index: usize) -> bool {
+        self.view.layout.visible.get(index) == Some(&true)
             && matches!(self.fold(index), Fold::Folded(_))
-        {
-            return false;
-        }
-        (self.hide_merges && commit.kind == CommitKind::Revision && commit.parents.len() > 1)
-            || (self.view.graph.branch_points.get(index) != Some(&true)
-                && commit.decorations.is_empty()
-                && commit_type(commit)
-                    .is_some_and(|kind| self.hidden_types.contains(kind.as_ref())))
+    }
+
+    fn merge_filtered(&self, commit: &Commit) -> bool {
+        self.hide_merges && commit.kind == CommitKind::Revision && commit.parents.len() > 1
+    }
+
+    /// Commits labelled with refs stay as context.
+    fn type_filtered(&self, commit: &Commit) -> bool {
+        commit.decorations.is_empty()
+            && commit_type(commit).is_some_and(|kind| self.hidden_types.contains(kind.as_ref()))
     }
 
     /// The type to hide a merge by when the filters hide every commit it
     /// merged, so it stands for nothing shown. Its own subject must have a
     /// hidden type or none, as merges often get Git's untyped subjects.
-    /// Like other commits, it stays as context at branch points and refs.
+    /// Like other commits, it stays as context at refs.
     fn merged_type(&self, merge: usize, commits: Rows<'_>, hidden: &[bool]) -> Option<String> {
         let commit = &commits[merge];
         let graph = &self.view.graph;
-        if self.reflog.is_some()
-            || commit.kind != CommitKind::Revision
+        if commit.kind != CommitKind::Revision
             || commit.parents.len() < 2
-            || graph.branch_points[merge]
             || !commit.decorations.is_empty()
             || commit_type(commit).is_some_and(|kind| !self.hidden_types.contains(kind.as_ref()))
         {
@@ -1209,21 +1215,35 @@ impl Folds {
             return;
         }
         let mut layout = self.view.layout.clone();
-        let mut hidden = vec![false; commits.len()];
-        // Parents first, so a merge sees which of its commits are hidden.
-        let order = self.view.graph.order.iter().rev();
-        for &index in order.filter(|&&node| node < commits.len()) {
-            hidden[index] = self.hidden_itself(index, &commits[index]);
-            if hidden[index] {
-                continue;
+        let rows = commits.len();
+        let mut hidden = vec![false; rows];
+        let mut merge_filtered = vec![false; rows];
+        if self.reflog.is_none() {
+            // Parents first, so a merge sees which of its commits are hidden.
+            let order = self.view.graph.order.iter().rev();
+            for &index in order.filter(|&&node| node < rows) {
+                let commit = &commits[index];
+                if !self.stands_in(index) {
+                    merge_filtered[index] = self.merge_filtered(commit);
+                    hidden[index] = merge_filtered[index] || self.type_filtered(commit);
+                }
+                if hidden[index] {
+                    continue;
+                }
+                if let Some(kind) = self.merged_type(index, commits, &hidden) {
+                    hidden[index] = true;
+                    self.view.merged_types.insert(index, kind);
+                }
             }
-            if let Some(kind) = self.merged_type(index, commits, &hidden) {
-                hidden[index] = true;
-                self.view.merged_types.insert(index, kind);
-            }
+            self.keep_shown_forks(&mut hidden, &merge_filtered);
         }
         for (index, commit) in commits.iter().enumerate() {
             self.view.hidden_count += usize::from(hidden[index]);
+            if self.view.merged_types.contains_key(&index) {
+                // Drawn without the lane of the commits it merged.
+                layout.folded[index] = true;
+                layout.visible[index] = false;
+            }
             // Keep merge junctions in the drawing even when their text is
             // filtered out. Merge folds still control branch visibility.
             layout.visible[index] &= !hidden[index] || commit.parents.len() > 1;
@@ -1239,6 +1259,42 @@ impl Folds {
         }
         self.view.hidden = hidden;
         self.view.filtered = Some(layout);
+    }
+
+    /// Show the branch points hidden by type where shown lanes fork, as
+    /// where they branch off. The lane of a merge drawn without its side
+    /// history, as when folded, leads nowhere.
+    fn keep_shown_forks(&mut self, hidden: &mut [bool], merge_filtered: &[bool]) {
+        let graph = &self.view.graph;
+        let mut children = vec![Vec::new(); graph.parents.len()];
+        for (child, parents) in graph.parents.iter().enumerate() {
+            for &(parent, side) in parents {
+                children[parent].push((child, side));
+            }
+        }
+        // Whether a node leads to a shown row, children first.
+        let mut shown = vec![false; graph.parents.len()];
+        for &node in &graph.order {
+            let lanes = (children[node].iter())
+                .filter(|&&(child, side)| {
+                    shown[child]
+                        && !(side
+                            && (self.view.layout.folded.get(child) == Some(&true)
+                                || self.view.merged_types.contains_key(&child)))
+                })
+                .count();
+            if node < graph.rows
+                && hidden[node]
+                && !merge_filtered[node]
+                && graph.branch_points[node]
+                && lanes > 1
+            {
+                hidden[node] = false;
+                self.view.merged_types.remove(&node);
+            }
+            shown[node] =
+                lanes > 0 || (node < graph.rows && self.view.layout.visible[node] && !hidden[node]);
+        }
     }
 
     /// The nearest shown fold whose side history leads to a hidden row.
@@ -2978,6 +3034,8 @@ mod tests {
             for commit in &mut commits {
                 commit.subject = "test: context".into();
             }
+            commits[0].decorations = "left".into();
+            commits[1].decorations = "right".into();
             let ancestry = HashMap::from([("omitted-left".into(), vec!["fork".into()])]);
             let mut folds = folds_with(Some(ancestry));
             settled(&mut folds, &commits, |f| f.refresh(&commits)).unwrap();
@@ -2985,15 +3043,15 @@ mod tests {
                 f.toggle_type(Some("test"), &commits)
             })
             .unwrap();
-            assert_eq!(shown(&folds, &commits), ["fork"]);
-            assert_eq!(folds.hidden_count(), 3);
+            assert_eq!(shown(&folds, &commits), ["left", "right", "fork"]);
+            assert_eq!(folds.hidden_count(), 1);
             assert!(!folds.filter_hidden(2, &commits[2]));
 
             // A refreshed linear history no longer has a branch point.
             commits.remove(1);
             settled(&mut folds, &commits, |f| f.refresh(&commits)).unwrap();
-            assert!(shown(&folds, &commits).is_empty());
-            assert_eq!(folds.hidden_count(), 3);
+            assert_eq!(shown(&folds, &commits), ["left"]);
+            assert_eq!(folds.hidden_count(), 2);
         }
     }
 
@@ -3053,6 +3111,39 @@ mod tests {
         folds.toggle(0, &commits).unwrap();
         assert_eq!(shown(&folds, &commits), ["merge", "base"]);
         assert_eq!(folds.hidden_count(), 2);
+    }
+
+    #[test]
+    fn type_filters_hide_forks_of_hidden_branches() {
+        let mut commits = vec![
+            commit("merge", &["main", "side"]),
+            commit("side", &["fork"]),
+            commit("main", &["fork"]),
+            commit("fork", &["base"]),
+            commit("base", &[]),
+        ];
+        commits[0].subject = "Merge branch 'side'".into();
+        commits[1].subject = "refactor: side".into();
+        commits[2].subject = "feat: main".into();
+        commits[3].subject = "fix: fork".into();
+        let mut folds = folds_with(None);
+        folds.refresh(&commits).unwrap();
+        folds.toggle_type(Some("fix"), &commits).unwrap();
+        assert_eq!(
+            shown(&folds, &commits),
+            ["merge", "side", "main", "fork", "base"]
+        );
+        folds.toggle_type(Some("refactor"), &commits).unwrap();
+        assert_eq!(shown(&folds, &commits), ["main", "base"]);
+        assert_eq!(folds.hidden_count(), 3);
+        // Nor is the hidden merge's empty lane drawn.
+        for i in [2, 4] {
+            assert_eq!(plain(&folds.graph(i, &commits[i])), ["* "]);
+        }
+        // Folding the merge also leaves its fork no shown lane.
+        folds.toggle_type(Some("refactor"), &commits).unwrap();
+        folds.toggle(0, &commits).unwrap();
+        assert_eq!(shown(&folds, &commits), ["merge", "main", "base"]);
     }
 
     #[test]

@@ -29,7 +29,9 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - Type filters also hide merges whose merged commits they all hide, folded or
   not, unless the merge's own subject has a shown type or it is labelled with
-  a ref or is a branch point.
+  a ref.
+- Type filters keep branch points visible only where shown branches fork, so
+  hiding a branch's commits also hides where it branched off.
 
 ### Fixed
 
