@@ -4680,14 +4680,12 @@ impl App {
         };
         let target = &self.commits[index];
         if self.log_folds.filter_hidden(index, target) {
-            let kind = crate::log_folds::commit_type(target);
+            let kind = self.log_folds.hiding_type(index, target);
             let merge = target.parents.len() > 1;
             let shown = self
                 .log_folds
                 .change_filters(&self.commits, |types, merges| {
-                    bookmark.shown_type = kind
-                        .filter(|kind| types.remove(kind.as_ref()))
-                        .map(std::borrow::Cow::into_owned);
+                    bookmark.shown_type = kind.filter(|kind| types.remove(kind));
                     bookmark.shown_merges = merge && std::mem::take(merges);
                 });
             if let Err(error) = shown {

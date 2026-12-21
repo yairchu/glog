@@ -503,6 +503,8 @@ In Log, press `t` or click **[t hide TYPE]** in the top bar to hide the
 selected commit's type. For example, on `test(failing): reproduce crash`, this
 hides `test` commits except branch points and commits labelled with refs
 (branches, remote branches, tags, or `HEAD`), which stay visible as context.
+Merges whose merged commits are all hidden are hidden too, unless their own
+subjects have a shown type.
 Branch points are commits with multiple children in the loaded history,
 including connections through intermediate commits omitted by Git.
 Scopes and breaking-change markers (`feat!:`,

@@ -294,6 +294,10 @@ impl LogFolds {
         self.folds.filter_hidden(self.row(index), commit)
     }
 
+    pub fn hiding_type(&self, index: usize, commit: &Commit) -> Option<String> {
+        self.folds.hiding_type(self.row(index), commit)
+    }
+
     pub fn toggle_type(&mut self, kind: Option<&str>, commits: &[Commit]) -> Result<(), String> {
         self.folds.toggle_type(kind, Rows::new(commits))
     }
@@ -469,6 +473,10 @@ struct View {
     graph: Graph,
     layout: Layout,
     filtered: Option<Layout>,
+    // The rows `filtered` hides, and the type hiding each merge whose
+    // merged commits it all hides.
+    hidden: Vec<bool>,
+    merged_types: HashMap<usize, String>,
     hidden_count: usize,
     // Whether the choices wait for omitted history, and are shown
     // unfolded and unfiltered meanwhile.
@@ -1070,6 +1078,8 @@ impl Folds {
             graph,
             layout,
             filtered: None,
+            hidden: Vec::new(),
+            merged_types: HashMap::new(),
             hidden_count: 0,
             pending,
             order: commits.order(),
@@ -1083,6 +1093,22 @@ impl Folds {
     }
 
     fn filter_hidden(&self, index: usize, commit: &Commit) -> bool {
+        if self.view.filtered.is_some() {
+            return self.view.hidden.get(index) == Some(&true);
+        }
+        self.hidden_itself(index, commit)
+    }
+
+    /// The hidden type to show to reveal a row the filters hide.
+    fn hiding_type(&self, index: usize, commit: &Commit) -> Option<String> {
+        commit_type(commit)
+            .filter(|kind| self.hidden_types.contains(kind.as_ref()))
+            .map(Cow::into_owned)
+            .or_else(|| self.view.merged_types.get(&index).cloned())
+    }
+
+    /// Whether the filters hide a row by its own subject or parents.
+    fn hidden_itself(&self, index: usize, commit: &Commit) -> bool {
         if self.reflog.is_some() {
             return false;
         }
@@ -1098,6 +1124,51 @@ impl Folds {
                 && commit.decorations.is_empty()
                 && commit_type(commit)
                     .is_some_and(|kind| self.hidden_types.contains(kind.as_ref())))
+    }
+
+    /// The type to hide a merge by when the filters hide every commit it
+    /// merged, so it stands for nothing shown. Its own subject must have a
+    /// hidden type or none, as merges often get Git's untyped subjects.
+    /// Like other commits, it stays as context at branch points and refs.
+    fn merged_type(&self, merge: usize, commits: Rows<'_>, hidden: &[bool]) -> Option<String> {
+        let commit = &commits[merge];
+        let graph = &self.view.graph;
+        if self.reflog.is_some()
+            || commit.kind != CommitKind::Revision
+            || commit.parents.len() < 2
+            || graph.branch_points[merge]
+            || !commit.decorations.is_empty()
+            || commit_type(commit).is_some_and(|kind| !self.hidden_types.contains(kind.as_ref()))
+        {
+            return None;
+        }
+        // The merged commits are those its side parents reach before the
+        // branch points where the side history forks off, as from where it
+        // started; those stay shown anyway.
+        let mut todo: Vec<_> = (graph.parents[merge].iter())
+            .filter(|(_, side)| *side)
+            .map(|&(parent, _)| parent)
+            .collect();
+        let mut visited = HashSet::new();
+        let mut kind = None;
+        while let Some(node) = todo.pop() {
+            if graph.branch_points[node] || !visited.insert(node) {
+                continue;
+            }
+            if node < graph.rows {
+                if !hidden[node] {
+                    return None;
+                }
+                kind = kind.or_else(|| {
+                    commit_type(&commits[node])
+                        .filter(|kind| self.hidden_types.contains(kind.as_ref()))
+                        .map(Cow::into_owned)
+                        .or_else(|| self.view.merged_types.get(&node).cloned())
+                });
+            }
+            todo.extend(graph.parents[node].iter().map(|&(parent, _)| parent));
+        }
+        kind
     }
 
     fn toggle_type(&mut self, kind: Option<&str>, commits: Rows<'_>) -> Result<(), String> {
@@ -1138,11 +1209,19 @@ impl Folds {
             return;
         }
         let mut layout = self.view.layout.clone();
-        let hidden: Vec<_> = commits
-            .iter()
-            .enumerate()
-            .map(|(index, commit)| self.filter_hidden(index, commit))
-            .collect();
+        let mut hidden = vec![false; commits.len()];
+        // Parents first, so a merge sees which of its commits are hidden.
+        let order = self.view.graph.order.iter().rev();
+        for &index in order.filter(|&&node| node < commits.len()) {
+            hidden[index] = self.hidden_itself(index, &commits[index]);
+            if hidden[index] {
+                continue;
+            }
+            if let Some(kind) = self.merged_type(index, commits, &hidden) {
+                hidden[index] = true;
+                self.view.merged_types.insert(index, kind);
+            }
+        }
         for (index, commit) in commits.iter().enumerate() {
             self.view.hidden_count += usize::from(hidden[index]);
             // Keep merge junctions in the drawing even when their text is
@@ -1155,9 +1234,10 @@ impl Folds {
         let reached = Layout::with_folds(graph, &layout.folded).1;
         layout.graphs = layout.draw(graph, commits, &layout.folded, &reached, &hidden);
         layout.git_ascii = false;
-        for (visible, hidden) in layout.visible.iter_mut().zip(hidden) {
+        for (visible, &hidden) in layout.visible.iter_mut().zip(&hidden) {
             *visible &= !hidden;
         }
+        self.view.hidden = hidden;
         self.view.filtered = Some(layout);
     }
 
@@ -1315,7 +1395,7 @@ struct Graph {
     // Children before parents.
     order: Vec<usize>,
     tips: Vec<bool>,
-    // Commits with multiple children anchor the points where history forks.
+    // Nodes with multiple children anchor the points where history forks.
     branch_points: Vec<bool>,
     // The first row with a parent that is neither loaded nor known to be
     // irrelevant. Omitted commits may connect it to any row below it.
@@ -1400,10 +1480,7 @@ impl Graph {
         for &(parent, _) in parents.iter().flatten() {
             incoming[parent] += 1;
         }
-        let branch_points = incoming[..rows]
-            .iter()
-            .map(|&children| children > 1)
-            .collect();
+        let branch_points = incoming.iter().map(|&children| children > 1).collect();
         let mut todo: Vec<_> = (0..nodes).filter(|&n| incoming[n] == 0).collect();
         let mut order = Vec::with_capacity(nodes);
         while let Some(node) = todo.pop() {
@@ -2964,6 +3041,7 @@ mod tests {
         commits[2].subject = "test: main".into();
         let mut folds = folds_with(None);
         folds.refresh(&commits).unwrap();
+        commits[0].subject = "feat: merge".into();
         folds.toggle(0, &commits).unwrap();
         folds.toggle_type(Some("test"), &commits).unwrap();
         assert_eq!(shown(&folds, &commits), ["merge", "base"]);
@@ -2975,6 +3053,44 @@ mod tests {
         folds.toggle(0, &commits).unwrap();
         assert_eq!(shown(&folds, &commits), ["merge", "base"]);
         assert_eq!(folds.hidden_count(), 2);
+    }
+
+    #[test]
+    fn type_filters_hide_merges_of_only_hidden_commits() {
+        let mut commits = vec![
+            commit("merge", &["main", "side"]),
+            commit("side", &["side-base"]),
+            commit("side-base", &["base"]),
+            commit("main", &["base"]),
+            commit("base", &[]),
+        ];
+        commits[0].subject = "Merge branch 'side'".into();
+        commits[1].subject = "test: side".into();
+        commits[2].subject = "docs: side".into();
+        let mut folds = folds_with(None);
+        folds.refresh(&commits).unwrap();
+        folds.toggle_type(Some("test"), &commits).unwrap();
+        assert_eq!(
+            shown(&folds, &commits),
+            ["merge", "side-base", "main", "base"]
+        );
+        folds.toggle_type(Some("docs"), &commits).unwrap();
+        for folded in [false, true] {
+            assert_eq!(shown(&folds, &commits), ["main", "base"]);
+            assert_eq!(folds.hidden_count(), 3);
+            // Following a link to it shows the type of what it merged.
+            assert_eq!(folds.hiding_type(0, &commits[0]).as_deref(), Some("test"));
+            if !folded {
+                folds.toggle(0, &commits).unwrap();
+            }
+        }
+        // A merge with a shown type, or a ref, stays.
+        for (subject, decorations) in [("feat: merge", ""), ("test: merge", "tag: v1")] {
+            commits[0].subject = subject.into();
+            commits[0].decorations = decorations.into();
+            folds.refresh(&commits).unwrap();
+            assert_eq!(shown(&folds, &commits), ["merge", "main", "base"]);
+        }
     }
 
     #[test]

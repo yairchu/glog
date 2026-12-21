@@ -25,6 +25,12 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   `:restart` to reopen the current view in it, keeping options such as
   `--color-moved` and the context lines set with `+` and `-`.
 
+### Changed
+
+- Type filters also hide merges whose merged commits they all hide, folded or
+  not, unless the merge's own subject has a shown type or it is labelled with
+  a ref or is a branch point.
+
 ### Fixed
 
 - `F` and `B` work on a collapsed file in Show, and they and `e` open a file
