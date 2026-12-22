@@ -505,7 +505,7 @@ fn page(command: Command, topic: Option<&str>) -> Page {
     match (command, topic) {
         (Log, _) => Page {
             usage: "glog [log] [options] [git log arguments] [--] [pathspec...]",
-            options: &[LOG_OPTIONS, DATE, WATCH],
+            options: &[LOG_OPTIONS, DATE, WATCH, UNIFIED],
             patch_options: true,
             operands: Operands { pattern: false, kinds: &[Kind::Revision, Kind::Path], pathspecs: true },
             sections: &[("History", LOG), ("Graph", GRAPH)],
@@ -561,7 +561,7 @@ fn page(command: Command, topic: Option<&str>) -> Page {
         },
         (Show, _) => Page {
             usage: "glog show [--stat] [commit] [-- pathspec...]\n       glog show REV:path",
-            options: &[&[Opt { usage: "--stat", text: "Start with expandable file summaries" }]],
+            options: &[&[Opt { usage: "--stat", text: "Start with expandable file summaries" }], UNIFIED],
             patch_options: true,
             operands: Operands { pattern: false, kinds: &[Kind::Revision], pathspecs: true },
             sections: &[("Commits", SHOW), ("Links", LINKS), ("Files", FILE), ("Summaries", SUMMARY), ("Moved code", MOVED_CODE), ("Code statistics", STATS)],
@@ -671,6 +671,11 @@ const LOG_OPTIONS: &[Opt] = &[
         text: "Hide comma-separated commit types (e.g. test,refactor,docs);\nT clears filters",
     },
 ];
+const UNIFIED: &[Opt] = &[Opt {
+    usage: "--unified=N",
+    text: "Same as --context=N (short form: -UN)",
+}];
+
 const PATCH_OPTIONS: &[Opt] = &[Opt { usage: "--color-moved[=MODE]", text: "Highlight moved code for this session (bare flag: zebra).\nModes: no, default, plain, blocks, zebra, dimmed-zebra" }, Opt { usage: "--no-color-moved", text: "Disable moved-code highlighting for this session" }, Opt { usage: "--color-moved-ws=MODES", text: "Set moved-code whitespace matching (comma-separated):\nno, ignore-space-at-eol, ignore-space-change, ignore-all-space,\nor allow-indentation-change (cannot combine with ignore modes)" }, Opt { usage: "--no-color-moved-ws", text: "Match moved-code whitespace exactly for this session" }, Opt { usage: "--context=N", text: "Show N context lines around changes for this session;\n+ and - in Show adjust it" }];
 
 const BISECT: &str =

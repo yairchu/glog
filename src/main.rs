@@ -253,7 +253,7 @@ fn launch_in(
     let (settings, command_args) = if command.has_literal_operands() {
         (patch_options::Options::default(), command_args)
     } else {
-        patch_options::parse_args(&command_args)?
+        command.parse_patch_options(&command_args)?
     };
     let blame_date = if command.has_literal_operands() {
         None
@@ -358,7 +358,7 @@ fn initialize_session(settings: patch_options::Options, startup: bool) -> Result
     if startup {
         patch_options::initialize(settings);
     } else if settings != patch_options::Options::default() {
-        return Err("Set --color-moved and --context options when starting glog".into());
+        return Err("Set --color-moved, --context, and -U options when starting glog".into());
     }
     Ok(())
 }
@@ -548,7 +548,7 @@ fn with_session_args(args: &[String], session: &[String]) -> Vec<String> {
     }
     let leading = exit_on_esc_index(command, command_args).map_or(0, |index| index + 1);
     let (leading, options) = command_args.split_at(leading);
-    let Ok((_, rest)) = patch_options::parse_args(options) else {
+    let Ok((_, rest)) = command.parse_patch_options(options) else {
         return args.to_vec();
     };
     let name = &args[..args.len() - command_args.len()];
@@ -629,6 +629,17 @@ impl Command {
             self,
             Command::Grep | Command::LsFiles | Command::GithubSearch | Command::GithubReadFile
         )
+    }
+
+    /// Split off the session's patch options from the command's arguments.
+    fn parse_patch_options(
+        self,
+        args: &[String],
+    ) -> Result<(patch_options::Options, Vec<String>), String> {
+        match self {
+            Command::Log | Command::Show => patch_options::parse_commit_args(args),
+            _ => patch_options::parse_args(args),
+        }
     }
 
     /// Why the command has nothing to browse.
@@ -1358,6 +1369,20 @@ mod tests {
         assert_eq!(
             reopen_args(&app, launched, &launch, &args(&["--context=7"])),
             args(&["diff", "--context=7", "--unified=7", "HEAD"])
+        );
+    }
+
+    #[test]
+    fn restart_replaces_unified_context_adjusted_in_commit_patches() {
+        let args = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        let session = args(&["--context=7"]);
+        assert_eq!(
+            with_session_args(&args(&["-U5", "main"]), &session),
+            args(&["--context=7", "main"])
+        );
+        assert_eq!(
+            with_session_args(&args(&["show", "--unified=5", "main"]), &session),
+            args(&["show", "--context=7", "main"])
         );
     }
 
