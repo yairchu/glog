@@ -70,6 +70,17 @@ fn parse_whitespace(value: &str) -> Result<String, String> {
 
 /// Consume session flags without consuming Git's patterns or literal pathspecs.
 pub fn parse_args(args: &[String]) -> Result<(Options, Vec<String>), String> {
+    parse(args, false)
+}
+
+/// [`parse_args`] for commands that show commits' own patches, where Git's
+/// `-U` also sets the session's context lines. Forwarded to `git log`, it
+/// would make Git generate every listed commit's patch.
+pub fn parse_commit_args(args: &[String]) -> Result<(Options, Vec<String>), String> {
+    parse(args, true)
+}
+
+fn parse(args: &[String], unified: bool) -> Result<(Options, Vec<String>), String> {
     let mut options = Options::default();
     let mut rest = Vec::new();
     let mut args = args.iter();
@@ -100,6 +111,8 @@ pub fn parse_args(args: &[String]) -> Result<(Options, Vec<String>), String> {
             let lines = value
                 .parse()
                 .map_err(|_| format!("invalid --context {value:?}; expected a line count"))?;
+            options.context = Some(lines);
+        } else if let Some(lines) = unified_context(arg).filter(|_| unified) {
             options.context = Some(lines);
         } else {
             rest.push(arg.clone());
@@ -290,6 +303,29 @@ mod tests {
             with_context(&explicit, 4),
             args(&["--unified=4", "A", "--unified=4", "B", "--", "-U1"])
         );
+    }
+
+    #[test]
+    fn unified_sets_the_session_context_of_commit_patches() {
+        let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        for (given, context) in [
+            (&["-U0"][..], 0),
+            (&["--unified=7"], 7),
+            (&["--context=2", "-U5"], 5),
+            (&["-U5", "--context=2"], 2),
+        ] {
+            let (options, rest) = parse_commit_args(&args(given)).unwrap();
+            assert_eq!(options.context, Some(context), "{given:?}");
+            assert!(rest.is_empty(), "{given:?}");
+        }
+        let literal = args(&["--grep", "-U1", "HEAD", "--", "-U2"]);
+        assert_eq!(
+            parse_commit_args(&literal).unwrap(),
+            (Options::default(), literal)
+        );
+        // Diff keeps its own -U apart from the session's context.
+        let diff = args(&["-U3"]);
+        assert_eq!(parse_args(&diff).unwrap(), (Options::default(), diff));
     }
 
     #[test]

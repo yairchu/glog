@@ -5,6 +5,12 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ## Unreleased
 
+### Fixed
+
+- `-UN` and `--unified=N` set the context lines in Log and `glog show`, like
+  `--context=N`. Log ignored them, slowly generating every commit's patch, and
+  `glog show` rejected them.
+
 ## 1.7.0 - 2026-12-21
 
 ### Added
