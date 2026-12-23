@@ -90,9 +90,7 @@ fn parse(args: &[String], unified: bool) -> Result<(Options, Vec<String>), Strin
             rest.extend(args.cloned());
             break;
         }
-        // Of the values Git options take, only search patterns can sensibly
-        // spell a session flag.
-        if crate::log_format::takes_pattern(arg) {
+        if crate::log_format::takes_git_value(arg) {
             rest.push(arg.clone());
             if let Some(value) = args.next() {
                 rest.push(value.clone());

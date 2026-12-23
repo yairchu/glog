@@ -36,14 +36,14 @@ pub(crate) fn date_style(args: &[String]) -> Option<String> {
     while let Some(arg) = args.next() {
         if arg == "--" {
             break;
-        } else if crate::log_format::takes_pattern(arg) {
-            args.next();
         } else if arg == "--date" {
             style = args.next().cloned();
         } else if let Some(value) = arg.strip_prefix("--date=") {
             style = Some(value.to_owned());
         } else if arg == "--relative-date" {
             style = Some("relative".to_owned());
+        } else if crate::log_format::takes_git_value(arg) {
+            args.next();
         }
     }
     style

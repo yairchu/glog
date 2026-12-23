@@ -944,11 +944,41 @@ pub struct LogOptions {
     pub search: Option<crate::search::Seed>,
 }
 
-/// Git consumes the following argument verbatim as a search pattern.
-pub(crate) fn takes_pattern(arg: &str) -> bool {
+/// Git's Log option forms that consume the next token, even when it looks
+/// like another flag.
+pub(crate) fn takes_git_value(arg: &str) -> bool {
     matches!(
         arg,
-        "--grep" | "--grep-reflog" | "--author" | "--committer" | "-G" | "-S"
+        "--grep"
+            | "--grep-reflog"
+            | "--author"
+            | "--committer"
+            | "-G"
+            | "-S"
+            | "--exclude"
+            | "--glob"
+            | "--default"
+            | "--decorate-refs"
+            | "--decorate-refs-exclude"
+            | "--since"
+            | "--since-as-filter"
+            | "--after"
+            | "--until"
+            | "--before"
+            | "--date"
+            | "--encoding"
+            | "--skip"
+            | "--max-count"
+            | "-n"
+            | "-L"
+            | "-O"
+            | "--diff-filter"
+            | "--find-object"
+            | "--diff-algorithm"
+            | "--output"
+            | "--line-prefix"
+            | "--src-prefix"
+            | "--dst-prefix"
     )
 }
 
@@ -963,17 +993,15 @@ pub fn parse_args(args: &[String]) -> Result<(LogFormat, LogOptions, Vec<String>
     let mut ignore_case = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        // Git consumes the next argument as a pattern even when it looks like
-        // a display flag or the pathspec separator.
-        if takes_pattern(arg) {
-            let pattern = args
+        if takes_git_value(arg) {
+            let value = args
                 .next()
-                .ok_or_else(|| format!("{arg} requires a pattern"))?;
+                .ok_or_else(|| format!("{arg} requires a value"))?;
             if arg == "-G" || arg == "-S" {
-                pickaxes.push((arg == "-G", pattern.clone()));
+                pickaxes.push((arg == "-G", value.clone()));
             }
             git_args.push(arg.clone());
-            git_args.push(pattern.clone());
+            git_args.push(value.clone());
             continue;
         }
         if crate::git::is_options_end(arg) {

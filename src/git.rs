@@ -161,7 +161,7 @@ pub struct Traversal {
 }
 
 impl Traversal {
-    /// Patterns and pathspecs can spell traversal flags. Git lets the last
+    /// Option values and pathspecs can spell traversal flags. Git lets the last
     /// first-parent option win, while each --reverse toggles the display order.
     /// Also returns where a reversing --reverse is.
     fn parse(user_args: &[String]) -> (Self, Option<usize>) {
@@ -169,7 +169,7 @@ impl Traversal {
         let mut reverse = None;
         let mut args = user_args[..options_end(user_args)].iter().enumerate();
         while let Some((index, arg)) = args.next() {
-            if crate::log_format::takes_pattern(arg) {
+            if crate::log_format::takes_git_value(arg) {
                 args.next();
                 continue;
             }
@@ -1071,14 +1071,14 @@ pub(crate) fn is_options_end(arg: &str) -> bool {
 }
 
 /// Where Git stops reading options in Log arguments: at `--` or
-/// `--end-of-options`, but not at a search pattern that looks like the latter.
+/// `--end-of-options`, except when it belongs to an option as its value.
 fn options_end(args: &[String]) -> usize {
     let mut index = 0;
     while let Some(arg) = args.get(index) {
         if is_options_end(arg) {
             return index;
         }
-        index += if crate::log_format::takes_pattern(arg) {
+        index += if crate::log_format::takes_git_value(arg) {
             2
         } else {
             1
