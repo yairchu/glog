@@ -366,6 +366,26 @@ mod tests {
     }
 
     #[test]
+    fn log_preserves_unified_shaped_diff_option_values() {
+        for (flag, value) in [
+            ("-I", "-U3"),
+            ("-pI", "-U"),
+            ("--ignore-matching-lines", "--unified"),
+            ("--anchored", "--unified=3"),
+            ("--word-diff-regex", "-U3"),
+            ("--rotate-to", "-U3"),
+            ("--skip-to", "-U3"),
+        ] {
+            let args = ["HEAD", flag, value, "-U7"].map(str::to_owned);
+            let (options, rest) = parse_commit_args(&args).unwrap();
+            assert_eq!(options.context, Some(7), "{flag}");
+            assert_eq!(rest, ["HEAD", flag, value], "{flag}");
+            let (_, _, forwarded) = crate::log_format::parse_args(&rest).unwrap();
+            assert_eq!(forwarded, rest, "{flag}");
+        }
+    }
+
+    #[test]
     fn session_flags_preserve_patterns_paths_and_other_options() {
         let parse =
             |args: &[&str]| parse_args(&args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>());
