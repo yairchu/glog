@@ -30,7 +30,10 @@ const USAGE: &str = "use glog blame [-L LINE] [--date=STYLE] [revision] [--] fil
 
 /// The date style a command's arguments request for Blames opened from its
 /// view. As in Git, the last `--date` or `--relative-date` before `--` wins.
-pub(crate) fn date_style(args: &[String]) -> Option<String> {
+pub(crate) fn date_style(
+    args: &[String],
+    options: crate::log_format::GitOptions,
+) -> Option<String> {
     let mut style = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -42,7 +45,7 @@ pub(crate) fn date_style(args: &[String]) -> Option<String> {
             style = Some(value.to_owned());
         } else if arg == "--relative-date" {
             style = Some("relative".to_owned());
-        } else if crate::log_format::takes_git_value(arg) {
+        } else if options.takes_value(arg) {
             args.next();
         }
     }

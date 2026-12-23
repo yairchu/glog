@@ -1,5 +1,6 @@
 //! Patch display preferences shared by every view in a session.
 
+use crate::log_format::GitOptions;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -70,17 +71,29 @@ fn parse_whitespace(value: &str) -> Result<String, String> {
 
 /// Consume session flags without consuming Git's patterns or literal pathspecs.
 pub fn parse_args(args: &[String]) -> Result<(Options, Vec<String>), String> {
-    parse(args, false)
+    parse_command_args(args, GitOptions::Log)
+}
+
+/// [`parse_args`] for a command whose arguments follow `options`.
+pub fn parse_command_args(
+    args: &[String],
+    options: GitOptions,
+) -> Result<(Options, Vec<String>), String> {
+    parse(args, false, options)
 }
 
 /// [`parse_args`] for commands that show commits' own patches, where Git's
 /// `-U` also sets the session's context lines. Forwarded to `git log`, it
 /// would make Git generate every listed commit's patch.
 pub fn parse_commit_args(args: &[String]) -> Result<(Options, Vec<String>), String> {
-    parse(args, true)
+    parse(args, true, GitOptions::Log)
 }
 
-fn parse(args: &[String], unified: bool) -> Result<(Options, Vec<String>), String> {
+fn parse(
+    args: &[String],
+    unified: bool,
+    git_options: GitOptions,
+) -> Result<(Options, Vec<String>), String> {
     let mut options = Options::default();
     let mut rest = Vec::new();
     let mut args = args.iter();
@@ -90,7 +103,7 @@ fn parse(args: &[String], unified: bool) -> Result<(Options, Vec<String>), Strin
             rest.extend(args.cloned());
             break;
         }
-        if crate::log_format::takes_git_value(arg) {
+        if git_options.takes_value(arg) {
             rest.push(arg.clone());
             if let Some(value) = args.next() {
                 rest.push(value.clone());

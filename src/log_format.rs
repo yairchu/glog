@@ -956,6 +956,28 @@ pub(crate) fn diff_bundle(arg: &str) -> Option<(&str, &str)> {
     Some(short.split_at(flags))
 }
 
+/// Which Git option grammar a command's arguments follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GitOptions {
+    /// Log, diff, and the commands that take their options.
+    Log,
+    /// Commands such as blame and branch, where `-n` and `-l` take no value.
+    NonLog,
+}
+
+impl GitOptions {
+    /// Whether `arg` consumes the next token, even when it looks like
+    /// another flag.
+    pub(crate) fn takes_value(self, arg: &str) -> bool {
+        match self {
+            GitOptions::Log => takes_git_value(arg),
+            GitOptions::NonLog => {
+                arg != "-n" && !matches!(diff_bundle(arg), Some((_, "l"))) && takes_git_value(arg)
+            }
+        }
+    }
+}
+
 /// Git's Log option forms that consume the next token, even when it looks
 /// like another flag.
 pub(crate) fn takes_git_value(arg: &str) -> bool {
