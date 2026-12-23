@@ -254,6 +254,10 @@ pub fn explicit_context(args: &[String]) -> Option<u32> {
 }
 
 pub(crate) fn unified_context(arg: &str) -> Option<u32> {
+    // Git treats an empty value on the long option as zero context.
+    if arg == "--unified=" {
+        return Some(0);
+    }
     arg.strip_prefix("--unified=")
         .or_else(|| arg.strip_prefix("-U"))
         .and_then(parse_unified_count)
