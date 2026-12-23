@@ -351,12 +351,16 @@ mod tests {
         for (given, context) in [
             (&["-U0"][..], 0),
             (&["--unified=7"], 7),
+            (&["-U-0"], 0),
+            (&["--unified= 0"], 0),
+            (&["-wU-0"], 0),
             (&["--context=2", "-U5"], 5),
             (&["-U5", "--context=2"], 2),
         ] {
             let (options, rest) = parse_commit_args(&args(given)).unwrap();
             assert_eq!(options.context, Some(context), "{given:?}");
-            assert!(rest.is_empty(), "{given:?}");
+            let expected = if given == ["-wU-0"] { &["-w"][..] } else { &[] };
+            assert_eq!(rest, expected, "{given:?}");
         }
         let literal = args(&["--grep", "-U1", "HEAD", "--", "-U2"]);
         assert_eq!(
