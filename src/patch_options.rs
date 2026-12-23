@@ -136,7 +136,7 @@ fn commit_context(arg: &str) -> Option<(&str, Option<u32>)> {
     let lines = if value.is_empty() {
         None
     } else {
-        Some(value.parse().ok()?)
+        Some(parse_unified_count(value)?)
     };
     Some((flags, lines))
 }
@@ -256,7 +256,13 @@ pub fn explicit_context(args: &[String]) -> Option<u32> {
 pub(crate) fn unified_context(arg: &str) -> Option<u32> {
     arg.strip_prefix("--unified=")
         .or_else(|| arg.strip_prefix("-U"))
-        .and_then(|lines| lines.parse().ok())
+        .and_then(parse_unified_count)
+}
+
+fn parse_unified_count(value: &str) -> Option<u32> {
+    // Git accepts leading ASCII whitespace and signed zero.
+    let lines: i64 = value.trim_ascii_start().parse().ok()?;
+    u32::try_from(lines).ok()
 }
 
 /// Diff options with their context lines set to `lines`.
