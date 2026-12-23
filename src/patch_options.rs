@@ -306,6 +306,26 @@ mod tests {
     }
 
     #[test]
+    fn bare_unified_keeps_existing_context_for_commit_patches() {
+        for flag in ["-U", "--unified"] {
+            let args = [flag.to_owned(), "HEAD".to_owned()];
+            assert_eq!(
+                parse_commit_args(&args).unwrap(),
+                (Options::default(), vec!["HEAD".to_owned()]),
+                "{flag}"
+            );
+            let with_context = ["-U0".to_owned(), flag.to_owned(), "HEAD".to_owned()];
+            let (options, rest) = parse_commit_args(&with_context).unwrap();
+            assert_eq!(options.context, Some(0), "{flag}");
+            assert_eq!(rest, ["HEAD"], "{flag}");
+            assert_eq!(
+                parse_args(&args).unwrap(),
+                (Options::default(), args.to_vec())
+            );
+        }
+    }
+
+    #[test]
     fn unified_sets_the_session_context_of_commit_patches() {
         let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
         for (given, context) in [
