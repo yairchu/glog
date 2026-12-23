@@ -114,6 +114,8 @@ fn parse(args: &[String], unified: bool) -> Result<(Options, Vec<String>), Strin
             options.context = Some(lines);
         } else if let Some(lines) = unified_context(arg).filter(|_| unified) {
             options.context = Some(lines);
+        } else if unified && matches!(arg.as_str(), "-U" | "--unified") {
+            // The bare flags request a patch with the existing context.
         } else {
             rest.push(arg.clone());
         }
