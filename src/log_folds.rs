@@ -1899,7 +1899,7 @@ impl Layout {
         }
         // A folded merge follows its first parent. Other edges pass
         // through omitted commits to the shown row they lead to.
-        let projected = (0..commits.len())
+        let projected: Vec<Vec<usize>> = (0..commits.len())
             .map(|index| {
                 let mut projected = Vec::new();
                 for &(parent, side) in &graph.parents[index] {
@@ -1952,7 +1952,10 @@ impl Layout {
                 (index, rows)
             })
             .collect();
+        let shown = |row: usize| self.visible[row] && commits[row].kind == CommitKind::Revision;
+        let chains = Chains::new(&projected, shown);
         Drawing::Plan(std::sync::Arc::new(Plan {
+            chains,
             visible: self.visible.clone(),
             trimmed: trimmed.to_vec(),
             nodes: commits.iter().map(|c| c.graph_node).collect(),
@@ -2026,6 +2029,7 @@ struct Plan {
     merges: Vec<bool>,
     // Each row's parent rows, past the commits it does not show.
     projected: Vec<Vec<usize>>,
+    chains: Chains,
     // Lanes refer to colours by their index.
     colours: Vec<String>,
     git_colours: Vec<Option<usize>>,
@@ -2035,6 +2039,162 @@ struct Plan {
     // Each style's lanes, assigned when the style is first shown.
     ascii: std::sync::OnceLock<Lanes>,
     unicode: std::sync::OnceLock<Lanes>,
+}
+
+/// Rows to look ahead for the lanes that will open beside a new one.
+const LOOKAHEAD: usize = 256;
+
+/// The most gaps to leave for them, bounding how wide the graph grows.
+const MAX_GAPS: usize = 2;
+
+/// The shown commits split into first-parent chains, each named by its first
+/// row, to tell how long a lane will last before drawing it.
+#[derive(Default)]
+struct Chains {
+    // The chain of each shown row.
+    of: Vec<Option<usize>>,
+    // Where the chain starting at a row ends, unless it is still open.
+    ends: HashMap<usize, End>,
+    // Each row's lanes to side parents that no earlier row leads to.
+    openings: Vec<Vec<usize>>,
+}
+
+/// The row where a lane ends, and whether it joins that row's lane there.
+#[derive(Clone, Copy)]
+struct End {
+    row: usize,
+    joins: bool,
+}
+
+impl Chains {
+    fn new(projected: &[Vec<usize>], shown: impl Fn(usize) -> bool) -> Self {
+        let rows = projected.len();
+        let mut chains = Self {
+            of: vec![None; rows],
+            ends: HashMap::new(),
+            openings: vec![Vec::new(); rows],
+        };
+        let mut reached = vec![false; rows];
+        for start in (0..rows).filter(|&row| shown(row)) {
+            for (side, &parent) in projected[start].iter().enumerate() {
+                if parent < rows && !std::mem::replace(&mut reached[parent], true) && side > 0 {
+                    chains.openings[start].push(parent);
+                }
+            }
+            if chains.of[start].is_some() {
+                continue;
+            }
+            let mut row = start;
+            let end = loop {
+                chains.of[row] = Some(start);
+                match projected[row].first() {
+                    None => {
+                        break Some(End {
+                            row: row + 1,
+                            joins: false,
+                        })
+                    }
+                    // Continues past the loaded commits.
+                    Some(&parent) if parent >= rows => break None,
+                    Some(&parent) if chains.of[parent].is_some() => {
+                        break Some(End {
+                            row: parent,
+                            joins: true,
+                        })
+                    }
+                    Some(&parent) => row = parent,
+                }
+            };
+            if let Some(end) = end {
+                chains.ends.insert(start, end);
+            }
+        }
+        chains
+    }
+
+    fn chain(&self, row: usize) -> Option<usize> {
+        self.of.get(row).copied().flatten()
+    }
+
+    /// Where a new lane leading to `parent` ends, or `None` when it is still
+    /// open at the last loaded row.
+    fn end(&self, parent: usize) -> Option<End> {
+        let chain = self.chain(parent)?;
+        if chain == parent {
+            self.ends.get(&chain).copied()
+        } else {
+            // Leads into the middle of another lane's chain.
+            Some(End {
+                row: parent,
+                joins: true,
+            })
+        }
+    }
+
+    /// The chain a lane ending at `end` joins.
+    fn joined(&self, end: Option<End>) -> Option<usize> {
+        end.filter(|end| end.joins)
+            .and_then(|end| self.chain(end.row))
+    }
+
+    /// The column for a new lane from the commit at `row` in `column` to
+    /// `parent`. Lanes that will open and end during this one, connected to
+    /// lanes on its left, would cross it, so leave gaps for them.
+    fn place(&self, lanes: &[Lane], row: usize, column: usize, parent: usize) -> usize {
+        let end = self.end(parent);
+        let joined = self.joined(end);
+        // A lane that joins one further left goes between the two.
+        let base = lanes[..column]
+            .iter()
+            .position(|lane| {
+                joined.is_some() && lane.is_some_and(|(to, _)| self.chain(to) == joined)
+            })
+            .unwrap_or(column);
+        let mut left: HashSet<usize> = lanes[..=base]
+            .iter()
+            .flatten()
+            .filter_map(|&(to, _)| self.chain(to))
+            .collect();
+        left.extend(self.chain(row).filter(|_| base == column));
+        let last = end.map_or(usize::MAX, |end| end.row);
+        let mut open: Vec<usize> = Vec::new();
+        let mut gaps = 0;
+        let mut first = None;
+        let ahead = (row + 1)..self.openings.len().min(last).min(row + 1 + LOOKAHEAD);
+        for opening in ahead {
+            for &side in &self.openings[opening] {
+                let Some(side_end) = self.end(side).filter(|end| end.row <= last) else {
+                    continue;
+                };
+                let connected = |chain: Option<usize>| chain.is_some_and(|c| left.contains(&c));
+                if !connected(self.chain(opening)) && !connected(self.joined(Some(side_end))) {
+                    continue;
+                }
+                if self.chain(side) == Some(side) {
+                    left.insert(side);
+                }
+                first.get_or_insert(opening);
+                open.retain(|&end| end > opening);
+                open.push(side_end.row);
+                gaps = gaps.max(open.len());
+            }
+        }
+        let mut gaps = gaps.min(MAX_GAPS);
+        let mut lane = base + 1;
+        while let Some(&occupant) = lanes.get(lane) {
+            // A lane that ends before the first of them opens leaves its gap.
+            let spare = occupant.is_none_or(|(to, _)| {
+                let end = self.chain(to).and_then(|chain| self.ends.get(&chain));
+                end.zip(first).is_some_and(|(end, first)| end.row <= first)
+            });
+            if occupant.is_none() && gaps == 0 {
+                return lane;
+            }
+            gaps -= usize::from(spare && gaps > 0);
+            lane += 1;
+        }
+        lane + gaps
+    }
 }
 
 /// The lane assignment of one graph style.
@@ -2065,7 +2225,8 @@ struct Row {
     lanes: Vec<Lane>,
     above: Vec<(usize, usize, usize)>,
     above_width: usize,
-    // Destination column and colour of the fork drawn beside the node.
+    // Destination column and colour of the fork drawn beside the node, on
+    // either side.
     opening: Option<(usize, usize)>,
 }
 
@@ -2126,6 +2287,7 @@ impl Plan {
     /// parents without a lane to its left. That is usually the first parent,
     /// keeping the mainline straight, but when the first parent's lane is to
     /// the left, a side parent takes the column rather than leave a gap.
+    /// `Chains::place` picks the columns of the other parents.
     fn step(&self, state: &mut State, index: usize, unicode: bool) -> Option<Row> {
         if !self.visible[index] || self.fixed.contains_key(&index) {
             return None;
@@ -2171,14 +2333,15 @@ impl Plan {
                     None => self.palette(state),
                 };
                 if unicode {
-                    // Take the nearest gap, or a new lane.
-                    insert = (insert..next.len())
-                        .find(|&lane| next[lane].is_none())
-                        .unwrap_or(next.len());
-                    if insert == next.len() {
-                        next.push(None);
+                    let lane = if insert == column {
+                        column
+                    } else {
+                        self.chains.place(&next, index, column, parent)
+                    };
+                    if lane >= next.len() {
+                        next.resize(lane + 1, None);
                     }
-                    next[insert] = Some((parent, colour));
+                    next[lane] = Some((parent, colour));
                 } else {
                     next.insert(insert, Some((parent, colour)));
                 }
@@ -2282,20 +2445,20 @@ impl Plan {
         if let Some((to, colour)) = row.opening {
             let colour = &self.colours[colour];
             cells.resize(cells.len().max(to + 2), (' ', ""));
-            for cell in &mut cells[column + 1..to] {
+            for cell in &mut cells[column.min(to) + 1..column.max(to)] {
                 *cell = if cell.0 == '│' {
                     ('┼', cell.1)
                 } else {
                     ('─', colour)
                 };
             }
-            cells[to] = ('╮', colour);
+            cells[to] = (if to > column { '╮' } else { '╭' }, colour);
         }
         render_cells(&cells)
     }
 }
 
-/// Move a simple rightward Unicode fork onto its merge node. The next row
+/// Move a simple Unicode fork onto its merge node. The next row
 /// receives the new lane vertically, so its route count and text agree.
 fn inline_opening(
     edges: &mut [(usize, usize, usize)],
@@ -2308,7 +2471,6 @@ fn inline_opening(
         .filter(|(_, (from, to, _))| from != to);
     let (edge, &(from, to, colour)) = moving.next()?;
     if from != column
-        || to < from
         || moving.next().is_some()
         || lanes.get(to / 2).is_some_and(Option::is_some)
         || !edges

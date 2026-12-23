@@ -5,6 +5,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ## Unreleased
 
+### Changed
+
+- The Unicode log graph leaves room beside a branch for shorter ones that open
+  and close while it lasts, so that fewer lanes cross.
+
 ### Fixed
 
 - `-UN` and `--unified=N` set the context lines in Log and `glog show`, like
