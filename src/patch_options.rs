@@ -349,6 +349,14 @@ mod tests {
     }
 
     #[test]
+    fn bundled_unified_sets_context_without_consuming_option_values() {
+        let args = ["-wU0", "-bwU", "-SU5", "-wI", "-wU7", "HEAD"].map(str::to_owned);
+        let (options, rest) = parse_commit_args(&args).unwrap();
+        assert_eq!(options.context, Some(0));
+        assert_eq!(rest, ["-w", "-bw", "-SU5", "-wI", "-wU7", "HEAD"]);
+    }
+
+    #[test]
     fn log_preserves_unified_shaped_values_of_git_options() {
         for flag in [
             "--exclude",
