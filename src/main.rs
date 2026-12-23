@@ -1633,6 +1633,27 @@ mod tests {
     }
 
     #[test]
+    fn value_free_flags_leave_the_next_argument_to_glog() {
+        let args = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        for (command, given, forwarded) in [
+            (
+                Command::Blame,
+                &["-n", "--context=5", "f"][..],
+                &["-n", "f"][..],
+            ),
+            (Command::Blame, &["-wl", "--context=5", "f"], &["-wl", "f"]),
+            (Command::Branch, &["-l", "--context=5"], &["-l"]),
+        ] {
+            let (_, rest) = command.parse_patch_options(&args(given)).unwrap();
+            assert_eq!(rest, args(forwarded), "{command:?} {given:?}");
+        }
+        assert_eq!(
+            blame::date_style(&args(&["-n", "--date=short", "f"])),
+            Some("short".to_owned())
+        );
+    }
+
+    #[test]
     fn commands_preserve_log_shorthand_and_escape_reserved_names() {
         for (args, show, remaining) in [
             (vec!["reflog", "main"], Command::Reflog, vec!["main"]),
