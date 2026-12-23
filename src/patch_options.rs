@@ -351,6 +351,23 @@ mod tests {
     }
 
     #[test]
+    fn log_preserves_unified_shaped_values_of_git_options() {
+        for flag in [
+            "--exclude",
+            "--glob",
+            "--decorate-refs",
+            "--decorate-refs-exclude",
+        ] {
+            let args = [flag, "-U3", "--all", "-U7"].map(str::to_owned);
+            let (options, rest) = parse_commit_args(&args).unwrap();
+            assert_eq!(options.context, Some(7));
+            assert_eq!(rest, [flag, "-U3", "--all"]);
+            let (_, _, git_args) = crate::log_format::parse_args(&rest).unwrap();
+            assert_eq!(git_args, rest);
+        }
+    }
+
+    #[test]
     fn session_flags_preserve_patterns_paths_and_other_options() {
         let parse =
             |args: &[&str]| parse_args(&args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>());
