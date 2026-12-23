@@ -258,7 +258,7 @@ fn launch_in(
     let blame_date = if command.has_literal_operands() {
         None
     } else {
-        blame::date_style(&command_args)
+        blame::date_style(&command_args, command.git_options())
     };
     let blame_date = blame_date.or_else(|| inherited_blame_date.map(str::to_owned));
     initialize_session(settings, startup)?;
@@ -638,7 +638,17 @@ impl Command {
     ) -> Result<(patch_options::Options, Vec<String>), String> {
         match self {
             Command::Log | Command::Show => patch_options::parse_commit_args(args),
-            _ => patch_options::parse_args(args),
+            _ => patch_options::parse_command_args(args, self.git_options()),
+        }
+    }
+
+    /// The Git option grammar the command's arguments follow.
+    fn git_options(self) -> log_format::GitOptions {
+        use Command::*;
+        match self {
+            Log | Reflog | Stash | Show | Diff | RangeDiff => log_format::GitOptions::Log,
+            Blame | Branch | Bisect | Status | OpenFile | Grep | LsFiles | GithubSearch
+            | GithubReadFile => log_format::GitOptions::NonLog,
         }
     }
 
@@ -1630,6 +1640,30 @@ mod tests {
                 (enabled, forwarded.into_iter().map(str::to_owned).collect())
             );
         }
+    }
+
+    #[test]
+    fn value_free_flags_leave_the_next_argument_to_glog() {
+        let args = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        for (command, given, forwarded) in [
+            (
+                Command::Blame,
+                &["-n", "--context=5", "f"][..],
+                &["-n", "f"][..],
+            ),
+            (Command::Blame, &["-wl", "--context=5", "f"], &["-wl", "f"]),
+            (Command::Branch, &["-l", "--context=5"], &["-l"]),
+        ] {
+            let (_, rest) = command.parse_patch_options(&args(given)).unwrap();
+            assert_eq!(rest, args(forwarded), "{command:?} {given:?}");
+        }
+        assert_eq!(
+            blame::date_style(
+                &args(&["-n", "--date=short", "f"]),
+                Command::Blame.git_options()
+            ),
+            Some("short".to_owned())
+        );
     }
 
     #[test]

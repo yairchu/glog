@@ -1,5 +1,6 @@
 //! Patch display preferences shared by every view in a session.
 
+use crate::log_format::GitOptions;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -70,17 +71,29 @@ fn parse_whitespace(value: &str) -> Result<String, String> {
 
 /// Consume session flags without consuming Git's patterns or literal pathspecs.
 pub fn parse_args(args: &[String]) -> Result<(Options, Vec<String>), String> {
-    parse(args, false)
+    parse_command_args(args, GitOptions::Log)
+}
+
+/// [`parse_args`] for a command whose arguments follow `options`.
+pub fn parse_command_args(
+    args: &[String],
+    options: GitOptions,
+) -> Result<(Options, Vec<String>), String> {
+    parse(args, false, options)
 }
 
 /// [`parse_args`] for commands that show commits' own patches, where Git's
 /// `-U` also sets the session's context lines. Forwarded to `git log`, it
 /// would make Git generate every listed commit's patch.
 pub fn parse_commit_args(args: &[String]) -> Result<(Options, Vec<String>), String> {
-    parse(args, true)
+    parse(args, true, GitOptions::Log)
 }
 
-fn parse(args: &[String], unified: bool) -> Result<(Options, Vec<String>), String> {
+fn parse(
+    args: &[String],
+    unified: bool,
+    git_options: GitOptions,
+) -> Result<(Options, Vec<String>), String> {
     let mut options = Options::default();
     let mut rest = Vec::new();
     let mut args = args.iter();
@@ -90,9 +103,7 @@ fn parse(args: &[String], unified: bool) -> Result<(Options, Vec<String>), Strin
             rest.extend(args.cloned());
             break;
         }
-        // Of the values Git options take, only search patterns can sensibly
-        // spell a session flag.
-        if crate::log_format::takes_pattern(arg) {
+        if git_options.takes_value(arg) {
             rest.push(arg.clone());
             if let Some(value) = args.next() {
                 rest.push(value.clone());
@@ -112,13 +123,35 @@ fn parse(args: &[String], unified: bool) -> Result<(Options, Vec<String>), Strin
                 .parse()
                 .map_err(|_| format!("invalid --context {value:?}; expected a line count"))?;
             options.context = Some(lines);
-        } else if let Some(lines) = unified_context(arg).filter(|_| unified) {
-            options.context = Some(lines);
+        } else if let Some((flags, lines)) = unified.then(|| commit_context(arg)).flatten() {
+            if !flags.is_empty() {
+                rest.push(format!("-{flags}"));
+            }
+            // Bare -U and --unified keep the existing context.
+            options.context = lines.or(options.context);
         } else {
             rest.push(arg.clone());
         }
     }
     Ok((options, rest))
+}
+
+/// Flags to forward to Git and the optional line count requested by -U.
+fn commit_context(arg: &str) -> Option<(&str, Option<u32>)> {
+    if arg == "--unified" {
+        return Some(("", None));
+    }
+    if arg.starts_with("--") {
+        return unified_context(arg).map(|lines| ("", Some(lines)));
+    }
+    let (flags, option) = crate::log_format::diff_bundle(arg)?;
+    let value = option.strip_prefix('U')?;
+    let lines = if value.is_empty() {
+        None
+    } else {
+        Some(parse_unified_count(value)?)
+    };
+    Some((flags, lines))
 }
 
 // Fixed before starting background readers; all views share the CLI override.
@@ -234,9 +267,19 @@ pub fn explicit_context(args: &[String]) -> Option<u32> {
 }
 
 pub(crate) fn unified_context(arg: &str) -> Option<u32> {
+    // Git treats an empty value on the long option as zero context.
+    if arg == "--unified=" {
+        return Some(0);
+    }
     arg.strip_prefix("--unified=")
         .or_else(|| arg.strip_prefix("-U"))
-        .and_then(|lines| lines.parse().ok())
+        .and_then(parse_unified_count)
+}
+
+fn parse_unified_count(value: &str) -> Option<u32> {
+    // Git accepts leading ASCII whitespace and signed zero.
+    let lines: i64 = value.trim_ascii_start().parse().ok()?;
+    u32::try_from(lines).ok()
 }
 
 /// Diff options with their context lines set to `lines`.
@@ -306,17 +349,42 @@ mod tests {
     }
 
     #[test]
+    fn bare_unified_keeps_existing_context_for_commit_patches() {
+        for flag in ["-U", "--unified"] {
+            let args = [flag.to_owned(), "HEAD".to_owned()];
+            assert_eq!(
+                parse_commit_args(&args).unwrap(),
+                (Options::default(), vec!["HEAD".to_owned()]),
+                "{flag}"
+            );
+            let with_context = ["-U0".to_owned(), flag.to_owned(), "HEAD".to_owned()];
+            let (options, rest) = parse_commit_args(&with_context).unwrap();
+            assert_eq!(options.context, Some(0), "{flag}");
+            assert_eq!(rest, ["HEAD"], "{flag}");
+            assert_eq!(
+                parse_args(&args).unwrap(),
+                (Options::default(), args.to_vec())
+            );
+        }
+    }
+
+    #[test]
     fn unified_sets_the_session_context_of_commit_patches() {
         let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
         for (given, context) in [
             (&["-U0"][..], 0),
             (&["--unified=7"], 7),
+            (&["--unified="], 0),
+            (&["-U-0"], 0),
+            (&["--unified= 0"], 0),
+            (&["-wU-0"], 0),
             (&["--context=2", "-U5"], 5),
             (&["-U5", "--context=2"], 2),
         ] {
             let (options, rest) = parse_commit_args(&args(given)).unwrap();
             assert_eq!(options.context, Some(context), "{given:?}");
-            assert!(rest.is_empty(), "{given:?}");
+            let expected = if given == ["-wU-0"] { &["-w"][..] } else { &[] };
+            assert_eq!(rest, expected, "{given:?}");
         }
         let literal = args(&["--grep", "-U1", "HEAD", "--", "-U2"]);
         assert_eq!(
@@ -326,6 +394,51 @@ mod tests {
         // Diff keeps its own -U apart from the session's context.
         let diff = args(&["-U3"]);
         assert_eq!(parse_args(&diff).unwrap(), (Options::default(), diff));
+    }
+
+    #[test]
+    fn bundled_unified_sets_context_without_consuming_option_values() {
+        let args = ["-wU0", "-bwU", "-SU5", "-wI", "-wU7", "HEAD"].map(str::to_owned);
+        let (options, rest) = parse_commit_args(&args).unwrap();
+        assert_eq!(options.context, Some(0));
+        assert_eq!(rest, ["-w", "-bw", "-SU5", "-wI", "-wU7", "HEAD"]);
+    }
+
+    #[test]
+    fn log_preserves_unified_shaped_values_of_git_options() {
+        for flag in [
+            "--exclude",
+            "--glob",
+            "--decorate-refs",
+            "--decorate-refs-exclude",
+        ] {
+            let args = [flag, "-U3", "--all", "-U7"].map(str::to_owned);
+            let (options, rest) = parse_commit_args(&args).unwrap();
+            assert_eq!(options.context, Some(7));
+            assert_eq!(rest, [flag, "-U3", "--all"]);
+            let (_, _, git_args) = crate::log_format::parse_args(&rest).unwrap();
+            assert_eq!(git_args, rest);
+        }
+    }
+
+    #[test]
+    fn log_preserves_unified_shaped_diff_option_values() {
+        for (flag, value) in [
+            ("-I", "-U3"),
+            ("-pI", "-U"),
+            ("--ignore-matching-lines", "--unified"),
+            ("--anchored", "--unified=3"),
+            ("--word-diff-regex", "-U3"),
+            ("--rotate-to", "-U3"),
+            ("--skip-to", "-U3"),
+        ] {
+            let args = ["HEAD", flag, value, "-U7"].map(str::to_owned);
+            let (options, rest) = parse_commit_args(&args).unwrap();
+            assert_eq!(options.context, Some(7), "{flag}");
+            assert_eq!(rest, ["HEAD", flag, value], "{flag}");
+            let (_, _, forwarded) = crate::log_format::parse_args(&rest).unwrap();
+            assert_eq!(forwarded, rest, "{flag}");
+        }
     }
 
     #[test]
