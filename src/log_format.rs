@@ -947,15 +947,27 @@ pub struct LogOptions {
 /// Git's Log option forms that consume the next token, even when it looks
 /// like another flag.
 pub(crate) fn takes_git_value(arg: &str) -> bool {
+    if let Some((last, prefix)) = arg
+        .strip_prefix('-')
+        .and_then(|short| short.as_bytes().split_last())
+    {
+        // Git's diff parser accepts bundles such as -pI. An option that
+        // accepts an attached value ends the bundle, so -UI and -MI do
+        // not take a separate value for -I.
+        if matches!(last, b'G' | b'I' | b'O' | b'S' | b'l')
+            && prefix.iter().all(|flag| b"abDpqRsuwWz".contains(flag))
+        {
+            return true;
+        }
+    }
     matches!(
         arg,
         "--grep"
             | "--grep-reflog"
             | "--author"
             | "--committer"
-            | "-G"
-            | "-S"
             | "--exclude"
+            | "--exclude-hidden"
             | "--glob"
             | "--default"
             | "--decorate-refs"
@@ -969,16 +981,33 @@ pub(crate) fn takes_git_value(arg: &str) -> bool {
             | "--encoding"
             | "--skip"
             | "--max-count"
+            | "--max-age"
+            | "--min-age"
             | "-n"
             | "-L"
-            | "-O"
+            | "--anchored"
             | "--diff-filter"
+            | "--diff-merges"
             | "--find-object"
             | "--diff-algorithm"
+            | "--ignore-matching-lines"
+            | "--inter-hunk-context"
             | "--output"
+            | "--output-indicator-new"
+            | "--output-indicator-old"
+            | "--output-indicator-context"
             | "--line-prefix"
             | "--src-prefix"
             | "--dst-prefix"
+            | "--rotate-to"
+            | "--skip-to"
+            | "--stat-count"
+            | "--stat-graph-width"
+            | "--stat-name-width"
+            | "--stat-width"
+            | "--word-diff-regex"
+            | "--ws-error-highlight"
+            | "--color-moved-ws"
     )
 }
 
