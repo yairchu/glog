@@ -110,15 +110,35 @@ fn parse(args: &[String], unified: bool) -> Result<(Options, Vec<String>), Strin
                 .parse()
                 .map_err(|_| format!("invalid --context {value:?}; expected a line count"))?;
             options.context = Some(lines);
-        } else if let Some(lines) = unified_context(arg).filter(|_| unified) {
-            options.context = Some(lines);
-        } else if unified && matches!(arg.as_str(), "-U" | "--unified") {
-            // The bare flags request a patch with the existing context.
+        } else if let Some((flags, lines)) = unified.then(|| commit_context(arg)).flatten() {
+            if !flags.is_empty() {
+                rest.push(format!("-{flags}"));
+            }
+            // Bare -U and --unified keep the existing context.
+            options.context = lines.or(options.context);
         } else {
             rest.push(arg.clone());
         }
     }
     Ok((options, rest))
+}
+
+/// Flags to forward to Git and the optional line count requested by -U.
+fn commit_context(arg: &str) -> Option<(&str, Option<u32>)> {
+    if arg == "--unified" {
+        return Some(("", None));
+    }
+    if arg.starts_with("--") {
+        return unified_context(arg).map(|lines| ("", Some(lines)));
+    }
+    let (flags, option) = crate::log_format::diff_bundle(arg)?;
+    let value = option.strip_prefix('U')?;
+    let lines = if value.is_empty() {
+        None
+    } else {
+        Some(value.parse().ok()?)
+    };
+    Some((flags, lines))
 }
 
 // Fixed before starting background readers; all views share the CLI override.

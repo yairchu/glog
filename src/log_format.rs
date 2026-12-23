@@ -944,21 +944,23 @@ pub struct LogOptions {
     pub search: Option<crate::search::Seed>,
 }
 
+/// Split a short diff bundle into flags and the remaining option with
+/// its attached value. Stop at unknown options too, so their values stay
+/// opaque. For example, -wU0 splits into w and U0, but -SU0 stays intact.
+pub(crate) fn diff_bundle(arg: &str) -> Option<(&str, &str)> {
+    let short = arg.strip_prefix('-')?;
+    let flags = short
+        .bytes()
+        .take_while(|b| b"abDpqRsuwWz".contains(b))
+        .count();
+    Some(short.split_at(flags))
+}
+
 /// Git's Log option forms that consume the next token, even when it looks
 /// like another flag.
 pub(crate) fn takes_git_value(arg: &str) -> bool {
-    if let Some((last, prefix)) = arg
-        .strip_prefix('-')
-        .and_then(|short| short.as_bytes().split_last())
-    {
-        // Git's diff parser accepts bundles such as -pI. An option that
-        // accepts an attached value ends the bundle, so -UI and -MI do
-        // not take a separate value for -I.
-        if matches!(last, b'G' | b'I' | b'O' | b'S' | b'l')
-            && prefix.iter().all(|flag| b"abDpqRsuwWz".contains(flag))
-        {
-            return true;
-        }
+    if matches!(diff_bundle(arg), Some((_, "G" | "I" | "O" | "S" | "l"))) {
+        return true;
     }
     matches!(
         arg,
