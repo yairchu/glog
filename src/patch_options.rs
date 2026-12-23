@@ -357,6 +357,7 @@ mod tests {
         for (given, context) in [
             (&["-U0"][..], 0),
             (&["--unified=7"], 7),
+            (&["--unified="], 0),
             (&["-U-0"], 0),
             (&["--unified= 0"], 0),
             (&["-wU-0"], 0),
