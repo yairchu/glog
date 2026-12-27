@@ -1864,6 +1864,7 @@ impl View {
                     item.title = format!("{}:{line}", item.title);
                 }
                 item.opens = item.line.is_some();
+                item.within_file = true;
                 item
             }
             Kind::Directory(path) => Item::new(format!("{path}/"), ItemKind::Folder),

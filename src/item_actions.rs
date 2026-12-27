@@ -46,6 +46,8 @@ pub(crate) struct Item {
     pub path: Option<Vec<u8>>,
     /// The line of that file which the row shows.
     pub line: Option<usize>,
+    /// Whether the row is of a line in the file, rather than the file itself.
+    pub within_file: bool,
     /// Whether Enter opens the row, where it otherwise folds or does nothing.
     pub opens: bool,
     /// What folding does to the row, if anything.
@@ -87,6 +89,7 @@ impl Item {
             kind,
             path: None,
             line: None,
+            within_file: false,
             opens: false,
             fold: None,
             category: None,
@@ -129,6 +132,16 @@ impl Item {
 
     fn fold_label(&self) -> Option<String> {
         self.fold.map(str::to_owned)
+    }
+
+    fn history_label(&self) -> Option<String> {
+        // On a line, it could otherwise be taken for the line's history.
+        let label = if self.within_file {
+            "File history"
+        } else {
+            "History"
+        };
+        self.history.then(|| label.into())
     }
 
     fn hide_label(&self) -> Option<String> {
@@ -656,7 +669,7 @@ pub(crate) const GREP: &[Action] = &[
     },
     Action {
         key: KeyCode::Char('H'),
-        label: |item| item.history.then(|| "History".into()),
+        label: Item::history_label,
         help: |_| Some("show file or folder history, up to a searched revision"),
         run: App::open_path_history,
     },
@@ -696,7 +709,7 @@ pub(crate) const STATUS: &[Action] = &[
     },
     Action {
         key: KeyCode::Char('H'),
-        label: |item| item.history.then(|| "History".into()),
+        label: Item::history_label,
         help: |_| Some("show file history"),
         run: App::open_selected_history,
     },
@@ -729,7 +742,7 @@ const EDIT_LINE: Action = Action {
 
 const FILE_HISTORY: Action = Action {
     key: KeyCode::Char('H'),
-    label: |item| item.history.then(|| "History".into()),
+    label: Item::history_label,
     help: |_| Some("show file history, up to the version shown"),
     run: App::open_selected_history,
 };
@@ -808,7 +821,7 @@ pub(crate) const SHOW: &[Action] = &[
     },
     Action {
         key: KeyCode::Char('H'),
-        label: |item| item.history.then(|| "History".into()),
+        label: Item::history_label,
         help: |_| Some("show file or folder history up to this commit"),
         run: App::open_selected_history,
     },
