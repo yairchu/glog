@@ -40,6 +40,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - The key help lists each action on a line of its own.
 
+### Fixed
+
+- Status shows the commits of an operation in progress inside an expanded
+  submodule, rather than blank rows.
+
 ## 1.8.0 - 2026-12-23
 
 ### Changed

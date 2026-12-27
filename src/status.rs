@@ -441,29 +441,38 @@ impl RowKey {
             _ => false,
         }
     }
+
+    /// The commit the row is of, in this repository or a submodule.
+    fn commit(&self) -> Option<&crate::operation::Commit> {
+        match self {
+            Self::Commit(commit) => Some(commit),
+            Self::Nested(_, row) => row.commit(),
+            _ => None,
+        }
+    }
 }
 #[derive(Clone)]
 struct Row {
     preview: Option<crate::images::Row>,
     key: RowKey,
-    /// Empty for commit rows, which show their key's label instead.
+    /// Only the indentation of commit rows, which show their key's label.
     text: String,
     color: Option<Color>,
 }
 
 impl Row {
     fn line(&self) -> Line<'static> {
-        let mut line = match (&self.key, self.color) {
-            (RowKey::Commit(commit), _) => {
-                Line::from([vec![Span::raw("  ")], commit.label.spans()].concat())
-            }
-            (key, Some(color)) => if key.is_file() || matches!(key, RowKey::Recorded(..)) {
+        let mut line = if let Some(commit) = self.key.commit() {
+            Line::from([vec![Span::raw(self.text.clone())], commit.label.spans()].concat())
+        } else if let Some(color) = self.color {
+            if self.key.is_file() || matches!(self.key, RowKey::Recorded(..)) {
                 crate::ui::summary_line(&self.text)
             } else {
                 Line::raw(self.text.clone())
             }
-            .style(Style::default().fg(color)),
-            (_, None) => crate::ansi::normalized_line(&self.text),
+            .style(Style::default().fg(color))
+        } else {
+            crate::ansi::normalized_line(&self.text)
         };
         line.spans = crate::ansi::display_spans(line.spans);
         line
@@ -1501,7 +1510,7 @@ impl StatusView {
             self.rows.push(Row {
                 key: RowKey::Commit(commit.clone()),
                 preview: None,
-                text: String::new(),
+                text: "  ".into(),
                 color: None,
             });
         }
@@ -1810,6 +1819,11 @@ impl StatusView {
             RowKey::Commit(commit) => Some(&commit.hash),
             _ => None,
         }
+    }
+    /// The hash of the commit on the selected row, also inside a submodule.
+    pub(crate) fn selected_hash(&self) -> Option<&str> {
+        let commit = self.rows.get(self.cursor)?.key.commit()?;
+        Some(&commit.hash)
     }
     /// Select the clicked row, expanding it if folded. Commits open only
     /// with Enter, so a click never leaves Status.
@@ -4155,6 +4169,42 @@ mod tests {
         assert_eq!(app.commits[app.selected].hash, stopped);
         input::handle(key(KeyCode::Backspace), &mut app);
         assert_eq!(app.mode, Mode::Status);
+    }
+    #[test]
+    fn commits_of_a_submodule_show_their_labels_and_copy_their_hashes() {
+        use crate::{
+            app::{App, Mode},
+            input,
+        };
+        use crossterm::event::{Event, KeyCode};
+        let mut commit = crate::operation::Commit {
+            hash: "0123456789abcdef0123456789abcdef01234567".into(),
+            label: Default::default(),
+        };
+        commit.label.push("Stopped at 0123456 Fix the layout");
+        let mut child = StatusView::default();
+        child.snapshot.state.commits.push(commit.clone());
+        child.rebuild();
+        let mut view = StatusView {
+            snapshot: parse(b"1 .M S.M. 160000 160000 160000 11111111 11111111 module\0").unwrap(),
+            ..StatusView::default()
+        };
+        let key = view.snapshot.entries[0].key.clone();
+        view.patches.insert(key.clone(), String::new());
+        view.expanded_folds.insert(key.clone());
+        view.submodules.insert(key, child);
+        view.rebuild();
+        view.cursor = (view.rows.iter())
+            .position(|row| row.key.commit().is_some())
+            .unwrap();
+        let line = view.rows[view.cursor].line().to_string();
+        assert_eq!(line, format!("      {}", commit.label));
+
+        let mut app = App::new(vec![crate::git::working_tree_commit(&view.summary())]);
+        app.status_view = Some(view);
+        app.mode = Mode::Status;
+        input::handle(Event::Key(KeyCode::Char('y').into()), &mut app);
+        assert_eq!(app.pending_copy, Some(commit.hash));
     }
     #[test]
     fn working_tree_detail_keyboard_mouse_and_conflict_sections() {

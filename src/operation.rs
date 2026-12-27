@@ -41,7 +41,7 @@ pub enum Action {
 }
 
 impl Text {
-    fn push(&mut self, text: &str) {
+    pub(crate) fn push(&mut self, text: &str) {
         self.parts.push((text.to_owned(), false));
     }
     fn push_hash(&mut self, hash: &str) {

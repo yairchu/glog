@@ -501,7 +501,7 @@ fn copy_path(app: &mut App) {
 
 /// Copy the path of the selected row of Status, or the hash of a commit there.
 fn copy_status_row(app: &mut App) {
-    let commit = (app.status_view.as_ref()).and_then(|view| view.selected_commit());
+    let commit = (app.status_view.as_ref()).and_then(|view| view.selected_hash());
     match commit.map(str::to_owned) {
         Some(hash) => app.pending_copy = Some(hash),
         None => copy_path(app),
