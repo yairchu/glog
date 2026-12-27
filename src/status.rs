@@ -61,9 +61,10 @@ impl Entry {
             .filter(|state| state.starts_with('S'))
     }
 
-    /// Whether the index adds the file, also for changes on top of that.
-    fn newly_staged(&self) -> bool {
-        self.record.starts_with("1 A")
+    /// Whether the index adds the file, also for changes on top of that, or
+    /// only marks it to be added, as `git add -N` does.
+    fn newly_added(&self) -> bool {
+        self.record.starts_with("1 A") || self.record.starts_with("1 .A")
     }
 
     fn dirty_submodule(&self) -> bool {
@@ -766,7 +767,7 @@ impl StatusView {
         let mut item = Item::of_path(path_bytes(&entry.raw_path).into_owned(), kind);
         item.fold = FOLD;
         item.blamable = !submodule;
-        item.history = key.group != Group::Untracked && !entry.newly_staged();
+        item.history = key.group != Group::Untracked && !entry.newly_added();
         if !submodule {
             item.within_file = source.is_some();
             // Deleted lines have no number in the version shown.
@@ -4216,12 +4217,16 @@ mod tests {
         std::fs::write("new.txt", "one\n").unwrap();
         git(&["add", "."]);
         std::fs::write("new.txt", "two\n").unwrap();
+        std::fs::write("marked.txt", "one\n").unwrap();
+        git(&["add", "-N", "marked.txt"]);
         let view = StatusView::load().unwrap();
-        assert_eq!(view.snapshot.entries.len(), 3);
+        assert_eq!(view.snapshot.entries.len(), 4);
         for entry in &view.snapshot.entries {
             let item = view.row_item(&RowKey::File(entry.key.clone())).unwrap();
             assert_eq!(item.history, item.title == "old.txt", "{}", item.title);
         }
+        // Git can't stash files that are only marked to be added.
+        git(&["rm", "-q", "--cached", "marked.txt"]);
         git(&["stash", "-q"]);
         let mut app = crate::stash::load_app(&[]).unwrap();
         app.switch_mode();
