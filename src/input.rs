@@ -248,13 +248,19 @@ fn apply(event: Event, app: &mut App) {
             app.escape();
             return;
         }
+        if let Some(action) = crate::item_actions::of(app)
+            .iter()
+            .find(|action| action.key == key.code)
+        {
+            (action.run)(app);
+            return;
+        }
         if app.mode == Mode::Grep {
             match key.code {
                 KeyCode::Backspace if app.has_reference_back() => app.reference_back(),
                 // Rows other than matches fold instead.
                 KeyCode::Enter | KeyCode::Tab => app.open_grep_match(),
                 KeyCode::Char('B') if app.history == History::Grep => app.blame_grep_match(),
-                KeyCode::Char('H') if app.is_file_list() => app.open_path_history(),
                 KeyCode::Char('W') if app.is_file_list() => app.toggle_watch(),
                 KeyCode::Char('e') => app.request_editor(),
                 KeyCode::Char('z') => app.grep_action(crate::grep::Action::Fold),
@@ -310,7 +316,7 @@ fn apply(event: Event, app: &mut App) {
             return;
         }
         if key.code == KeyCode::Char('e')
-            && (matches!(app.mode, Mode::Show | Mode::Status)
+            && (app.mode == Mode::Status
                 || app.mode == Mode::Log
                     && matches!(app.history, History::Blame | History::Branches))
         {
@@ -449,19 +455,13 @@ fn apply(event: Event, app: &mut App) {
                     'z' => LogAction::Fold,
                     _ => LogAction::FoldAll,
                 }),
-            KeyCode::Enter if app.mode == Mode::Show => app.open_show_link_or_toggle_file(),
-            KeyCode::Char('z') if app.mode == Mode::Show => app.toggle_show_file(),
             KeyCode::Char('s') if app.mode == Mode::Show => app.toggle_show_stat(),
             KeyCode::Char('C') if app.mode == Mode::Show => app.toggle_code_stats(),
-            KeyCode::Char('t') if app.mode == Mode::Show => app.hide_selected_file_category(),
             KeyCode::Char('T') if app.mode == Mode::Show => app.toggle_file_filter(None),
-            KeyCode::Char('B') if app.mode == Mode::Show => app.blame_show_line(),
             KeyCode::Char('B') if blame(app) => app.toggle_attribution(),
             KeyCode::Char('L') if blame(app) => {
                 app.hide_blame_line_numbers = !app.hide_blame_line_numbers;
             }
-            KeyCode::Char('F') if app.mode == Mode::Show => app.open_show_file(),
-            KeyCode::Char('H') if app.mode == Mode::Show => app.open_selected_history(),
             KeyCode::Char('+' | '=') if app.mode == Mode::Show => app.adjust_show_context(1),
             KeyCode::Char('-') if app.mode == Mode::Show => app.adjust_show_context(-1),
             KeyCode::Char('[') if app.mode == Mode::Show => app.jump_show_file(-1),

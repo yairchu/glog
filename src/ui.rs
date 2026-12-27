@@ -900,6 +900,10 @@ const HELP_ROWS: &[HelpRow] = &[
     ),
     ("a/d", &[(list(STASH), "toggle author/date")]),
     ("", &[(list(LOG | BLAME), AUTHOR_BADGES)]),
+];
+
+/// Keys listed after those acting on the selected row.
+const VIEW_HELP_ROWS: &[HelpRow] = &[
     ("", &[(anywhere(EVERY_VIEW), "Views and search")]),
     (
         ":command",
@@ -922,45 +926,20 @@ const HELP_ROWS: &[HelpRow] = &[
     // Stashes and working tree changes have no GitHub commit page.
     (
         "O",
-        &[
-            (
-                show(DETAILED & !STASH),
-                "open commit on GitHub at the selected file/line",
-            ),
-            (
-                list(DETAILED & !STASH | FILE | BRANCHES),
-                "open commit on GitHub",
-            ),
-        ],
+        &[(
+            list(DETAILED & !STASH | FILE | BRANCHES),
+            "open commit on GitHub",
+        )],
     ),
-    (
-        "H",
-        &[
-            (
-                show(DETAILED),
-                "show selected file or folder history up to this commit",
-            ),
-            (status(DETAILED), "show selected file history"),
-            (list(FILES), "show selected file or folder history"),
-        ],
-    ),
+    ("H", &[(status(DETAILED), "show selected file history")]),
     (
         "B",
         &[
-            (show(DETAILED), "blame selected line"),
             (list(GREP), "open match in Blame"),
-            (list(FILES), "open file in Blame"),
             (list(FILE), "show blame columns"),
             (list(BLAME), "hide blame columns"),
             (status(DETAILED), "open bisect graph, when bisecting"),
         ],
-    ),
-    (
-        "F",
-        &[(
-            show(DETAILED),
-            "open the selected committed file at the patch line",
-        )],
     ),
     (
         "A",
@@ -972,15 +951,9 @@ const HELP_ROWS: &[HelpRow] = &[
             (list(LOG | REFLOG | BLAME), "open commit"),
             (list(BISECT), "open commit / expand focused gap"),
             (list(STASH), "open stash"),
-            (show(STASH), "toggle section or file"),
-            (
-                show(DETAILED),
-                "follow message link or toggle section or file",
-            ),
             (status(DETAILED), "open commit / toggle section or file"),
             (list(BRANCHES), "open its Log up to the next shared node"),
             (list(GREP), "open file at match / fold group"),
-            (list(FILES), "open file / fold group"),
             (list(GITHUB_SEARCH), "open remote file / fold group"),
         ],
     ),
@@ -994,14 +967,9 @@ const HELP_ROWS: &[HelpRow] = &[
             ),
             (list(BISECT), "expand / collapse a commit gap"),
             (
-                list(FILES),
-                "toggle selected folder or fold enclosing folder",
-            ),
-            (
                 list(GREP | GITHUB_SEARCH),
                 "fold file or folder highlighted by the path cursor",
             ),
-            (show(DETAILED), "toggle current file fold"),
             (status(DETAILED), "toggle section or file"),
         ],
     ),
@@ -1024,10 +992,16 @@ const HELP_ROWS: &[HelpRow] = &[
         &[
             (list(LOG), "hide selected type / clear filters"),
             (
-                show(DETAILED),
-                "hide selected file category / clear filters",
+                list(GREP | GITHUB_SEARCH),
+                "hide selected extension / clear filters",
             ),
-            (list(SEARCHES), "hide selected extension / clear filters"),
+        ],
+    ),
+    (
+        "T",
+        &[
+            (show(DETAILED), "clear file filters"),
+            (list(FILES), "clear extension filters"),
         ],
     ),
     (
@@ -1082,7 +1056,6 @@ const HELP_ROWS: &[HelpRow] = &[
         "e",
         &[
             (list(GREP), "open working file at matching line in editor"),
-            (list(FILES), "open working file in editor"),
             (list(GITHUB_SEARCH), "open selected result on GitHub"),
             (list(GITHUB_FILE), "open selected line on GitHub"),
             (
@@ -1093,10 +1066,7 @@ const HELP_ROWS: &[HelpRow] = &[
                 list(BLAME | FILE),
                 "open working file at selected line in editor",
             ),
-            (
-                on(DETAILED, SHOW | STATUS),
-                "open working file at cursor in editor",
-            ),
+            (status(DETAILED), "open working file at cursor in editor"),
         ],
     ),
     (
@@ -1279,18 +1249,44 @@ const HELP_ROWS: &[HelpRow] = &[
 ];
 
 fn help_text(view: HelpView, pane: HelpPane) -> String {
-    HELP_ROWS
-        .iter()
-        .filter_map(|(key, texts)| {
-            let (_, text) = texts.iter().find(|(scope, _)| scope.contains(view, pane))?;
-            Some(if key.is_empty() {
-                (*text).to_owned()
-            } else {
-                format!("  {key:<18}{text}")
+    let rows = |rows: &[HelpRow]| -> Vec<String> {
+        rows.iter()
+            .filter_map(|(key, texts)| {
+                let (_, text) = texts.iter().find(|(scope, _)| scope.contains(view, pane))?;
+                Some(help_row(key, text))
             })
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+            .collect()
+    };
+    let mut lines = rows(HELP_ROWS);
+    lines.extend(item_help(view, pane));
+    lines.extend(rows(VIEW_HELP_ROWS));
+    lines.join("\n")
+}
+
+fn help_row(key: &str, text: &str) -> String {
+    if key.is_empty() {
+        text.to_owned()
+    } else {
+        format!("  {key:<18}{text}")
+    }
+}
+
+/// The keys acting on the selected row, where rows have such actions.
+fn item_help(view: HelpView, pane: HelpPane) -> Vec<String> {
+    let actions = match (view, pane) {
+        _ if show(DETAILED).contains(view, pane) => crate::item_actions::SHOW,
+        (HelpView::Files, HelpPane::List) => crate::item_actions::FILES,
+        _ => return Vec::new(),
+    };
+    let stash = matches!(view, HelpView::Stash);
+    let mut lines = vec!["Selected row".to_owned()];
+    lines.extend(
+        actions
+            .iter()
+            .filter_map(|action| Some(help_row(&action.key_label(), (action.help)(stash)?))),
+    );
+    lines.push(String::new());
+    lines
 }
 
 #[derive(Default)]
