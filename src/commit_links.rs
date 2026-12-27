@@ -1805,6 +1805,28 @@ fi
     }
 
     #[test]
+    fn file_histories_select_a_commit_their_filters_show() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "first\n").unwrap();
+        let shown = commit("feat: shown");
+        std::fs::write("file.txt", "second\n").unwrap();
+        let hidden = commit("chore: hidden");
+        // Filters keep commits labelled with refs.
+        commit("tip");
+        let mut app = git::load_show_app(&[hidden]).unwrap();
+        app.log_folds.hidden_types.insert("chore".into());
+        app.ensure_show_rows();
+        app.show_cursor = (app.show_rows.iter())
+            .position(|row| row.file.is_some())
+            .unwrap();
+        app.open_selected_history();
+        assert_eq!(app.mode, Mode::Log);
+        assert_eq!(app.commits[app.selected].hash, shown);
+    }
+
+    #[test]
     fn watch_toggle_explains_that_followed_range_logs_are_fixed() {
         use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 

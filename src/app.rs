@@ -2760,6 +2760,8 @@ impl App {
             self.prepare_followed(&mut target);
             target.set_repository(repository);
             target.refresh_log_folds();
+            // Filters carried over may hide the newest commit.
+            target.top();
             target
         });
         self.enter_followed(loaded, None);
