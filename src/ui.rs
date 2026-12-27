@@ -323,20 +323,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else if let Some(help) = &app.help {
         let closing: Hint = (&[Action::Cancel, Action::Help, Action::Quit], "close");
         match help {
-            Help::Keys(KeyHelp {
-                message: Some(message),
-                ..
-            }) => message.clone(),
-            Help::Keys(KeyHelp { details: true, .. }) => {
-                hints(app, &[(MOVE, "other actions"), closing])
-            }
-            Help::Keys(_) => {
-                let edit: Hint = (
-                    &[],
-                    "? explain  ←/→ key  Enter change  + add  Del/- remove  Backspace default",
-                );
-                hints(app, &[(MOVE, "select"), edit, (PAGE, "page"), closing])
-            }
+            Help::Keys(keys) => match &keys.message {
+                Some(message) => message.clone(),
+                None if keys.details => hints(app, &[(MOVE, "other actions"), closing]),
+                None => {
+                    let edit: Hint = (
+                        &[],
+                        "? explain  ←/→ key  Enter change  + add  Del/- remove  Backspace default",
+                    );
+                    hints(app, &[(MOVE, "select"), edit, (PAGE, "page"), closing])
+                }
+            },
             Help::Command(_) => {
                 let ends: Hint = (&[], "Home/End  wheel scroll");
                 hints(app, &[(MOVE, "scroll"), (PAGE, "page"), ends, closing])
@@ -950,7 +947,8 @@ fn view_hints(app: &App, has_log: bool, file_view: bool) -> String {
 
 /// The help shown over the current view.
 pub enum Help {
-    Keys(KeyHelp),
+    /// Boxed as it is much larger than the other variant.
+    Keys(Box<KeyHelp>),
     /// Command-line help requested from the colon prompt.
     Command(String),
 }
