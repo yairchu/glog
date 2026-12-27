@@ -1782,6 +1782,28 @@ mod tests {
     }
 
     #[test]
+    fn keys_bound_to_closing_help_close_it() {
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let mut app = App::new(Vec::new());
+        let (keys, problem) = Keymap::parse("{\"help\": \"?\", \"search-backward\": \"ctrl-b\"}");
+        assert_eq!(problem, None);
+        app.keys = keys;
+        app.open_help();
+        let mut terminal = Terminal::new(TestBackend::new(200, 20)).unwrap();
+        // Drawing selects the first action.
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let screen = terminal.backend().to_string();
+        assert!(screen.contains("+ add"), "{screen}");
+        assert!(!screen.contains("? explain"), "{screen}");
+        let press = crossterm::event::Event::Key(KeyEvent::from(KeyCode::Char('?')));
+        crate::input::handle(press, &mut app);
+        assert!(app.help.is_none());
+    }
+
+    #[test]
     fn a_blank_settings_file_is_not_a_problem() {
         assert!(Keymap::parse("\n").1.is_none());
     }

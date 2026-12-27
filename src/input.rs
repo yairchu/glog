@@ -263,18 +263,8 @@ fn apply(event: Event, app: &mut App) {
             return;
         }
         if app.help.is_some() {
-            match action {
-                Action::Cancel | Action::Help | Action::Quit => key_help::close(app),
-                Action::Up => key_help::move_by(app, -1),
-                Action::Down => key_help::move_by(app, 1),
-                Action::PageUp => key_help::page(app, -1),
-                Action::PageDown => key_help::page(app, 1),
-                Action::Top => key_help::top(app),
-                Action::Bottom => key_help::bottom(app),
-                Action::Left => key_help::move_key(app, -1),
-                Action::Right => key_help::move_key(app, 1),
-                Action::Open => key_help::change(app),
-                _ => {}
+            if let Some(run) = key_help::command(action) {
+                run(app);
             }
             return;
         }

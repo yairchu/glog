@@ -1,10 +1,11 @@
 use crate::{
     ansi,
     app::{App, History, LogAction, Mode, ShowScroll, Title},
-    key_help::KeyHelp,
+    key_help::{self, KeyHelp},
     keys::{self, Action, HelpPane, HelpRow, HelpView, Keymap, Mark},
     log_format::Field,
 };
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -327,11 +328,26 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 Some(message) => message.clone(),
                 None if keys.details => hints(app, &[(MOVE, "other actions"), closing]),
                 None => {
-                    let edit: Hint = (
-                        &[],
-                        "? explain  ←/→ key  Enter change  + add  Del/- remove  Backspace default",
-                    );
-                    hints(app, &[(MOVE, "select"), edit, (PAGE, "page"), closing])
+                    let free = |code| !key_help::is_bound(KeyEvent::from(code), app);
+                    let mut line: Vec<Hint> = vec![(MOVE, "select")];
+                    if free(KeyCode::Char('?')) {
+                        line.push((&[], "? explain"));
+                    }
+                    line.push((&[], "←/→ key  Enter change"));
+                    if free(KeyCode::Char('+')) {
+                        line.push((&[], "+ add"));
+                    }
+                    match (free(KeyCode::Delete), free(KeyCode::Char('-'))) {
+                        (true, true) => line.push((&[], "Del/- remove")),
+                        (true, false) => line.push((&[], "Del remove")),
+                        (false, true) => line.push((&[], "- remove")),
+                        (false, false) => {}
+                    }
+                    if free(KeyCode::Backspace) {
+                        line.push((&[], "Backspace default"));
+                    }
+                    line.extend([(PAGE, "page"), closing]);
+                    hints(app, &line)
                 }
             },
             Help::Command(_) => {
