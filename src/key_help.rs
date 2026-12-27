@@ -17,6 +17,8 @@ pub struct KeyHelp {
     /// than the reverse.
     scrolled: bool,
     rebinding: Option<Rebinding>,
+    /// Whether to explain the selected action.
+    pub details: bool,
     /// What to press while changing keys, or what the last change came to.
     pub message: Option<String>,
 }
@@ -48,10 +50,16 @@ impl KeyHelp {
         self.scrolled = false;
     }
 
-    /// The selected action's keys, with the cursor, unless changing them.
+    /// The selected action's keys, with the cursor, unless changing them or
+    /// explaining the action.
     pub fn choices(&self, keys: &Keymap) -> Option<Vec<Part>> {
-        let action = self.selected.filter(|_| self.rebinding.is_none())?;
+        let action = self.selected.filter(|_| self.idle())?;
         Some(keys.choices(action, self.key.min(keys.count(action))))
+    }
+
+    /// Whether the keys that act on the selected row are available.
+    pub fn idle(&self) -> bool {
+        self.rebinding.is_none() && !self.details
     }
 
     /// Bring the cursor and the window together, given how many lines each
@@ -102,6 +110,14 @@ impl KeyHelp {
     }
 }
 
+/// Close the explanation of an action, or else help itself.
+pub fn close(app: &mut App) {
+    match &mut app.help {
+        Some(Help::Keys(help)) if help.details => help.details = false,
+        help => *help = None,
+    }
+}
+
 /// Move the cursor by a row, or scroll past the first and last ones to the
 /// text around them.
 pub fn move_by(app: &mut App, delta: isize) {
@@ -135,10 +151,13 @@ pub fn move_by(app: &mut App, delta: isize) {
 
 /// Move the cursor among the selected action's keys.
 pub fn move_key(app: &mut App, delta: isize) {
-    if let Some(Help::Keys(help)) = &mut app.help {
-        let count = help.selected.map_or(0, |action| app.keys.count(action));
-        help.key = help.key.min(count).saturating_add_signed(delta).min(count);
-        help.scrolled = false;
+    match &mut app.help {
+        Some(Help::Keys(help)) if !help.details => {
+            let count = help.selected.map_or(0, |action| app.keys.count(action));
+            help.key = help.key.min(count).saturating_add_signed(delta).min(count);
+            help.scrolled = false;
+        }
+        _ => {}
     }
 }
 
@@ -169,7 +188,9 @@ pub fn scroll(app: &mut App, change: impl FnOnce(&mut HelpScroll)) {
 pub fn top(app: &mut App) {
     app.help_scroll.top();
     if let Some(Help::Keys(help)) = &mut app.help {
-        *help = KeyHelp::default();
+        help.selected = None;
+        help.key = 0;
+        help.scrolled = false;
     }
 }
 
@@ -214,6 +235,10 @@ pub fn handle(event: KeyEvent, app: &mut App) -> bool {
         }
     } else if (event.modifiers - KeyModifiers::SHIFT).is_empty() {
         match event.code {
+            KeyCode::Char('?') => help.details = !help.details,
+            KeyCode::Enter if help.details => help.details = false,
+            // The explanation covers the keys that these would change.
+            KeyCode::Char('+' | '-') | KeyCode::Delete | KeyCode::Backspace if help.details => {}
             KeyCode::Char('+') => {
                 help.key = count;
                 help.start(Rebinding::new(&app.keys, action, None));

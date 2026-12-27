@@ -785,6 +785,17 @@ fn agent_icon(agent: Agent) -> Span<'static> {
     }
 }
 
+/// Each agent's icon, as in badges, with its name.
+pub fn agent_legend() -> [(Span<'static>, &'static str); 4] {
+    [
+        (Agent::Codex, "Codex"),
+        (Agent::Claude, "Claude Code"),
+        (Agent::Gemini, "Gemini"),
+        (Agent::Copilot, "Copilot"),
+    ]
+    .map(|(agent, name)| (agent_icon(agent), name))
+}
+
 /// The agent's icon as ANSI text, for views rendered from Git's output.
 pub fn agent_icon_ansi(agent: Agent) -> String {
     match agent_symbol(agent) {

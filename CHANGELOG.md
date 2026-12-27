@@ -33,6 +33,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   for that one too, or `Enter` to swap the two. `+` adds a key and `Delete`
   removes one. Changes are saved in `~/.config/glog/keys.json`
   (`%APPDATA%\glog\keys.json` on Windows).
+- Press `?` in the key help to read more about the selected action, such as
+  what a search looks at in the current view.
 
 ### Changed
 

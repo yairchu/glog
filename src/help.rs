@@ -845,8 +845,9 @@ keep ordinary counts. Counts follow Git's changed lines,
 not just the difference in file size. Normal Git line counts remain the default.";
 
 const NAVIGATION: &str = "Press h for key help, where Enter changes the selected action's key and
-Backspace restores its default. Press Tab to switch between Log and its detail
-view, Ctrl-L to redraw the screen, and q or Ctrl-C to quit.
+Backspace restores its default, while ? explains the action. Press Tab to
+switch between Log and its detail view, Ctrl-L to redraw the screen, and q or
+Ctrl-C to quit.
 Type a glog command after : (e.g. :grep 'two words' or :log --author=Alex).
 Enter opens it. Esc cancels input or goes back one level. q quits glog.
 Type restart after : to reopen the view in a newly installed glog.

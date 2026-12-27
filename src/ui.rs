@@ -2,14 +2,14 @@ use crate::{
     ansi,
     app::{App, History, LogAction, Mode, ShowScroll, Title},
     key_help::KeyHelp,
-    keys::{self, Action, HelpRow, Keymap, Mark},
+    keys::{self, Action, HelpPane, HelpRow, HelpView, Keymap, Mark},
     log_format::Field,
 };
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap},
+    widgets::{Block, Clear, List, ListItem, ListState, Padding, Paragraph, Tabs, Wrap},
     Frame,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -327,10 +327,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 message: Some(message),
                 ..
             }) => message.clone(),
+            Help::Keys(KeyHelp { details: true, .. }) => {
+                hints(app, &[(MOVE, "other actions"), closing])
+            }
             Help::Keys(_) => {
                 let edit: Hint = (
                     &[],
-                    "←/→ key  Enter change  + add  Del/- remove  Backspace default",
+                    "? explain  ←/→ key  Enter change  + add  Del/- remove  Backspace default",
                 );
                 hints(app, &[(MOVE, "select"), edit, (PAGE, "page"), closing])
             }
@@ -358,11 +361,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     match &mut app.help {
         Some(Help::Keys(help)) => {
             let rows = app.keys.help_rows(focus.0, focus.1);
-            draw_key_help(frame, &app.keys, rows, help, &mut app.help_scroll);
+            draw_key_help(frame, &app.keys, rows, focus, help, &mut app.help_scroll);
         }
         Some(Help::Command(text)) => {
             let lines: Vec<_> = text.lines().map(Line::raw).collect();
-            let width = help_width(frame, lines.iter().cloned());
+            let width = help_width(frame, lines.iter().cloned(), 0);
             let height = wrapped_height(&lines, usize::from(width.saturating_sub(2)));
             let area = help_area(frame, width, height, &mut app.help_scroll);
             draw_help(frame, area, lines, height, &app.help_scroll);
@@ -1000,6 +1003,7 @@ fn draw_key_help(
     frame: &mut Frame,
     keys: &Keymap,
     mut rows: Vec<HelpRow>,
+    focus: (HelpView, HelpPane),
     help: &mut KeyHelp,
     scroll: &mut HelpScroll,
 ) {
@@ -1009,21 +1013,31 @@ fn draw_key_help(
     let unwrapped = rows
         .iter()
         .flat_map(|row| help_lines(row, column, usize::MAX));
-    let width = help_width(frame, unwrapped);
+    // Every row leaves room for the mark that follows the selected one.
+    const MARK: &str = "  ?";
+    let width = help_width(frame, unwrapped, MARK.len());
     let inner = usize::from(width.saturating_sub(2));
+    let text_width = inner.saturating_sub(MARK.len());
     let mut lines: Vec<_> = rows
         .iter()
-        .map(|row| help_lines(row, column, inner))
+        .map(|row| help_lines(row, column, text_width))
         .collect();
     let heights: Vec<_> = lines
         .iter()
         .map(|lines| wrapped_height(lines, inner))
         .collect();
     let area = help_area(frame, width, heights.iter().sum(), scroll);
-    if let Some(cursor) = help.follow(&rows, count, &heights, scroll) {
+    let cursor = help.follow(&rows, count, &heights, scroll);
+    if let Some(cursor) = cursor {
         if let Some(choices) = help.choices(keys) {
             rows[cursor].cell = Some(choices);
-            lines[cursor] = help_lines(&rows[cursor], column, inner);
+            lines[cursor] = help_lines(&rows[cursor], column, text_width);
+        }
+        // Remind that the action can be explained.
+        if let Some(line) = lines[cursor].last_mut().filter(|_| help.idle()) {
+            if line.width() + MARK.len() <= inner {
+                line.push_span(Span::styled(MARK, Style::default().fg(Color::Gray)));
+            }
         }
         for (index, row) in lines[cursor..cursor + count].iter_mut().enumerate() {
             // Tie the other actions of a change to the selected one.
@@ -1038,6 +1052,61 @@ fn draw_key_help(
         }
     }
     draw_help(frame, area, lines.concat(), heights.iter().sum(), scroll);
+    if let Some(cursor) = cursor.filter(|_| help.details) {
+        let above = heights[..cursor].iter().sum::<usize>();
+        let row = Rect {
+            y: area.y + 1 + above.saturating_sub(scroll.offset) as u16,
+            height: heights[cursor] as u16,
+            ..area
+        };
+        draw_details(frame, &rows[cursor], focus, row, area);
+    }
+}
+
+/// Explain an action in a window below its row of the help, or above it,
+/// whichever stays within the help's borders. When neither does, it takes
+/// the side with more room, as far as the screen allows.
+fn draw_details(
+    frame: &mut Frame,
+    row: &HelpRow,
+    (view, pane): (HelpView, HelpPane),
+    row_area: Rect,
+    help_area: Rect,
+) {
+    let Some(action) = row.action else {
+        return;
+    };
+    let screen = frame.area();
+    let text = keys::details(action, view, pane);
+    let width = row_area.width.saturating_sub(6).min(66);
+    if width < 10 {
+        return;
+    }
+    let paragraph = Paragraph::new(text).wrap(Wrap { trim: true });
+    // Borders, and a blank column beside each.
+    let height = paragraph.line_count(width - 4) as u16 + 2;
+    let room_above = row_area.y.saturating_sub(help_area.y + 1);
+    let room_below = (help_area.bottom().saturating_sub(1)).saturating_sub(row_area.bottom());
+    let below = height <= room_below || (height > room_above && room_below >= room_above);
+    let y = if below {
+        row_area
+            .bottom()
+            .min(screen.bottom().saturating_sub(height))
+    } else {
+        row_area.y.saturating_sub(height)
+    };
+    let area =
+        Rect::new(row_area.x + (row_area.width - width) / 2, y, width, height).intersection(screen);
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        paragraph.block(
+            Block::bordered()
+                .border_style(Style::default().fg(Color::Cyan))
+                .title(format!(" {} ", row.text))
+                .padding(Padding::horizontal(1)),
+        ),
+        area,
+    );
 }
 
 fn cell_width(row: &HelpRow) -> usize {
@@ -1051,7 +1120,13 @@ fn help_lines(row: &HelpRow, column: usize, width: usize) -> Vec<Line<'static>> 
     let Some(cell) = &row.cell else {
         let text = row.text.trim_start();
         let indent = row.text.len() - text.len();
-        return hang(vec![Span::raw(" ".repeat(indent))], text, indent, width);
+        let mut lines = hang(vec![Span::raw(" ".repeat(indent))], text, indent, width);
+        if row.heading {
+            for line in &mut lines {
+                line.style = Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+            }
+        }
+        return lines;
     };
     let mut spans = vec![Span::raw("  ")];
     for part in cell {
@@ -1115,10 +1190,11 @@ fn hang(
     lines
 }
 
-/// The width of a window that fits the lines, as far as the screen allows.
-fn help_width<'a>(frame: &Frame, lines: impl Iterator<Item = Line<'a>>) -> u16 {
+/// The width of a window that fits the lines, with a margin beside them, as
+/// far as the screen allows.
+fn help_width<'a>(frame: &Frame, lines: impl Iterator<Item = Line<'a>>, margin: usize) -> u16 {
     let screen = frame.area();
-    let desired_width = lines.map(|line| line.width()).max().unwrap_or(0) + 2;
+    let desired_width = lines.map(|line| line.width()).max().unwrap_or(0) + margin + 2;
     desired_width.min(usize::from(
         screen
             .width
@@ -2894,7 +2970,6 @@ mod tests {
     use crate::app::LogLink;
     use crate::git::{Commit, CommitKind};
     use crate::input::handle;
-    use crate::keys::{HelpPane, HelpView};
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{backend::TestBackend, Terminal};
 
@@ -3000,9 +3075,12 @@ mod tests {
         let normalize = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(
             normalize(&contents.join("\n")),
-            // The cursor's row also offers to add a key.
-            normalize(&help_text(&app.keys, HelpView::Log, HelpPane::List))
-                .replacen("↑/k", "↑/k +", 1)
+            // The cursor's row also offers to add a key, and to explain.
+            normalize(&help_text(&app.keys, HelpView::Log, HelpPane::List)).replacen(
+                "↑/k previous",
+                "↑/k + previous ?",
+                1
+            )
         );
         assert_eq!(app.selected, 0);
         assert_eq!(app.mode, Mode::Log);

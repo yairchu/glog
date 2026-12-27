@@ -264,7 +264,7 @@ fn apply(event: Event, app: &mut App) {
         }
         if app.help.is_some() {
             match action {
-                Action::Cancel | Action::Help | Action::Quit => app.help = None,
+                Action::Cancel | Action::Help | Action::Quit => key_help::close(app),
                 Action::Up => key_help::move_by(app, -1),
                 Action::Down => key_help::move_by(app, 1),
                 Action::PageUp => key_help::page(app, -1),

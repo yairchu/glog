@@ -16,7 +16,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod details;
 mod rebinding;
+pub use details::details;
 pub use rebinding::Rebinding;
 
 /// The session that keys act in and help describes.
@@ -432,7 +434,9 @@ enum Row {
     /// Where the actions on the selected row are listed together, in the
     /// order of its menu, in views whose rows have one.
     Selected,
-    /// A heading or note, shown verbatim.
+    /// Starts a section in every view.
+    Heading(&'static str),
+    /// A note or blank line, shown verbatim.
     Text(Scope, &'static str),
     /// An input other than an action's keys, described as in `Binding`.
     Other(&'static str, &'static [(Scope, &'static str)]),
@@ -477,12 +481,9 @@ const IN_ITEMS: &[Scope] = &[
 ];
 const FILTERABLE: &[Scope] = &[list(LOG | SEARCHES), show(EVERY_VIEW)];
 
-const AUTHOR_BADGES: &str =
-    "  Author badges: +꩜ Codex  +❋ Claude Code  +✦ Gemini  +N other coauthors";
-
 /// Every action with its keys, in the order that help lists them.
 const ROWS: &[Row] = &[
-    text(anywhere(EVERY_VIEW), "Navigation"),
+    Row::Heading("Navigation"),
     bind(
         Action::Up,
         "up",
@@ -546,7 +547,7 @@ const ROWS: &[Row] = &[
             (list(FILES), "pan path left"),
             (
                 list(GREP | GITHUB_SEARCH),
-                "select the fold target to the left, or pan back",
+                "choose the previous folder in the path, or pan back",
             ),
             (
                 show(DETAILED),
@@ -566,7 +567,7 @@ const ROWS: &[Row] = &[
             (list(FILES), "pan path right"),
             (
                 list(GREP | GITHUB_SEARCH),
-                "select the fold target to the right; at the last one, pan",
+                "choose the next folder in the path, or pan",
             ),
             (
                 show(DETAILED),
@@ -658,7 +659,8 @@ const ROWS: &[Row] = &[
         EVERYWHERE,
         &[(anywhere(EVERY_VIEW), "bottom")],
     ),
-    text(anywhere(EVERY_VIEW), ""),
+    // Only where columns can be toggled.
+    text(list(LOG | BISECT | BLAME | FILE | STASH | BRANCHES), ""),
     bind(
         Action::Toggle(Field::Author),
         "author",
@@ -708,9 +710,9 @@ const ROWS: &[Row] = &[
         list(BISECT),
         "  HEAD checked out   ! culprit   ? possible culprit",
     ),
-    text(list(LOG | BLAME), AUTHOR_BADGES),
     Row::Selected,
-    text(anywhere(EVERY_VIEW), "Views and search"),
+    text(anywhere(EVERY_VIEW), ""),
+    Row::Heading("Views and search"),
     bind(
         Action::Command,
         "command",
@@ -719,12 +721,9 @@ const ROWS: &[Row] = &[
         &[
             (
                 list(BLAME | FILE | GITHUB_FILE),
-                "type a line number to jump to, or a glog command (help lists them)",
+                "type a line number or a glog command",
             ),
-            (
-                anywhere(EVERY_VIEW),
-                "type a glog command, such as grep TODO (help lists them)",
-            ),
+            (anywhere(EVERY_VIEW), "type a glog command"),
         ],
     ),
     bind(
@@ -919,7 +918,7 @@ const ROWS: &[Row] = &[
     ),
     text(
         list(REFLOG),
-        "At a chain head: rebases / latest steps / folded chain",
+        "  At a chain head: rebases / latest steps / folded chain",
     ),
     bind(
         Action::FoldAll,
@@ -1035,10 +1034,7 @@ const ROWS: &[Row] = &[
             (list(FILES), "open working file in editor"),
             (list(GITHUB_SEARCH), "open selected result on GitHub"),
             (list(GITHUB_FILE), "open selected line on GitHub"),
-            (
-                list(BRANCHES),
-                "open branch PR on GitHub (current branch first for shared tips)",
-            ),
+            (list(BRANCHES), "open branch PR on GitHub"),
             (
                 list(BLAME | FILE),
                 "open working file at selected line in editor",
@@ -1082,11 +1078,8 @@ const ROWS: &[Row] = &[
         &[key(KeyCode::Esc)],
         EVERYWHERE,
         &[
-            (list(LOG), "return after following a commit link / cancel"),
-            (
-                show(LOG),
-                "return after following a commit link / return to Log / cancel",
-            ),
+            (list(LOG), "go back / cancel"),
+            (show(LOG), "go back / cancel"),
             (status(LOG), "return to Log / cancel"),
             (on(REFLOG, SHOW | STATUS), "return to Reflog / cancel"),
             (on(BISECT, SHOW | STATUS), "return to Bisect / cancel"),
@@ -1111,10 +1104,7 @@ const ROWS: &[Row] = &[
                 list(GITHUB_FILE),
                 "return to search results / close help / cancel search",
             ),
-            (
-                list(BRANCHES),
-                "cancel range-diff loading / return here from a branch Log / cancel",
-            ),
+            (list(BRANCHES), "go back / cancel"),
         ],
     ),
     bind(
@@ -1140,10 +1130,7 @@ const ROWS: &[Row] = &[
         "search",
         &[char('/')],
         &[SEARCHABLE],
-        &[(
-            SEARCHABLE,
-            "search forward (Ctrl-R toggles regex in prompt)",
-        )],
+        &[(SEARCHABLE, "search forward")],
     ),
     bind(
         Action::SearchBackward,
@@ -1201,7 +1188,7 @@ const ROWS: &[Row] = &[
         &[list(BRANCHES)],
         &[(
             list(BRANCHES),
-            "range-diff with the stored remote counterpart (current branch first at shared tips)",
+            "compare with the pushed version (range-diff)",
         )],
     ),
     text(
@@ -1584,6 +1571,11 @@ impl Keymap {
             action: None,
             cell: None,
             text,
+            heading: false,
+        };
+        let heading = |title| HelpRow {
+            heading: true,
+            ..text(title)
         };
         let action = |binding: &'static Binding| {
             let keys = match self.label(binding.action) {
@@ -1593,7 +1585,7 @@ impl Keymap {
             Some(HelpRow {
                 action: Some(binding.action),
                 cell: Some(vec![Part::new(keys, Mark::None)]),
-                text: describe(binding.help)?,
+                ..text(describe(binding.help)?)
             })
         };
         // The menu of the selected row's actions comes last among them.
@@ -1607,18 +1599,18 @@ impl Keymap {
             match row {
                 Row::Selected if selected.is_empty() => {}
                 Row::Selected => {
-                    rows.push(text("Selected row"));
+                    rows.push(text(""));
+                    rows.push(heading("Selected row"));
                     let selected = selected.iter().map(|&action| self.bound(action).binding);
                     rows.extend(selected.filter_map(action));
-                    rows.push(text(""));
                 }
+                Row::Heading(title) => rows.push(heading(title)),
                 Row::Text(scope, note) => {
                     rows.extend(scope.contains(view, pane).then(|| text(note)));
                 }
-                Row::Other(input, help) => rows.extend(describe(help).map(|text| HelpRow {
-                    action: None,
+                Row::Other(input, help) => rows.extend(describe(help).map(|note| HelpRow {
                     cell: Some(vec![Part::new(*input, Mark::None)]),
-                    text,
+                    ..text(note)
                 })),
                 Row::Keys(binding) if selected.contains(&binding.action) => {}
                 Row::Keys(binding) => rows.extend(action(binding)),
@@ -1672,6 +1664,7 @@ pub struct HelpRow {
     /// The keys or other input described, except in headings and notes.
     pub cell: Option<Vec<Part>>,
     pub text: &'static str,
+    pub heading: bool,
 }
 
 /// A stretch of text among the keys of a help row.

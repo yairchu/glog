@@ -255,6 +255,7 @@ impl Rebinding {
                     action: Some(action),
                     cell: Some(cell),
                     text: binding.description_beside(first),
+                    heading: false,
                 }
             })
             .collect()
