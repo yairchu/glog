@@ -238,30 +238,31 @@ pub(crate) fn start_unresolved(
 }
 
 /// The local branches at a commit, and those among `refnames`, which diverged
-/// from where they are pushed. Comparing them may still find that they have
+/// from where they are pushed, except the default branch, which has no series
+/// to compare. Comparing them may still find that they have
 /// no single branching point, which takes reading the whole graph.
 pub(crate) fn diverged(
     hash: &str,
     refnames: &[&str],
     repository: Option<&Repository>,
 ) -> Vec<Branch> {
-    let mut branches: Vec<_> = super::local_tips(repository)
-        .unwrap_or_default()
-        .into_iter()
-        .flat_map(|(tip, branches)| {
-            branches
-                .into_iter()
-                .map(move |branch| (tip.clone(), branch))
-        })
-        .filter(|(tip, branch)| tip == hash || refnames.contains(&branch.refname().as_str()))
+    let tips = super::local_tips(repository).unwrap_or_default();
+    let mut branches: Vec<_> = tips
+        .iter()
+        .flat_map(|(tip, branches)| branches.iter().map(move |branch| (tip, branch)))
+        .filter(|(tip, branch)| *tip == hash || refnames.contains(&branch.refname().as_str()))
         .filter(|(tip, branch)| {
             branch.counterpart.as_ref().is_some_and(|remote| {
                 let base = super::merge_base(&[], &[tip, &remote.hash], repository);
-                base.is_some_and(|base| base != *tip && base != remote.hash)
+                base.is_some_and(|base| base != **tip && base != remote.hash)
             })
         })
-        .map(|(_, branch)| branch)
+        .map(|(_, branch)| branch.clone())
         .collect();
+    if !branches.is_empty() {
+        let (primary, _) = super::resolve_default(&tips, repository);
+        branches.retain(|branch| primary.as_ref() != Some(&branch.name));
+    }
     branches.sort_by(|a, b| (!a.current, &a.name).cmp(&(!b.current, &b.name)));
     branches
 }
@@ -548,6 +549,29 @@ mod tests {
         );
         assert!(!app.poll_branch_diff());
         assert_eq!(app.history, History::Branches);
+    }
+
+    #[test]
+    fn log_menus_offer_only_comparisons_that_have_a_series() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        init();
+        commit("base.txt", "base");
+        let remote = commit("remote.txt", "remote");
+        git(&["reset", "-q", "--hard", "HEAD~"]);
+        let main = commit("local.txt", "local");
+        git(&["update-ref", "refs/remotes/origin/main", &remote]);
+        git(&["checkout", "-qb", "topic"]);
+        let topic = commit("topic.txt", "topic");
+        git(&["update-ref", "refs/remotes/origin/topic", &remote]);
+        let names = |hash: &str| -> Vec<_> {
+            diverged(hash, &[], None)
+                .into_iter()
+                .map(|branch| branch.name)
+                .collect()
+        };
+        assert!(names(&main).is_empty());
+        assert_eq!(names(&topic), ["topic"]);
     }
 
     #[test]

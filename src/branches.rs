@@ -351,13 +351,7 @@ fn graph_rows(
     repository: Option<&git::Repository>,
     cancel: &git::Cancel,
 ) -> Result<Vec<Commit>, String> {
-    let remote_ref = origin_default_ref(repository);
-    let remote = remote_default(remote_ref.as_deref(), repository);
-    let primary_name = remote_ref
-        .as_deref()
-        .and_then(|reference| reference.strip_prefix("refs/remotes/"))
-        .or_else(|| remote.as_ref().map(|(name, _)| name.as_str()));
-    let primary = default_branch(&tips, primary_name);
+    let (primary, remote) = resolve_default(&tips, repository);
     if let Some((name, hash)) = remote {
         tips.entry(hash).or_default().push(Branch {
             name,
@@ -492,6 +486,20 @@ fn remote_default(
             (*hash).to_owned(),
         ))
     })
+}
+
+/// The local default branch, and origin's with its hash.
+fn resolve_default(
+    tips: &HashMap<String, Vec<Branch>>,
+    repository: Option<&git::Repository>,
+) -> (Option<String>, Option<(String, String)>) {
+    let remote_ref = origin_default_ref(repository);
+    let remote = remote_default(remote_ref.as_deref(), repository);
+    let primary_name = remote_ref
+        .as_deref()
+        .and_then(|reference| reference.strip_prefix("refs/remotes/"))
+        .or_else(|| remote.as_ref().map(|(name, _)| name.as_str()));
+    (default_branch(tips, primary_name), remote)
 }
 
 /// Prefer the local counterpart of origin's default branch, then conventional names.
