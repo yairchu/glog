@@ -1570,9 +1570,10 @@ impl View {
         let row = *self.rows.get(self.cursor)?;
         let chosen = self.path_node(row).and_then(|node| {
             let components = self.fold_components(node);
-            let index = self.path_cursor.index(components.len())?;
-            (index + 1 < components.len()).then(|| components[index])
+            Some(components[self.path_cursor.chosen(components.len())?])
         });
+        // A file's own fold stands for all of its matches, not a folder.
+        let chosen = chosen.filter(|&node| !matches!(self.nodes[node].kind, Kind::File(_)));
         Some(chosen.unwrap_or(row.node))
     }
 
@@ -1590,6 +1591,7 @@ impl View {
             .map(|node| self.fold_components(node).len())
             .unwrap_or(0);
         if right && self.path_cursor.index(count) == count.checked_sub(1) {
+            self.path_cursor.step(right, count);
             self.horizontal = self.horizontal.saturating_add(4);
             self.path_pan = self.path_pan.saturating_add(4);
         } else if count > 0 {
@@ -1906,6 +1908,15 @@ impl View {
         Some(item)
     }
 
+    /// Move to a row. A folder chosen in another row's path isn't chosen in it.
+    fn move_to(&mut self, index: usize) {
+        self.reveal_path = self.path_pan == 0;
+        if index != self.cursor {
+            self.path_cursor = crate::path_groups::Cursor::default();
+        }
+        self.cursor = index;
+    }
+
     /// Select the row at a screen position, without acting on it.
     pub(crate) fn select_at(&mut self, row: u16) -> bool {
         let Some(line) = row.checked_sub(self.origin).map(usize::from) else {
@@ -2040,20 +2051,15 @@ impl PagerView for View {
         self.move_by(delta);
     }
     fn move_by(&mut self, delta: isize) {
-        self.reveal_path = self.path_pan == 0;
-        self.cursor = self
-            .cursor
-            .saturating_add_signed(delta)
-            .min(self.rows.len().saturating_sub(1));
+        let index = self.cursor.saturating_add_signed(delta);
+        self.move_to(index.min(self.rows.len().saturating_sub(1)));
     }
     fn top(&mut self) {
-        self.reveal_path = self.path_pan == 0;
-        self.cursor = 0;
+        self.move_to(0);
         self.offset = 0;
     }
     fn bottom(&mut self) {
-        self.reveal_path = self.path_pan == 0;
-        self.cursor = self.rows.len().saturating_sub(1);
+        self.move_to(self.rows.len().saturating_sub(1));
     }
     fn find(&mut self, query: &crate::search::Query, reverse: bool) -> bool {
         self.find_row(Some(query), reverse)
@@ -3325,6 +3331,28 @@ mod tests {
         assert_eq!(item.path.as_deref(), Some(&b"src"[..]));
         assert_eq!(item.line, None);
         assert_eq!(commits(&view), 3);
+        // The choice belongs to its row.
+        view.move_by(1);
+        assert_eq!(view.item().unwrap().title, "src/deep/b.rs:1");
+        view.move_by(-1);
+        assert_eq!(view.item().unwrap().title, "src/deep/a.rs:1");
+        // Clicking the innermost folder chooses it, though it is also the default.
+        view.move_by(1);
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        terminal
+            .draw(|frame| view.draw(frame, frame.area(), None, None))
+            .unwrap();
+        let (button, _) = *(view.fold_buttons.iter())
+            .find(|(rect, node)| {
+                rect.y == view.origin
+                    && matches!(&view.nodes[*node].kind, Kind::Directory(path) if path == "src/deep")
+            })
+            .unwrap();
+        view.click(button.right() - 1, button.y);
+        assert_eq!(view.item().unwrap().title, "src/deep/");
+        assert_eq!(commits(&view), 2);
+        view.move_horizontal(true);
+        assert_eq!(view.item().unwrap().title, "src/deep/a.rs:1");
     }
 
     #[test]
