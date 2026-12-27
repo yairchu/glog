@@ -12,7 +12,7 @@ use std::{
     collections::BTreeMap,
     fmt,
     fs::{self, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -285,7 +285,20 @@ const NAMED: &[(&str, KeyCode)] = &[
 
 impl Key {
     /// The key pressed, however the terminal reports its modifiers.
-    fn pressed(event: KeyEvent) -> Self {
+    fn pressed(mut event: KeyEvent) -> Self {
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        // Windows reports AltGr as Ctrl+Alt.
+        if cfg!(windows)
+            && matches!(event.code, KeyCode::Char(_))
+            && event.modifiers.contains(altgr)
+        {
+            event.modifiers.remove(altgr);
+        }
+        Self::normalized(event)
+    }
+
+    /// The key, spelled the one way that bindings are compared by.
+    fn normalized(event: KeyEvent) -> Self {
         let mut modifiers =
             event.modifiers & (KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT);
         let mut code = event.code;
@@ -293,12 +306,8 @@ impl Key {
             KeyCode::Char(c) => {
                 // The character itself tells whether Shift is held.
                 modifiers.remove(KeyModifiers::SHIFT);
-                // Windows reports AltGr as Ctrl+Alt.
-                if modifiers == KeyModifiers::CONTROL | KeyModifiers::ALT {
-                    modifiers = KeyModifiers::NONE;
-                }
                 // Terminals can't tell Ctrl-X from Ctrl-Shift-X.
-                if modifiers == KeyModifiers::CONTROL {
+                if modifiers.contains(KeyModifiers::CONTROL) {
                     c.make_ascii_lowercase();
                 }
             }
@@ -341,7 +350,7 @@ impl Key {
                 }
             }
         };
-        Some(Self::pressed(KeyEvent::new(code, modifiers)))
+        Some(Self::normalized(KeyEvent::new(code, modifiers)))
     }
 
     /// How the settings file spells the key, if it can be used there.
@@ -368,10 +377,16 @@ impl Key {
         Some(name)
     }
 
-    /// Whether the key can be given to an action. Ctrl-C can't, so that no
-    /// settings can prevent quitting.
+    /// Whether the key can be given to an action. Ctrl-C can't, even with Alt,
+    /// so that no settings can prevent quitting.
     fn assignable(self) -> bool {
-        self != ctrl('c')
+        let KeyCode::Char(c) = self.code else {
+            return true;
+        };
+        let ctrl = self.modifiers.contains(KeyModifiers::CONTROL);
+        // Windows can't tell Ctrl-Alt with a character from typing with AltGr.
+        let altgr = cfg!(windows) && ctrl && self.modifiers.contains(KeyModifiers::ALT);
+        !(altgr || ctrl && c == 'c')
     }
 
     fn is_arrow(&self) -> bool {
@@ -1324,6 +1339,9 @@ impl Keymap {
             Several(Vec<String>),
         }
         let mut keymap = Self::default();
+        if text.trim().is_empty() {
+            return (keymap, None);
+        }
         let settings: BTreeMap<String, serde_json::Value> = match serde_json::from_str(text) {
             Ok(settings) => settings,
             Err(error) => return (keymap, Some(error.to_string())),
@@ -1625,16 +1643,19 @@ fn update<'a>(path: &Path, changed: impl Iterator<Item = &'a Bound>) -> io::Resu
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut file = OpenOptions::new()
-        .read(true)
+    // Sessions take turns using a file of its own, as saving replaces the
+    // settings file.
+    let lock = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path)?;
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
     // Read it again under the lock, as another session may have changed it.
-    file.lock()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
+    let text = match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
     let mut settings: serde_json::Map<String, serde_json::Value> = if text.trim().is_empty() {
         Default::default()
     } else {
@@ -1651,9 +1672,30 @@ fn update<'a>(path: &Path, changed: impl Iterator<Item = &'a Bound>) -> io::Resu
         }
     }
     let text = serde_json::to_string_pretty(&settings)? + "\n";
-    file.seek(SeekFrom::Start(0))?;
-    file.set_len(0)?;
-    file.write_all(text.as_bytes())
+    replace(path, &text)
+}
+
+/// Replace a file's contents, keeping the old ones if writing fails.
+fn replace(path: &Path, text: &str) -> io::Result<()> {
+    // Keep a link to settings stored elsewhere, such as with other dotfiles.
+    let target = match fs::canonicalize(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_owned(),
+        target => target?,
+    };
+    let new = target.with_extension("json.new");
+    let write = || {
+        let mut file = fs::File::create(&new)?;
+        if let Ok(metadata) = fs::metadata(&target) {
+            file.set_permissions(metadata.permissions())?;
+        }
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&new, &target)
+    };
+    write().inspect_err(|_| {
+        let _ = fs::remove_file(&new);
+    })
 }
 
 /// A row of the interactive help, as shown.
@@ -1699,4 +1741,48 @@ fn join(keys: impl IntoIterator<Item = Key>) -> String {
         .map(|key| key.to_string())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(not(windows))]
+    fn ctrl_alt_keys_are_told_apart_from_plain_ones() {
+        let modifiers = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        let pressed = Key::pressed(KeyEvent::new(KeyCode::Char('b'), modifiers));
+        assert_ne!(pressed, char('b'));
+        assert_eq!(pressed.name().as_deref(), Some("ctrl-alt-b"));
+        assert_eq!(Key::parse("ctrl-alt-b"), Some(pressed));
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("keys.json");
+        let old = "{\"hide\": \"ctrl-e\"}";
+        fs::write(&path, old).unwrap();
+        let blocker = directory.path().join("keys.json.new");
+        // Writing the new settings fails where a folder is in the way.
+        fs::create_dir(&blocker).unwrap();
+        let keymap = Keymap::default();
+        let bound = Bound {
+            chosen: true,
+            ..keymap.bound(Action::Copy).clone()
+        };
+        assert!(update(&path, [&bound].into_iter()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), old);
+
+        fs::remove_dir(&blocker).unwrap();
+        update(&path, [&bound].into_iter()).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("ctrl-e") && saved.contains(bound.binding.name));
+        assert!(!blocker.exists());
+    }
+
+    #[test]
+    fn a_blank_settings_file_is_not_a_problem() {
+        assert!(Keymap::parse("\n").1.is_none());
+    }
 }
