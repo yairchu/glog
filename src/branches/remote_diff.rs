@@ -575,6 +575,36 @@ mod tests {
     }
 
     #[test]
+    fn a_loaded_comparison_waits_for_open_menus_and_prompts() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        init();
+        commit("base.txt", "base");
+        let remote = commit("remote.txt", "remote");
+        git(&["reset", "-q", "--hard", "HEAD~"]);
+        git(&["checkout", "-qb", "topic"]);
+        commit("topic.txt", "topic");
+        git(&["update-ref", "refs/remotes/origin/topic", &remote]);
+        for key in ['.', '/'] {
+            let mut app = super::super::load_picker().unwrap();
+            select(&mut app, "topic");
+            press(&mut app, KeyCode::Char('r'));
+            press(&mut app, KeyCode::Char(key));
+            // Long enough for the comparison to load.
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < deadline {
+                assert!(!app.poll_branch_diff());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(app.overlay_open());
+            assert_eq!(app.history, History::Branches);
+            press(&mut app, KeyCode::Esc);
+            wait(&mut app);
+            assert!(app.context.contains("origin/topic"));
+        }
+    }
+
+    #[test]
     fn leaving_the_picker_cancels_a_pending_comparison() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());

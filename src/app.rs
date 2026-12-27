@@ -5082,6 +5082,10 @@ impl App {
         if self.mode != Mode::Log {
             return self.cancel_branch_diff();
         }
+        // As in `poll_command`.
+        if self.overlay_open() {
+            return false;
+        }
         let Some(pending) = &self.pending_branch_diff else {
             return false;
         };
