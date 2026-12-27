@@ -469,6 +469,12 @@ pub(crate) const RANGE_DIFF_PAIRS: &[Action] = &[
         run: App::open_range_diff_commit,
     },
     Action {
+        key: KeyCode::Char('z'),
+        label: Item::fold_label,
+        help: |_| Some("fold / expand the commit's changes"),
+        run: App::fold_range_diff_changes,
+    },
+    Action {
         key: COPY,
         label: Item::copy_label,
         help: |_| Some("copy commit hash"),

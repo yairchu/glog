@@ -309,7 +309,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         "←/→ path/pan  Enter open/fold  B blame  z fold  Z fold all  t hide extension  T reset  / ? search"
             .to_owned()
     } else if app.mode == Mode::RangeDiff {
-        "↑/k ↓/j  Enter/click show commit  . actions  Space/b page  / ? search".to_owned()
+        "↑/k ↓/j  Shift-←/→ commit  Enter/click show  . actions  z fold  Z fold all  / ? search"
+            .to_owned()
     } else if app.history == History::Branches {
         let remote = if app.selected_branch_for_diff().is_ok() {
             "  r remote range-diff"
@@ -936,6 +937,7 @@ const HELP_ROWS: &[HelpRow] = &[
         "Shift-←/→",
         &[
             (anywhere(LOG | BISECT), "previous / next commit"),
+            (list(RANGE_DIFF), "previous / next commit"),
             (anywhere(REFLOG), "previous / next reflog entry"),
             (anywhere(BLAME), "previous / next commit chunk"),
             (anywhere(STASH), "previous / next stash"),
@@ -1056,6 +1058,7 @@ const VIEW_HELP_ROWS: &[HelpRow] = &[
         "Z",
         &[
             (list(LOG), "expand / fold all merges"),
+            (list(RANGE_DIFF), "expand / fold all changes"),
             (list(SEARCHES), "expand / fold all files and folders"),
         ],
     ),

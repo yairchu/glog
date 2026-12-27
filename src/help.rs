@@ -791,7 +791,8 @@ BASE is what both versions branched from, so its own commits are left out.
 With OLD_TIP...NEW_TIP, commits that a rebase moved onto show as new ones.
 At the : prompt, Tab suggests comparisons for the current branch from its reflog.
 Enter or a click shows a commit, in its new version if it has one. Click the old
-hash, or press ., for the old version.
+hash, or press ., for the old version. z folds a commit's changes and Z folds
+them all, for an overview. Shift-Left/Right moves between commits.
 Scroll with the mouse wheel or paging keys; / and ? search.
 Git's other options work too.";
 

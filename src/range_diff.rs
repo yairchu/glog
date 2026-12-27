@@ -2,11 +2,12 @@
 use crate::{ansi, app::App, git, pager::PagerView};
 use ratatui::{
     layout::Rect,
-    style::Color,
-    text::Text,
+    style::{Color, Modifier, Style},
+    text::{Span, Text},
     widgets::{Paragraph, Wrap},
     Frame,
 };
+use std::collections::HashSet;
 
 pub mod suggestions;
 
@@ -110,7 +111,14 @@ impl Pair {
 pub struct View {
     heading: Option<String>,
     lines: Vec<String>,
-    /// Each line's first screen row at `width`, then the total row count.
+    /// The lines naming pairs of commits, each followed by its changes.
+    pairs: Vec<usize>,
+    /// Those of `pairs` whose changes are hidden.
+    folded: HashSet<usize>,
+    /// How many screen rows each line takes at `width`, when not hidden.
+    heights: Vec<usize>,
+    /// Each line's first screen row, then the total row count. Hidden lines
+    /// take no rows.
     starts: Vec<usize>,
     width: u16,
     pub cursor: usize,
@@ -127,9 +135,16 @@ enum Reveal {
 
 impl View {
     pub fn new(text: &str) -> Self {
+        let lines: Vec<_> = text.lines().map(str::to_owned).collect();
+        let pairs = (0..lines.len())
+            .filter(|&index| Pair::parse(&ansi::plain(&lines[index])).is_some())
+            .collect();
         Self {
             heading: None,
-            lines: text.lines().map(str::to_owned).collect(),
+            lines,
+            pairs,
+            folded: HashSet::new(),
+            heights: Vec::new(),
             starts: Vec::new(),
             width: 0,
             cursor: 0,
@@ -168,13 +183,132 @@ impl View {
         found
     }
 
+    /// The line of the pair that a line belongs to.
+    fn pair_line(&self, line: usize) -> Option<usize> {
+        let after = self.pairs.partition_point(|&pair| pair <= line);
+        Some(self.pairs[after.checked_sub(1)?])
+    }
+
+    /// How many lines of changes follow a pair's line.
+    fn changes(&self, pair: usize) -> usize {
+        let after = self.pairs.partition_point(|&other| other <= pair);
+        self.pairs.get(after).unwrap_or(&self.lines.len()) - pair - 1
+    }
+
+    fn hidden(&self, line: usize) -> bool {
+        self.pair_line(line)
+            .is_some_and(|pair| pair != line && self.folded.contains(&pair))
+    }
+
     /// The pair whose line or diff the cursor is on.
     pub(crate) fn selected_pair(&self) -> Option<Pair> {
-        self.lines
-            .get(..=self.cursor)?
-            .iter()
-            .rev()
-            .find_map(|line| Pair::parse(&ansi::plain(line)))
+        let line = self.pair_line(self.cursor)?;
+        Pair::parse(&ansi::plain(&self.lines[line]))
+    }
+
+    /// What folding does to the pair at the cursor, if it has changes.
+    pub(crate) fn fold_label(&self) -> Option<&'static str> {
+        let pair = self.pair_line(self.cursor)?;
+        (self.changes(pair) > 0).then(|| {
+            if self.folded.contains(&pair) {
+                "Expand changes"
+            } else {
+                "Fold changes"
+            }
+        })
+    }
+
+    /// Fold or expand the changes of the pair at the cursor. Returns whether
+    /// it has any.
+    pub(crate) fn toggle_fold(&mut self) -> bool {
+        let pair = self.pair_line(self.cursor);
+        let Some(pair) = pair.filter(|&pair| self.changes(pair) > 0) else {
+            return false;
+        };
+        self.change_folds(|folded| {
+            if !folded.remove(&pair) {
+                folded.insert(pair);
+            }
+        });
+        true
+    }
+
+    /// Fold all changes, or expand them if they all are folded.
+    pub(crate) fn toggle_all_folds(&mut self) {
+        let pairs = self.pairs.iter().copied();
+        let all: HashSet<_> = pairs.filter(|&pair| self.changes(pair) > 0).collect();
+        self.change_folds(|folded| {
+            *folded = if *folded == all { HashSet::new() } else { all };
+        });
+    }
+
+    /// Change what is folded, keeping the cursor on a shown line and in place
+    /// on the screen.
+    fn change_folds(&mut self, change: impl FnOnce(&mut HashSet<usize>)) {
+        change(&mut self.folded);
+        if self.hidden(self.cursor) {
+            self.cursor = self.pair_line(self.cursor).unwrap_or(0);
+        }
+        let row = |view: &Self| view.starts.get(view.cursor).copied().unwrap_or(0);
+        let above = row(self).saturating_sub(self.offset);
+        if !self.heights.is_empty() {
+            self.lay_out();
+        }
+        self.offset = row(self).saturating_sub(above).min(self.max_offset());
+        self.reveal = Some(Reveal::Cursor);
+    }
+
+    /// Move to the line of the previous or next pair.
+    pub(crate) fn jump_pair(&mut self, delta: isize) {
+        let mut pairs = self.pairs.iter().copied();
+        let target = if delta < 0 {
+            pairs.rfind(|&pair| pair < self.cursor)
+        } else {
+            pairs.find(|&pair| pair > self.cursor)
+        };
+        if let Some(target) = target {
+            self.cursor = target;
+            self.reveal = Some(Reveal::Cursor);
+        }
+    }
+
+    /// A folded pair's line says how much is hidden.
+    fn fold_note(&self, line: usize) -> Option<Span<'static>> {
+        self.folded.contains(&line).then(|| {
+            let count = self.changes(line);
+            let lines = if count == 1 { "line" } else { "lines" };
+            Span::styled(
+                format!("  ▶ {count} {lines}"),
+                Style::default().add_modifier(Modifier::DIM),
+            )
+        })
+    }
+
+    fn line_height(&self, index: usize, note: Option<Span<'static>>) -> usize {
+        let mut line = ansi::normalized_line(&self.lines[index]);
+        line.spans = ansi::display_spans(line.spans);
+        line.spans.extend(note);
+        // Use Ratatui's own wrapping rules, including word boundaries and wide glyphs.
+        Paragraph::new(line)
+            .wrap(Wrap { trim: false })
+            .line_count(self.width)
+            .max(1)
+    }
+
+    /// Place the lines, given their `heights`.
+    fn lay_out(&mut self) {
+        let mut starts = vec![0];
+        let mut total = 0;
+        for index in 0..self.lines.len() {
+            if self.folded.contains(&index) {
+                // The note may wrap.
+                total += self.line_height(index, self.fold_note(index));
+            } else if !self.hidden(index) {
+                total += self.heights[index];
+            }
+            starts.push(total);
+        }
+        self.starts = starts;
     }
 
     /// The commit to show for a click on a pair's own line, after `click`
@@ -210,7 +344,19 @@ impl PagerView for View {
         self.scroll(delta);
     }
     fn move_by(&mut self, delta: isize) {
-        self.cursor = self.cursor.saturating_add_signed(delta).min(self.last());
+        for _ in 0..delta.unsigned_abs() {
+            let mut next = self.cursor;
+            loop {
+                next = next.saturating_add_signed(delta.signum());
+                if next > self.last() || !self.hidden(next) {
+                    break;
+                }
+            }
+            if next > self.last() || next == self.cursor {
+                break;
+            }
+            self.cursor = next;
+        }
         self.reveal = Some(Reveal::Cursor);
     }
     /// Scroll the screen, keeping the cursor on it.
@@ -223,6 +369,9 @@ impl PagerView for View {
     }
     fn bottom(&mut self) {
         self.cursor = self.last();
+        if self.hidden(self.cursor) {
+            self.cursor = self.pair_line(self.cursor).unwrap_or(0);
+        }
         self.offset = self.max_offset();
         self.reveal = Some(Reveal::Cursor);
     }
@@ -230,6 +379,10 @@ impl PagerView for View {
     fn find(&mut self, query: &crate::search::Query, reverse: bool) -> bool {
         for index in crate::pager::search_order(self.lines.len(), self.cursor, reverse) {
             if query.matches(&ansi::plain(&self.lines[index])) {
+                if self.hidden(index) {
+                    let pair = self.pair_line(index);
+                    self.change_folds(|folded| folded.retain(|&line| Some(line) != pair));
+                }
                 self.cursor = index;
                 self.reveal = Some(Reveal::Search);
                 return true;
@@ -255,19 +408,12 @@ impl PagerView for View {
         }
         self.origin = area.y;
         self.height = usize::from(area.height);
-        if self.width != area.width || self.starts.len() != self.lines.len() + 1 {
-            // Use Ratatui's own wrapping rules, including word boundaries and wide glyphs.
-            self.starts = vec![0];
-            for text in &self.lines {
-                let mut line = ansi::normalized_line(text);
-                line.spans = ansi::display_spans(line.spans);
-                let height = Paragraph::new(line)
-                    .wrap(Wrap { trim: false })
-                    .line_count(area.width)
-                    .max(1);
-                self.starts.push(self.starts.last().unwrap() + height);
-            }
+        if self.width != area.width || self.heights.len() != self.lines.len() {
             self.width = area.width;
+            self.heights = (0..self.lines.len())
+                .map(|index| self.line_height(index, None))
+                .collect();
+            self.lay_out();
         }
         let cursor_start = self.starts[self.cursor.min(self.lines.len())];
         let cursor_end = self
@@ -301,8 +447,10 @@ impl PagerView for View {
         self.offset = self.offset.min(self.max_offset());
         let first = self.line_at(self.offset);
         let within = self.offset - self.starts[first];
-        // Each line takes at least one screen row, so no later line is visible.
-        let lines: Vec<_> = (first..self.lines.len().min(first + self.height))
+        // Each shown line takes at least one screen row, so no later line is visible.
+        let lines: Vec<_> = (first..self.lines.len())
+            .filter(|&index| !self.hidden(index))
+            .take(self.height)
             .map(|index| {
                 let mut line = ansi::normalized_line(&self.lines[index]);
                 if index == self.cursor {
@@ -313,6 +461,7 @@ impl PagerView for View {
                 }
                 // Search ranges refer to the original bytes; expand tabs after.
                 line.spans = ansi::display_spans(std::mem::take(&mut line.spans));
+                line.spans.extend(self.fold_note(index));
                 line
             })
             .collect();
@@ -495,7 +644,6 @@ mod tests {
             for code in [
                 KeyCode::Tab,
                 KeyCode::Char('s'),
-                KeyCode::Char('z'),
                 KeyCode::Char('B'),
                 KeyCode::Char('e'),
                 KeyCode::Char('W'),

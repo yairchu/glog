@@ -315,7 +315,14 @@ fn apply(event: Event, app: &mut App) {
                 app.reference_back();
                 return;
             }
-            pager_key(key.code, app);
+            match key.code {
+                KeyCode::Left | KeyCode::Right if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                    let delta = if key.code == KeyCode::Right { 1 } else { -1 };
+                    app.range_diff_action(|view| view.jump_pair(delta));
+                }
+                KeyCode::Char('Z') => app.range_diff_action(|view| view.toggle_all_folds()),
+                _ => pager_key(key.code, app),
+            }
             return;
         }
         if key.code == KeyCode::Char('O') {

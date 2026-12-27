@@ -4978,6 +4978,23 @@ impl App {
         }
     }
 
+    /// Act on Range-diff, clearing what earlier actions left.
+    pub(crate) fn range_diff_action(&mut self, action: impl FnOnce(&mut crate::range_diff::View)) {
+        self.search_match = None;
+        self.status = None;
+        if let Some(view) = &mut self.range_diff_view {
+            action(view);
+        }
+    }
+
+    pub(crate) fn fold_range_diff_changes(&mut self) {
+        let mut folded = false;
+        self.range_diff_action(|view| folded = view.toggle_fold());
+        if !folded {
+            self.status = Some("No changes to fold".into());
+        }
+    }
+
     pub(crate) fn copy_range_diff_hash(&mut self) {
         if let Some(hash) =
             (self.range_diff_pair()).and_then(|pair| Some(pair.preferred()?.to_owned()))
@@ -5004,6 +5021,7 @@ impl App {
         let pair = self.range_diff_pair()?;
         let mut item = Item::new(format!("Commit {}", pair.preferred()?), Kind::Other);
         item.commit = true;
+        item.fold = (self.range_diff_view.as_ref()).and_then(|view| view.fold_label());
         // Commits that didn't change have only one version.
         if let Some(old) = (pair.old).filter(|old| pair.new.as_ref().is_some_and(|new| new != old))
         {
