@@ -5845,6 +5845,7 @@ impl App {
     fn hand_over(&mut self, view: &mut App) {
         view.exit_on_esc = self.exit_on_esc;
         view.keys = std::mem::take(&mut self.keys);
+        view.pending_copy = self.pending_copy.take();
         if view.code_stats != self.code_stats || view.stat_unit != self.stat_unit {
             view.code_stats = self.code_stats;
             view.stat_unit = self.stat_unit;
@@ -6725,6 +6726,16 @@ mod tests {
                 url: "https://github.com/owner/dep/compare/release%231...release%232".into(),
             }
         );
+    }
+
+    #[test]
+    fn a_copy_requested_before_switching_views_is_not_left_behind() {
+        let mut app = super::App::new(Vec::new());
+        let mut next = super::App::new(Vec::new());
+        app.pending_copy = Some("hash".into());
+        app.hand_over(&mut next);
+        assert_eq!(app.pending_copy, None);
+        assert_eq!(next.pending_copy.as_deref(), Some("hash"));
     }
 
     #[test]
