@@ -9,6 +9,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - Browse the repository's tracked files from the `V` view menu, under Files.
 - Press `H` on a folder in Files to browse its history.
+- Press `H` in Show or Status for the history of the selected file. In Show it
+  ends at the shown commit, and also works on folders in the file summary.
 - `glog ls-files --watch`, or `W` in Files, updates the list as files are added
   and removed, keeping the selection, folds, and extension filters.
 

@@ -194,6 +194,10 @@ pub(crate) fn patch_file(
         }
         _ => crate::hunk::file_headers(patch)
             .find_map(|line| {
+                // Renames that change no lines have no `---` header.
+                if let Some(path) = line.strip_prefix("rename from ") {
+                    return Some(crate::diff::unquote_path(path)?.0);
+                }
                 let path = line.strip_prefix("--- ")?;
                 let (path, _) = crate::diff::unquote_path(path.trim_end_matches('\t'))?;
                 path.strip_prefix(b"a/").map(<[u8]>::to_vec)
@@ -287,6 +291,39 @@ fn blame_title(version: &Version, path: &[u8]) -> String {
         Version::ConflictStage(stage) => format!("blame index stage {stage} -- {path}"),
         Version::Worktree | Version::Untracked => format!("blame {path}"),
     }
+}
+
+/// The commits that changed a file or folder up to the first of these
+/// versions with any. Versions which aren't committed start from HEAD, where
+/// a renamed file may only have its old path.
+pub(crate) fn load_path_history(
+    versions: &[(Version, Vec<u8>)],
+    repository: Option<&git::Repository>,
+) -> Result<crate::app::App, String> {
+    for (version, path) in versions {
+        let path = std::str::from_utf8(path).map_err(|_| "History requires a UTF-8 path")?;
+        let revision = match version {
+            Version::Revision(revision) => Some(revision),
+            _ => None,
+        };
+        let args: Vec<_> = revision
+            .cloned()
+            .into_iter()
+            .chain(["--".into(), format!(":(top,literal){path}")])
+            .collect();
+        let loaded = git::load_log_at(&args, repository)?;
+        if !loaded.commits.is_empty() {
+            let mut app = crate::app::App::new(loaded);
+            app.set_repository(repository.cloned());
+            app.context = match revision {
+                Some(revision) => format!("log {} -- {path}", short_revision(revision)),
+                None => format!("log -- {path}"),
+            }
+            .into();
+            return Ok(app);
+        }
+    }
+    Err("No commits matched this path".into())
 }
 
 /// The command that shows a file version, if Git has one.

@@ -2669,6 +2669,82 @@ impl App {
         self.enter_source_view(loaded);
     }
 
+    /// Open the history of the file or folder selected in Show or Status, up
+    /// to the version shown.
+    pub fn open_selected_history(&mut self) {
+        let loaded = if self.mode == Mode::Status {
+            self.status_view
+                .as_ref()
+                .ok_or_else(|| "Select a file".to_owned())
+                .and_then(|view| view.history())
+        } else {
+            self.ensure_show_rows();
+            self.show_history(self.show_cursor, &self.summary_cursor)
+        };
+        let loaded = loaded.map(|mut target| {
+            // The selection may be inside a submodule.
+            let repository = target.repository.take();
+            self.prepare_followed(&mut target);
+            target.set_repository(repository);
+            target.refresh_log_folds();
+            target
+        });
+        self.enter_followed(loaded, None);
+    }
+
+    /// The history of the file at `cursor`, or of the folder that `focus`
+    /// picks from its path.
+    pub(crate) fn show_history(
+        &self,
+        cursor: usize,
+        focus: &crate::path_groups::Cursor,
+    ) -> Result<App, String> {
+        const SELECT: &str = "Select a file or folder";
+        if let Some((key, row)) = self.submodule_rows.get(&cursor) {
+            return self.submodules[key].show_history(*row, focus);
+        }
+        let row = self.show_rows.get(cursor).ok_or(SELECT)?;
+        let file = &self.show_files[row.file.ok_or(SELECT)?];
+        let sides = if file.stash_layer.is_some() {
+            // The commit the stash was made on, rather than those storing it.
+            let stash = self.commits.get(self.selected).ok_or(SELECT)?;
+            let base = git::Version::Revision(format!("{}^1", stash.hash));
+            crate::blame::PatchSides::Pair {
+                old: Some(base.clone()),
+                new: base,
+            }
+        } else {
+            self.patch_sides(file)?
+        };
+        let version = sides.side(None)?;
+        let repository = self.show_repository();
+        let focused = row.path.as_ref().and_then(|path| path.focused(focus));
+        let mut versions = Vec::new();
+        if let Some(crate::summary_paths::Target::Directory(path)) = focused {
+            versions.push((version, path.clone()));
+            versions.extend(sides.side(Some(0)).ok().map(|old| (old, path.clone())));
+        } else {
+            versions.push((version, file.path_bytes.clone()));
+            // The new side may lack the file, or its new name.
+            let main;
+            let repository = match repository {
+                Some(repository) => repository,
+                None => {
+                    main = git::Repository::main()?;
+                    &main
+                }
+            };
+            versions.extend(crate::blame::patch_file(
+                &sides,
+                &self.file_patch(file),
+                Some(0),
+                &file.path_bytes,
+                repository,
+            ));
+        }
+        crate::blame::load_path_history(&versions, repository)
+    }
+
     fn enter_source_view(&mut self, loaded: Result<App, String>) {
         let loaded = loaded.map(|mut target| {
             target.file_filters = self.file_filters.clone();

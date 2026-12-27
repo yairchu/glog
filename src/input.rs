@@ -345,6 +345,7 @@ fn apply(event: Event, app: &mut App) {
             }
             match key.code {
                 KeyCode::Char('A') => app.blame_status_line(),
+                KeyCode::Char('H') => app.open_selected_history(),
                 KeyCode::Tab => app.switch_mode(),
                 KeyCode::Char('h') => app.open_help(),
                 KeyCode::Left if key.modifiers.contains(KeyModifiers::SHIFT) => {
@@ -460,6 +461,7 @@ fn apply(event: Event, app: &mut App) {
                 app.hide_blame_line_numbers = !app.hide_blame_line_numbers;
             }
             KeyCode::Char('F') if app.mode == Mode::Show => app.open_show_file(),
+            KeyCode::Char('H') if app.mode == Mode::Show => app.open_selected_history(),
             KeyCode::Char('+' | '=') if app.mode == Mode::Show => app.adjust_show_context(1),
             KeyCode::Char('-') if app.mode == Mode::Show => app.adjust_show_context(-1),
             KeyCode::Char('[') if app.mode == Mode::Show => app.jump_show_file(-1),

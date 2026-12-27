@@ -1787,16 +1787,7 @@ impl View {
             _ => return Err(SELECT.into()),
         };
         let repository = self.repository.as_ref().ok_or("No local repository")?;
-        let path = std::str::from_utf8(path).map_err(|_| "History requires a UTF-8 path")?;
-        let args = ["--".into(), format!(":(top,literal){path}")];
-        let loaded = git::load_log_at(&args, Some(repository))?;
-        if loaded.commits.is_empty() {
-            return Err("No commits matched this path".into());
-        }
-        let mut app = App::new(loaded);
-        app.set_repository(Some(repository.clone()));
-        app.context = format!("log -- {path}").into();
-        Ok(app)
+        crate::blame::load_path_history(&[(git::Version::Worktree, path.clone())], Some(repository))
     }
 
     /// Open the selected local file at its selected line.

@@ -695,6 +695,41 @@ impl StatusView {
         blame::load_version_at_line(version, false, 1, &path, repository, date)
     }
 
+    /// The history of the selected file.
+    pub(crate) fn history(&self) -> Result<crate::app::App, String> {
+        self.row_history(self.selected_row_key().ok_or("Select a file")?)
+    }
+
+    fn row_history(&self, row: &RowKey) -> Result<crate::app::App, String> {
+        let key = match row {
+            RowKey::Nested(key, row) => return self.submodules[key].row_history(row),
+            RowKey::Recorded(key, row) => {
+                return self.recorded_submodules[key]
+                    .view
+                    .as_ref()
+                    .map_err(Clone::clone)?
+                    .show_history(*row, &crate::path_groups::Cursor::default());
+            }
+            RowKey::File(key) | RowKey::Patch(key, _) => key,
+            _ => return Err("Select a file".into()),
+        };
+        let entry = self
+            .snapshot
+            .entries
+            .iter()
+            .find(|entry| entry.key == *key)
+            .ok_or("Select a file")?;
+        let versions: Vec<_> = std::iter::once(&entry.raw_path)
+            .chain(&entry.raw_original)
+            .map(|path| {
+                let path = crate::git::path_bytes(path).into_owned();
+                (crate::git::Version::Worktree, path)
+            })
+            .collect();
+        let repository = crate::git::Repository::checked_out(self.root.clone());
+        crate::blame::load_path_history(&versions, Some(&repository))
+    }
+
     fn load_submodule(&self, key: &Key) -> Result<Self, String> {
         let root = self.root.join(&key.path);
         if !root.join(".git").exists() {

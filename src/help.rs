@@ -628,7 +628,7 @@ Use / or ? to search paths, and z or Z to fold directories.")],
             patch_options: true,
             operands: NO_OPERANDS,
             sections: &[("Working tree", "Status opens the Working tree detail view in a watch session.
-Press A to blame the selected file or patch line. Return with Esc or Backspace."), ("Bisect graph", "When bisecting, click the bisect indicator or press B to open its graph.
+Press A to blame the selected file or patch line, or H for its history. Return with Esc or Backspace."), ("Bisect graph", "When bisecting, click the bisect indicator or press B to open its graph.
 Return with Esc or Backspace. See glog bisect log --help for graph details."), ("Moved code", MOVED_CODE), ("Code statistics", STATS)],
         },
     }
@@ -718,7 +718,8 @@ Use glog log show (or glog log diff) to browse a branch named after a command.
 Log arguments are passed through to git log.
 Paths after -- filter both Show patches and the Log history.
 Press F to read the committed file at the selected patch line without blame
-columns. Deleted lines open in the parent. Esc or Backspace returns.";
+columns. Deleted lines open in the parent. Press H for the history, up to the
+shown commit, of the selected file or folder. Esc or Backspace returns.";
 
 const GRAPH: &str = "Graphs use rounded paths, ● for commits, • for empty non-merge commits or a
 clean working tree with nothing in progress, ⦵ for shared ancestors with other
@@ -802,7 +803,8 @@ const SHOW: &str = "Show opens HEAD or the specified commit, with history availa
 Breaking-change markers, section headings, and footer labels are emphasized.
 Paths after -- filter both Show patches and the Log history.
 Press F to read the committed file at the selected patch line without blame
-columns. Deleted lines open in the parent. Esc or Backspace returns.";
+columns. Deleted lines open in the parent. Press H for the history, up to the
+shown commit, of the selected file or folder. Esc or Backspace returns.";
 
 const MOVED_CODE: &str = "Patches highlight moved blocks using diff.colorMoved, or zebra if unset.
 Git's diff.colorMovedWS controls whitespace matching unless --color-moved-ws

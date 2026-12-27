@@ -935,7 +935,14 @@ const HELP_ROWS: &[HelpRow] = &[
     ),
     (
         "H",
-        &[(list(FILES), "show selected file or folder history")],
+        &[
+            (
+                show(DETAILED),
+                "show selected file or folder history up to this commit",
+            ),
+            (status(DETAILED), "show selected file history"),
+            (list(FILES), "show selected file or folder history"),
+        ],
     ),
     (
         "B",

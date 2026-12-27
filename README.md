@@ -558,6 +558,7 @@ so graph edges may span them.
 | `b` | move up by page | scroll up by page |
 | `B` | — | blame the selected line; deleted lines use the parent version |
 | `F` | — | open the committed file at the selected line without blame columns |
+| `H` | — | history of the selected file or folder, up to the shown commit |
 | `Backspace` | return to the previous view | return to the previous view |
 | `a`, `d`, `r`, `x`, `s` | toggle author/date/refs/hash/subject | — |
 | `Shift-←`, `Shift-→` | select previous/newer or next/older commit | previous/newer or next/older commit |
