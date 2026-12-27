@@ -211,16 +211,17 @@ impl LogFolds {
         self.folds.marker(self.row(index))
     }
 
-    /// Whether a merge brought in this commit, as far as the current layout
-    /// tells.
+    /// Whether `toggle_at` would fold a merge around this commit, as far as
+    /// the current layout tells.
     pub fn in_merge(&self, index: usize, commits: &[Commit]) -> bool {
         let rows = Rows::new(commits);
-        let graph = &self.folds.view.graph;
         commits
             .get(index)
-            .is_some_and(|commit| commit.kind == CommitKind::Revision && commit.parents.len() < 2)
-            && graph.rows == commits.len()
-            && !graph.on_trunk(rows.order().row(index), rows)
+            .is_some_and(|commit| commit.parents.len() < 2)
+            && self.folds.view.graph.rows == commits.len()
+            && (self.folds)
+                .merge_around(rows.order().row(index), rows)
+                .is_some()
     }
 
     pub fn label(&self, index: usize) -> String {
@@ -734,24 +735,29 @@ impl Folds {
         if self.view.graph.rows != commits.len() {
             self.relayout(commits);
         }
-        if self.view.graph.on_trunk(index, commits) {
-            return Ok(false);
-        }
-        if self.view.graph.unknown_below.is_some() {
-            if merges(commits).next().is_none() {
-                return Ok(false);
+        match self.merge_around(index, commits) {
+            None => Ok(false),
+            Some(MergeAround::Unread) => {
+                self.prepare_request(commits);
+                self.keep_shown = None;
+                self.pending_fold = Some(commit.hash.clone());
+                self.relayout(commits);
+                self.status().map(|()| true)
             }
-            self.prepare_request(commits);
-            self.keep_shown = None;
-            self.pending_fold = Some(commit.hash.clone());
-            self.relayout(commits);
-            return self.status().map(|()| true);
+            Some(MergeAround::Row(merge)) => self.toggle(merge, commits).map(|()| true),
         }
-        if let Some(merge) = self.enclosing_merge(index, commits) {
-            self.toggle(merge, commits).map(|()| true)
-        } else {
-            Ok(false)
+    }
+
+    /// The merge to fold from an interior row, given a current layout.
+    fn merge_around(&self, index: usize, commits: Rows<'_>) -> Option<MergeAround> {
+        let graph = &self.view.graph;
+        if commits.get(index)?.kind != CommitKind::Revision || graph.on_trunk(index, commits) {
+            return None;
         }
+        if graph.unknown_below.is_some() {
+            return merges(commits).next().map(|_| MergeAround::Unread);
+        }
+        self.enclosing_merge(index, commits).map(MergeAround::Row)
     }
 
     fn enclosing_merge(&self, index: usize, commits: Rows<'_>) -> Option<usize> {
@@ -1452,6 +1458,13 @@ fn lanes_open_below(commits: Rows<'_>) -> bool {
             .iter()
             .any(|&(symbol, _)| matches!(symbol, '|' | '/' | '\\'))
     })
+}
+
+/// Which merge folding an interior row would fold.
+enum MergeAround {
+    Row(usize),
+    /// Finding it, if there is one, takes reading omitted history.
+    Unread,
 }
 
 fn merges(commits: Rows<'_>) -> impl Iterator<Item = &str> {
@@ -3881,6 +3894,23 @@ mod tests {
         assert!(folds.toggle_at(3, &commits).unwrap());
         assert!(!folds.visible(2));
         assert!(folds.visible(3));
+    }
+
+    #[test]
+    fn only_commits_that_a_merge_brought_in_offer_to_fold_it() {
+        let commits = vec![
+            commit("merge", &["main", "side"]),
+            commit("unmerged", &["base"]),
+            commit("side", &["base"]),
+            commit("main", &["base"]),
+            commit("base", &[]),
+        ];
+        let mut folds = LogFolds::default();
+        folds.refresh(&commits).unwrap();
+        let offered: Vec<_> = (0..commits.len())
+            .filter(|&index| folds.in_merge(index, &commits))
+            .collect();
+        assert_eq!(offered, [2]);
     }
 
     #[test]
