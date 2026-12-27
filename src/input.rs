@@ -438,6 +438,8 @@ fn apply(event: Event, app: &mut App) {
             }
             Action::Switch => app.switch_mode(),
             Action::Open => app.open_log_row(),
+            // Views whose rows have a menu copy through its actions.
+            Action::Copy => app.copy_hash(),
             Action::Merges => app.apply_log_action(LogAction::Merges),
             Action::FoldAll => app.apply_log_action(LogAction::FoldAll),
             Action::Fold => app.apply_log_action(LogAction::Fold),
@@ -927,6 +929,19 @@ mod tests {
             assert!(app.poll_keyboard_layout_hint(since + Duration::from_secs(3)));
             assert_eq!(app.status.as_deref(), Some("Existing error"));
             assert!(app.keyboard_layout_hint.is_none());
+        }
+    }
+
+    #[test]
+    fn lists_without_row_menus_copy_hashes() {
+        for history in [History::Reflog, History::Bisect, History::Stash] {
+            let mut commit = crate::git::working_tree_commit(&Default::default());
+            commit.kind = crate::git::CommitKind::Revision;
+            commit.hash = "0123456789abcdef0123456789abcdef01234567".into();
+            let mut app = App::new(vec![commit]);
+            app.history = history;
+            handle(key(KeyCode::Char('y')), &mut app);
+            assert_eq!(app.pending_copy.as_ref(), Some(&app.commits[0].hash));
         }
     }
 

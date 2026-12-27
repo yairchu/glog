@@ -229,6 +229,7 @@ fn explain(action: Action, view: HelpView, pane: HelpPane) -> String {
                 (List, Files | Grep) => "the path of this file or folder",
                 (List, File) => "the file's path",
                 (Status, _) => "the path of this file, or the full hash of a commit",
+                (_, Stash) => "the stash's full hash",
                 _ => "the commit's full hash",
             };
             format!(

@@ -495,9 +495,9 @@ const IN_PATCHES: &[Scope] = &[on(EVERY_VIEW, SHOW | STATUS)];
 const IN_BLAME: &[Scope] = &[list(BLAME | FILE)];
 /// Status has no search.
 const SEARCHABLE: Scope = on(EVERY_VIEW, LIST | SHOW);
-/// Where rows have a menu of actions.
-const IN_ITEMS: &[Scope] = &[
-    list(LOG | BLAME | FILE | BRANCHES | RANGE_DIFF | GREP | FILES),
+/// Where rows have a commit, a branch, or a path to copy.
+const COPYABLE: &[Scope] = &[
+    list(HISTORIES | RANGE_DIFF | GREP | FILES),
     on(EVERY_VIEW, SHOW | STATUS),
 ];
 const FILTERABLE: &[Scope] = &[list(LOG | SEARCHES), show(EVERY_VIEW)];
@@ -901,7 +901,7 @@ const ROWS: &[Row] = &[
         Action::Copy,
         "copy",
         &[char('y')],
-        IN_ITEMS,
+        COPYABLE,
         &[
             (
                 list(BRANCHES),
@@ -909,6 +909,7 @@ const ROWS: &[Row] = &[
             ),
             (list(FILE | GREP | FILES), "copy path"),
             (status(DETAILED), "copy path, or a commit's hash"),
+            (anywhere(STASH), "copy stash hash"),
             (anywhere(EVERY_VIEW), "copy commit hash"),
         ],
     ),
