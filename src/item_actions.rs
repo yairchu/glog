@@ -1,8 +1,8 @@
-//! What can be done with the row selected in Files or Show. Key handling, key
+//! What can be done with the row selected in Log, Files, or Show. Key handling, key
 //! help, and the menu of a row's actions all read these definitions.
 use crate::{
-    app::{App, Mode},
-    grep,
+    app::{App, History, LogAction, LogLink, Mode},
+    git, grep,
 };
 use crossterm::event::KeyCode;
 use ratatui::layout::{Position, Rect};
@@ -40,8 +40,9 @@ pub(crate) struct Item {
     /// Names the row in the menu, and tells whether it is still selected.
     pub title: String,
     pub kind: Kind,
-    pub foldable: bool,
-    /// The file category or extension that hiding acts on.
+    /// What folding does to the row, if anything.
+    pub fold: Option<&'static str>,
+    /// The file category, extension, or commit type that hiding acts on.
     pub category: Option<String>,
     pub link: bool,
     /// Whether the selected line is in a committed file.
@@ -49,6 +50,10 @@ pub(crate) struct Item {
     pub blamable: bool,
     pub history: bool,
     pub github: bool,
+    /// The branches whose own commits leave the Log's history here.
+    pub forks: Vec<git::Fork>,
+    /// The commit a fixup is for, with its hash.
+    pub fixup: Option<(LogLink, String)>,
 }
 
 impl Item {
@@ -56,18 +61,24 @@ impl Item {
         Self {
             title,
             kind,
-            foldable: false,
+            fold: None,
             category: None,
             link: false,
             committed: false,
             blamable: false,
             history: false,
             github: false,
+            forks: Vec::new(),
+            fixup: None,
         }
     }
 
     pub fn file(&self) -> bool {
         self.kind == Kind::File
+    }
+
+    fn fold_label(&self) -> Option<String> {
+        self.fold.map(str::to_owned)
     }
 
     fn hide_label(&self) -> Option<String> {
@@ -78,7 +89,31 @@ impl Item {
         match app.mode {
             Mode::Show => app.show_item(),
             Mode::Grep => app.grep_view.as_ref()?.item(),
+            Mode::Log => app.log_item(),
             _ => None,
+        }
+    }
+}
+
+enum Run {
+    Action(&'static Action),
+    /// Open the log of a branch.
+    Fork(git::Fork),
+    /// Go to the commit the selected fixup is for.
+    Fixup,
+}
+
+pub(crate) struct Entry {
+    pub label: String,
+    run: Run,
+}
+
+impl Entry {
+    /// The key that also does this outside the menu, if any.
+    pub fn action(&self) -> Option<&'static Action> {
+        match self.run {
+            Run::Action(action) => Some(action),
+            Run::Fork(_) | Run::Fixup => None,
         }
     }
 }
@@ -86,7 +121,7 @@ impl Item {
 /// The open menu of the selected row's actions.
 pub(crate) struct Menu {
     item: Item,
-    pub entries: Vec<(&'static Action, String)>,
+    pub entries: Vec<Entry>,
     pub selected: usize,
     /// Where the row was clicked, to open the menu there.
     pub anchor: Option<Position>,
@@ -116,7 +151,7 @@ impl Menu {
     pub fn entry_for(&self, key: KeyCode) -> Option<usize> {
         self.entries
             .iter()
-            .position(|(action, _)| action.key == key)
+            .position(|entry| entry.action().is_some_and(|action| action.key == key))
     }
 }
 
@@ -127,10 +162,26 @@ pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
     let Some(item) = Item::selected(app) else {
         return;
     };
-    let entries: Vec<_> = of(app)
+    let mut entries: Vec<_> = of(app)
         .iter()
-        .filter_map(|action| Some((action, (action.label)(&item)?)))
+        .filter_map(|action| {
+            Some(Entry {
+                label: (action.label)(&item)?,
+                run: Run::Action(action),
+            })
+        })
         .collect();
+    // Below what Enter does, as these have no keys of their own.
+    let links = item.forks.iter().map(|fork| Entry {
+        label: format!("Log of {}", fork.name),
+        run: Run::Fork(fork.clone()),
+    });
+    let links = links.chain(item.fixup.iter().map(|(_, hash)| Entry {
+        label: format!("Go to target {hash}"),
+        run: Run::Fixup,
+    }));
+    let position = entries.len().min(1);
+    entries.splice(position..position, links);
     if entries.is_empty() {
         app.status = Some("Nothing to do with this row; press h for all keys".into());
         return;
@@ -150,14 +201,50 @@ pub(crate) fn choose(app: &mut App, index: usize) {
         return;
     };
     // Watching may have replaced the row while the menu was open.
-    if Item::selected(app).is_none_or(|item| item.title != menu.item.title) {
+    let current = Item::selected(app).filter(|item| item.title == menu.item.title);
+    let Some(current) = current else {
         app.status = Some(format!("{} is no longer selected", menu.item.title));
         return;
-    }
-    if let Some((action, _)) = menu.entries.get(index) {
-        (action.run)(app);
+    };
+    match menu.entries.get(index).map(|entry| &entry.run) {
+        Some(Run::Action(action)) => (action.run)(app),
+        Some(Run::Fork(fork)) => app.open_fork(fork),
+        // Its target may have moved since the menu opened.
+        Some(Run::Fixup) => {
+            if let Some((link, _)) = current.fixup {
+                app.follow_fixup(link);
+            }
+        }
+        None => {}
     }
 }
+
+pub(crate) const LOG: &[Action] = &[
+    Action {
+        key: KeyCode::Enter,
+        label: |_| Some("Show".into()),
+        help: |_| Some("open commit"),
+        run: App::open_log_row,
+    },
+    Action {
+        key: KeyCode::Char('z'),
+        label: Item::fold_label,
+        help: |_| Some("toggle merge or fold enclosing merged branch"),
+        run: |app| app.apply_log_action(LogAction::Fold),
+    },
+    Action {
+        key: KeyCode::Char('t'),
+        label: Item::hide_label,
+        help: |_| Some("hide commits of this type"),
+        run: |app| app.apply_log_action(LogAction::HideSelectedType),
+    },
+    Action {
+        key: KeyCode::Char('O'),
+        label: |item| item.github.then(|| "Open on GitHub".into()),
+        help: |_| Some("open commit on GitHub"),
+        run: App::open_github_commit,
+    },
+];
 
 pub(crate) const FILES: &[Action] = &[
     Action {
@@ -186,15 +273,7 @@ pub(crate) const FILES: &[Action] = &[
     },
     Action {
         key: KeyCode::Char('z'),
-        label: |item| {
-            item.foldable.then(|| {
-                if item.file() {
-                    "Fold enclosing folder".into()
-                } else {
-                    "Fold / expand".into()
-                }
-            })
-        },
+        label: Item::fold_label,
         help: |_| Some("toggle folder or fold enclosing folder"),
         run: |app| app.grep_action(grep::Action::Fold),
     },
@@ -245,7 +324,7 @@ pub(crate) const SHOW: &[Action] = &[
     },
     Action {
         key: KeyCode::Char('z'),
-        label: |item| item.foldable.then(|| "Fold / expand".into()),
+        label: Item::fold_label,
         help: |_| Some("toggle file or folder fold"),
         run: App::toggle_show_file,
     },
@@ -267,6 +346,7 @@ pub(crate) const SHOW: &[Action] = &[
 pub(crate) fn of(app: &App) -> &'static [Action] {
     match app.mode {
         Mode::Show => SHOW,
+        Mode::Log if app.history == History::Log => LOG,
         Mode::Grep if app.is_file_list() => FILES,
         _ => &[],
     }

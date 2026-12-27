@@ -420,6 +420,15 @@ impl ShowFile<'_> {
     }
 }
 
+fn commit_title(commit: &Commit) -> String {
+    match commit.kind {
+        CommitKind::Revision => format!("Commit {}", commit.short_hash),
+        // Its subject counts the files changed so far.
+        CommitKind::WorkingTree => "Working tree".into(),
+        _ => commit.subject.clone(),
+    }
+}
+
 impl App {
     fn patch_sides(&self, file: &FileSection) -> Result<crate::blame::PatchSides, String> {
         Ok(match &self.submodule_patch {
@@ -3106,6 +3115,50 @@ impl App {
         }
     }
 
+    /// The commit selected in Log, for its menu.
+    pub(crate) fn log_item(&mut self) -> Option<crate::item_actions::Item> {
+        use crate::item_actions::{Item, Kind};
+        if self.history != History::Log || !self.log_folds.visible(self.selected) {
+            return None;
+        }
+        let github = self.github_commit_url().is_ok();
+        let commit = self.commits.get(self.selected)?;
+        let mut item = Item::new(commit_title(commit), Kind::Other);
+        item.fold = match self.log_folds.marker(self.selected) {
+            Some("▶") => Some("Expand merged commits"),
+            Some(_) => Some("Fold merged commits"),
+            None => (self.log_folds.in_merge(self.selected, &self.commits))
+                .then_some("Fold enclosing merge"),
+        };
+        item.category = self
+            .selected_hideable_type()
+            .map(|kind| format!("{kind} commits"));
+        item.github = github;
+        item.forks.clone_from(&commit.forks);
+        item.fixup = match self.fixups.get(self.selected).copied().flatten() {
+            Some(crate::fixups::Target::Commit(target)) => {
+                let link = LogLink {
+                    from: self.selected,
+                    target,
+                };
+                Some((link, self.commits.get(target)?.short_hash.clone()))
+            }
+            _ => None,
+        };
+        Some(item)
+    }
+
+    /// Select the commit at a screen position in Log, without acting on it.
+    pub(crate) fn select_log_row_at(&mut self, row: u16) -> bool {
+        let selected = row
+            .checked_sub(self.log_row_origin)
+            .and_then(|row| self.visible_log_rows.get(usize::from(row)).copied()?);
+        if let Some(selected) = selected {
+            self.selected = selected;
+        }
+        selected.is_some()
+    }
+
     /// The selected row of Show, for its menu.
     pub(crate) fn show_item(&mut self) -> Option<crate::item_actions::Item> {
         use crate::{
@@ -3152,16 +3205,9 @@ impl App {
             }
         } else {
             let commit = self.commits.get(self.selected)?;
-            Item::new(
-                if commit.kind == CommitKind::Revision {
-                    format!("Commit {}", commit.short_hash)
-                } else {
-                    commit.subject.clone()
-                },
-                Kind::Other,
-            )
+            Item::new(commit_title(commit), Kind::Other)
         };
-        item.foldable = folder.is_some() || row.file.is_some();
+        item.fold = (folder.is_some() || row.file.is_some()).then_some("Fold / expand");
         item.category = self
             .selected_file_category(cursor)
             .map(|category| category.label());

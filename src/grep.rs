@@ -1846,8 +1846,13 @@ impl View {
             Kind::Directory(path) => Item::new(format!("{path}/"), ItemKind::Folder),
             _ => return None,
         };
-        item.foldable = std::iter::successors(Some(node), |&node| self.nodes[node].parent)
+        let foldable = std::iter::successors(Some(node), |&node| self.nodes[node].parent)
             .any(|node| self.foldable(node));
+        item.fold = foldable.then_some(if item.file() {
+            "Fold enclosing folder"
+        } else {
+            "Fold / expand"
+        });
         Some(item)
     }
 

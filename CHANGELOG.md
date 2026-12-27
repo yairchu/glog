@@ -7,8 +7,9 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Added
 
-- Press `.` or right-click a row in Show or Files for a menu of what you can do
-  with it, such as blaming a file or browsing its history.
+- Press `.` or right-click a row in Log, Show, or Files for a menu of what you
+  can do with it, such as blaming a file or browsing its history. At a commit
+  that other branches leave from, it offers each branch's own log.
 - Browse the repository's tracked files from the `V` view menu, under Files.
 - Press `H` on a folder in Files to browse its history.
 - Press `H` in Show or Status for the history of the selected file. In Show it

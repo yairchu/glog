@@ -558,7 +558,7 @@ so graph edges may span them.
 | `b` | move up by page | scroll up by page |
 | `B` | — | blame the selected line; deleted lines use the parent version |
 | `F` | — | open the committed file at the selected line without blame columns |
-| `.` / right-click | — | open a menu of the selected row's actions |
+| `.` / right-click | open a menu of the commit's actions and the branches leaving there | open a menu of the selected row's actions |
 | `H` | — | history of the selected file or folder, up to the shown commit |
 | `Backspace` | return to the previous view | return to the previous view |
 | `a`, `d`, `r`, `x`, `s` | toggle author/date/refs/hash/subject | — |

@@ -333,7 +333,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else if app.mode == Mode::Log {
         // Keep the hint short by omitting the row format toggles (x hash,
         // s subject); the help screen lists every key.
-        "↑/k ↓/j  Shift-←/→ commit  Enter show  t hide type  z fold merge  Z fold all  a author  d date  r refs  / ? search".to_owned()
+        "↑/k ↓/j  Shift-←/→ commit  Enter show  . actions  t hide type  z fold merge  Z fold all  a author  d date  r refs  / ? search".to_owned()
     } else if !has_log {
         "↑/k ↓/j  ←/→ pan  S wrap  [/ ] file  . actions  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
             .to_owned()
@@ -666,15 +666,17 @@ fn draw_item_menu(frame: &mut Frame, menu: &mut crate::item_actions::Menu) {
     let label_width = menu
         .entries
         .iter()
-        .map(|(_, label)| Span::raw(label).width())
+        .map(|entry| Span::raw(&entry.label).width())
         .max()
         .unwrap_or(0);
     let items: Vec<_> = menu
         .entries
         .iter()
-        .map(|(action, label)| {
+        .map(|entry| {
+            let label = &entry.label;
             let padding = label_width - Span::raw(label).width() + 2;
-            let key = format!("{:>5}", action.key_label());
+            let key = entry.action().map(|action| action.key_label());
+            let key = format!("{:>5}", key.unwrap_or_default());
             ListItem::new(Line::from(vec![
                 Span::raw(label.clone()),
                 Span::raw(" ".repeat(padding)),
@@ -999,7 +1001,7 @@ const VIEW_HELP_ROWS: &[HelpRow] = &[
     (
         "O",
         &[(
-            list(DETAILED & !STASH | FILE | BRANCHES),
+            list(DETAILED & !(LOG | STASH) | FILE | BRANCHES),
             "open commit on GitHub",
         )],
     ),
@@ -1020,7 +1022,7 @@ const VIEW_HELP_ROWS: &[HelpRow] = &[
     (
         "Enter",
         &[
-            (list(LOG | REFLOG | BLAME), "open commit"),
+            (list(REFLOG | BLAME), "open commit"),
             (list(BISECT), "open commit / expand focused gap"),
             (list(STASH), "open stash"),
             (status(DETAILED), "open commit / toggle section or file"),
@@ -1032,7 +1034,6 @@ const VIEW_HELP_ROWS: &[HelpRow] = &[
     (
         "z",
         &[
-            (list(LOG), "toggle merge or fold enclosing merged branch"),
             (
                 list(REFLOG),
                 "fold rebase, rebase chain, amend chain, or visits",
@@ -1061,17 +1062,15 @@ const VIEW_HELP_ROWS: &[HelpRow] = &[
     ),
     (
         "t / T",
-        &[
-            (list(LOG), "hide selected type / clear filters"),
-            (
-                list(GREP | GITHUB_SEARCH),
-                "hide selected extension / clear filters",
-            ),
-        ],
+        &[(
+            list(GREP | GITHUB_SEARCH),
+            "hide selected extension / clear filters",
+        )],
     ),
     (
         "T",
         &[
+            (list(LOG), "clear commit type filters"),
             (show(DETAILED), "clear file filters"),
             (list(FILES), "clear extension filters"),
         ],
@@ -1348,6 +1347,7 @@ fn item_help(view: HelpView, pane: HelpPane) -> Vec<String> {
     let actions = match (view, pane) {
         _ if show(DETAILED).contains(view, pane) => crate::item_actions::SHOW,
         (HelpView::Files, HelpPane::List) => crate::item_actions::FILES,
+        (HelpView::Log, HelpPane::List) => crate::item_actions::LOG,
         _ => return Vec::new(),
     };
     let stash = matches!(view, HelpView::Stash);
@@ -1359,7 +1359,11 @@ fn item_help(view: HelpView, pane: HelpPane) -> Vec<String> {
     );
     lines.push(help_row(
         ".",
-        "open a menu of these actions (also right-click)",
+        if matches!((view, pane), (HelpView::Log, HelpPane::List)) {
+            "open a menu of these and of branches leaving here (also right-click)"
+        } else {
+            "open a menu of these actions (also right-click)"
+        },
     ));
     lines.push(String::new());
     lines

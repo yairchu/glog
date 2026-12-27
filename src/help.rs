@@ -726,8 +726,8 @@ clean working tree with nothing in progress, ⦵ for shared ancestors with other
 local or remote branches when no branch ref points there, and ○ for boundary
 commits. Interchanges take precedence over empty-commit markers; comparison and
 boundary markers stay intact. ⑂ before a subject names the branches leaving the
-history there, all of them on the selected row; click a name for its commits.
-┼ crosses paths without joining them.";
+history there, all of them on the selected row; click a name, or press . to
+choose one, for its commits. ┼ crosses paths without joining them.";
 
 const REFLOG: &str =
     "Reflog shows local ref updates with their update times; Enter opens the commit.
@@ -845,7 +845,7 @@ Type a glog command after : (e.g. :grep 'two words' or :log --author=Alex).
 Enter opens it. Esc cancels input or goes back one level. q quits glog.
 Type restart after : to reopen the view in a newly installed glog.
 Type a file's path, or path:LINE, after : to read the file; B there shows blame.
-Press . or right-click in Show or Files for a menu of the selected row's actions.
+Press . or right-click in Log, Show, or Files for a menu of the selected row's actions.
 Press V to switch between Status and Log, Branches, Stashes, Reflog, and Files,
 keeping your place.
 The last three commands typed at : are listed there too, until Esc closes them.

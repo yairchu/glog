@@ -471,9 +471,8 @@ fn apply(event: Event, app: &mut App) {
             KeyCode::Backspace if app.mode == Mode::Log && app.history == History::Blame => {
                 app.blame_back()
             }
-            KeyCode::Char(c @ ('t' | 'T' | 'M' | 'z' | 'Z')) if app.mode == Mode::Log => app
+            KeyCode::Char(c @ ('T' | 'M' | 'z' | 'Z')) if app.mode == Mode::Log => app
                 .apply_log_action(match c {
-                    't' => LogAction::HideSelectedType,
                     'T' => LogAction::Reset,
                     'M' => LogAction::Merges,
                     'z' => LogAction::Fold,
@@ -552,6 +551,7 @@ fn apply(event: Event, app: &mut App) {
                     .grep_view
                     .as_mut()
                     .is_some_and(|view| view.select_at(mouse.row)),
+                Mode::Log if app.history == History::Log => app.select_log_row_at(mouse.row),
                 _ => false,
             };
             if selected {

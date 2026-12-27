@@ -211,6 +211,18 @@ impl LogFolds {
         self.folds.marker(self.row(index))
     }
 
+    /// Whether a merge brought in this commit, as far as the current layout
+    /// tells.
+    pub fn in_merge(&self, index: usize, commits: &[Commit]) -> bool {
+        let rows = Rows::new(commits);
+        let graph = &self.folds.view.graph;
+        commits
+            .get(index)
+            .is_some_and(|commit| commit.kind == CommitKind::Revision && commit.parents.len() < 2)
+            && graph.rows == commits.len()
+            && !graph.on_trunk(rows.order().row(index), rows)
+    }
+
     pub fn label(&self, index: usize) -> String {
         self.folds.label(self.row(index))
     }
