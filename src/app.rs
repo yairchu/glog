@@ -5915,7 +5915,7 @@ impl App {
         self.cancel_editor_diagnosis();
         self.cancel_message_link();
         self.help_scroll = crate::ui::HelpScroll::default();
-        self.help = Some(crate::ui::Help::Keys);
+        self.help = Some(crate::ui::Help::Keys(Default::default()));
     }
 
     pub fn select_view(&mut self) {

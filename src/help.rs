@@ -844,8 +844,9 @@ Unsupported languages, combined diffs, oversized files, and unavailable snapshot
 keep ordinary counts. Counts follow Git's changed lines,
 not just the difference in file size. Normal Git line counts remain the default.";
 
-const NAVIGATION: &str = "Press h for key help, Tab to switch between Log and its detail view,
-Ctrl-L to redraw the screen, and q or Ctrl-C to quit.
+const NAVIGATION: &str = "Press h for key help, where Enter changes the selected action's key and
+Backspace restores its default. Press Tab to switch between Log and its detail
+view, Ctrl-L to redraw the screen, and q or Ctrl-C to quit.
 Type a glog command after : (e.g. :grep 'two words' or :log --author=Alex).
 Enter opens it. Esc cancels input or goes back one level. q quits glog.
 Type restart after : to reopen the view in a newly installed glog.
@@ -866,7 +867,9 @@ const ENVIRONMENT: &str = "GLOG_TITLE=0 disables terminal titles.
 glog saves search_history and command_history in $XDG_STATE_HOME/glog,
 falling back to $HOME/.local/state/glog (Windows: %LOCALAPPDATA%/glog).
 GLOG_HISTFILE sets the search history path. Commands use that path with
-.commands appended. Set GLOG_HISTFILE=- to disable saving both histories.";
+.commands appended. Set GLOG_HISTFILE=- to disable saving both histories.
+Changed keys are saved to keys.json in $XDG_CONFIG_HOME/glog, falling back to
+$HOME/.config/glog (Windows: %APPDATA%/glog).";
 
 const SUMMARY: &str = "Add --stat to Show or Diff to start with expandable file summaries;
 press s in Show to toggle summary / patch.";

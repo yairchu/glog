@@ -1,6 +1,6 @@
 use crate::{
     app::{App, History, LogAction, Mode},
-    item_actions,
+    item_actions, key_help,
     keys::{self, Action},
 };
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
@@ -113,6 +113,9 @@ fn apply(event: Event, app: &mut App) {
     if let Event::Key(key) = event {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             app.quit = true;
+            return;
+        }
+        if key_help::handle(key, app) {
             return;
         }
         if key.code == KeyCode::Char('l')
@@ -262,12 +265,15 @@ fn apply(event: Event, app: &mut App) {
         if app.help.is_some() {
             match action {
                 Action::Cancel | Action::Help | Action::Quit => app.help = None,
-                Action::Up => app.help_scroll.move_by(-1),
-                Action::Down => app.help_scroll.move_by(1),
-                Action::PageUp => app.help_scroll.page(-1),
-                Action::PageDown => app.help_scroll.page(1),
-                Action::Top => app.help_scroll.top(),
-                Action::Bottom => app.help_scroll.bottom(),
+                Action::Up => key_help::move_by(app, -1),
+                Action::Down => key_help::move_by(app, 1),
+                Action::PageUp => key_help::page(app, -1),
+                Action::PageDown => key_help::page(app, 1),
+                Action::Top => key_help::top(app),
+                Action::Bottom => key_help::bottom(app),
+                Action::Left => key_help::move_key(app, -1),
+                Action::Right => key_help::move_key(app, 1),
+                Action::Open => key_help::change(app),
                 _ => {}
             }
             return;
@@ -497,8 +503,8 @@ fn apply(event: Event, app: &mut App) {
                 || (app.show_tab_start..app.show_tab_end).contains(&mouse.column));
         if app.help.is_some() && !tab_click && app.search_input.is_none() {
             match mouse.kind {
-                MouseEventKind::ScrollUp => app.help_scroll.move_by(-3),
-                MouseEventKind::ScrollDown => app.help_scroll.move_by(3),
+                MouseEventKind::ScrollUp => key_help::scroll(app, |scroll| scroll.move_by(-3)),
+                MouseEventKind::ScrollDown => key_help::scroll(app, |scroll| scroll.move_by(3)),
                 _ => {}
             }
             return;

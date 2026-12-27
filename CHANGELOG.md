@@ -28,6 +28,15 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   and in Show's file summary.
 - `glog ls-files --watch`, or `W` in Files, updates the list as files are added
   and removed, keeping the selection, folds, and extension filters.
+- Change keys from the key help: press `h`, select a key, press `Enter`, and
+  then the new one. If another action uses it in the same view, press a new key
+  for that one too, or `Enter` to swap the two. `+` adds a key and `Delete`
+  removes one. Changes are saved in `~/.config/glog/keys.json`
+  (`%APPDATA%\glog\keys.json` on Windows).
+
+### Changed
+
+- The key help lists each action on a line of its own.
 
 ## 1.8.0 - 2026-12-23
 

@@ -601,6 +601,10 @@ so graph edges may span them.
 | mouse wheel | move selection | scroll patch |
 | `q`, `Ctrl-C` | quit | quit |
 
+These are the default keys. To change one, press `h`, select it with the
+arrows, press `Enter`, and then the new key. Changes are saved in
+`~/.config/glog/keys.json`, or `%APPDATA%\glog\keys.json` on Windows.
+
 Searches ignore case unless the pattern has an uppercase letter. While
 entering a `/` or `?` search, press Ctrl-R to use a regular expression, `↑` to
 recall earlier searches for editing, and `↓` to move forward again. Moving past

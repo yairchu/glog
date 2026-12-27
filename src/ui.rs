@@ -1,7 +1,8 @@
 use crate::{
     ansi,
     app::{App, History, LogAction, Mode, ShowScroll, Title},
-    keys::{self, Action, Keymap},
+    key_help::KeyHelp,
+    keys::{self, Action, HelpRow, Keymap, Mark},
     log_format::Field,
 };
 use ratatui::{
@@ -319,18 +320,25 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 (&[Action::Cancel], "cancel"),
             ],
         )
-    } else if app.help.is_some() {
-        let keys = hints(
-            app,
-            &[
-                (MOVE, "scroll"),
-                (PAGE, "page"),
-                (&[], "Home/End"),
-                (&[], "wheel scroll"),
-                (&[Action::Cancel, Action::Help, Action::Quit], "close"),
-            ],
-        );
-        format!("Help: {keys}")
+    } else if let Some(help) = &app.help {
+        let closing: Hint = (&[Action::Cancel, Action::Help, Action::Quit], "close");
+        match help {
+            Help::Keys(KeyHelp {
+                message: Some(message),
+                ..
+            }) => message.clone(),
+            Help::Keys(_) => {
+                let edit: Hint = (
+                    &[],
+                    "←/→ key  Enter change  + add  Del/- remove  Backspace default",
+                );
+                hints(app, &[(MOVE, "select"), edit, (PAGE, "page"), closing])
+            }
+            Help::Command(_) => {
+                let ends: Hint = (&[], "Home/End  wheel scroll");
+                hints(app, &[(MOVE, "scroll"), (PAGE, "page"), ends, closing])
+            }
+        }
     } else if let Some(message) = busy {
         message
     } else {
@@ -346,13 +354,19 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Paragraph::new(help).style(Style::default().fg(Color::Gray)),
         chunks[2],
     );
-    match &app.help {
-        Some(Help::Keys) => {
-            let (view, pane) = keys::focus(app);
-            let text = app.keys.help_text(view, pane);
-            draw_help(frame, &text, &mut app.help_scroll);
+    let focus = keys::focus(app);
+    match &mut app.help {
+        Some(Help::Keys(help)) => {
+            let rows = app.keys.help_rows(focus.0, focus.1);
+            draw_key_help(frame, &app.keys, rows, help, &mut app.help_scroll);
         }
-        Some(Help::Command(text)) => draw_help(frame, text, &mut app.help_scroll),
+        Some(Help::Command(text)) => {
+            let lines: Vec<_> = text.lines().map(Line::raw).collect();
+            let width = help_width(frame, lines.iter().cloned());
+            let height = wrapped_height(&lines, usize::from(width.saturating_sub(2)));
+            let area = help_area(frame, width, height, &mut app.help_scroll);
+            draw_help(frame, area, lines, height, &app.help_scroll);
+        }
         None => {}
     }
     if let Some(menu) = &app.show_link_menu {
@@ -933,7 +947,7 @@ fn view_hints(app: &App, has_log: bool, file_view: bool) -> String {
 
 /// The help shown over the current view.
 pub enum Help {
-    Keys,
+    Keys(KeyHelp),
     /// Command-line help requested from the colon prompt.
     Command(String),
 }
@@ -962,6 +976,19 @@ impl HelpScroll {
         self.offset = self.maximum;
     }
 
+    /// The lines in view.
+    pub fn window(&self) -> std::ops::Range<usize> {
+        self.offset..self.offset + self.height
+    }
+
+    /// Scroll as little as needed to show the lines, or at least the first.
+    pub fn reveal(&mut self, lines: std::ops::Range<usize>) {
+        self.offset = self
+            .offset
+            .max(lines.end.saturating_sub(self.height))
+            .min(lines.start);
+    }
+
     fn viewport(&mut self, lines: usize, height: usize) {
         self.height = height;
         self.maximum = lines.saturating_sub(height);
@@ -969,37 +996,164 @@ impl HelpScroll {
     }
 }
 
-fn draw_help(frame: &mut Frame, text: &str, scroll: &mut HelpScroll) {
+fn draw_key_help(
+    frame: &mut Frame,
+    keys: &Keymap,
+    mut rows: Vec<HelpRow>,
+    help: &mut KeyHelp,
+    scroll: &mut HelpScroll,
+) {
+    // Leave room for what the cursor adds, so that moving it shifts nothing.
+    let column = rows.iter().map(cell_width).max().unwrap_or(0) + 6;
+    let count = help.arrange(&mut rows).unwrap_or(1);
+    let unwrapped = rows
+        .iter()
+        .flat_map(|row| help_lines(row, column, usize::MAX));
+    let width = help_width(frame, unwrapped);
+    let inner = usize::from(width.saturating_sub(2));
+    let mut lines: Vec<_> = rows
+        .iter()
+        .map(|row| help_lines(row, column, inner))
+        .collect();
+    let heights: Vec<_> = lines
+        .iter()
+        .map(|lines| wrapped_height(lines, inner))
+        .collect();
+    let area = help_area(frame, width, heights.iter().sum(), scroll);
+    if let Some(cursor) = help.follow(&rows, count, &heights, scroll) {
+        if let Some(choices) = help.choices(keys) {
+            rows[cursor].cell = Some(choices);
+            lines[cursor] = help_lines(&rows[cursor], column, inner);
+        }
+        for (index, row) in lines[cursor..cursor + count].iter_mut().enumerate() {
+            // Tie the other actions of a change to the selected one.
+            if index > 0 {
+                row[0].spans[0] = Span::raw("↳ ");
+            }
+            for line in row {
+                line.style = Style::default().fg(Color::White).bg(dark_gray_background());
+                let blank = inner.saturating_sub(line.width());
+                line.push_span(" ".repeat(blank));
+            }
+        }
+    }
+    draw_help(frame, area, lines.concat(), heights.iter().sum(), scroll);
+}
+
+fn cell_width(row: &HelpRow) -> usize {
+    let parts = row.cell.iter().flatten();
+    parts.map(|part| Span::raw(&part.text).width()).sum()
+}
+
+/// A row's text, starting at the given column after its keys, and wrapped to
+/// continue there.
+fn help_lines(row: &HelpRow, column: usize, width: usize) -> Vec<Line<'static>> {
+    let Some(cell) = &row.cell else {
+        let text = row.text.trim_start();
+        let indent = row.text.len() - text.len();
+        return hang(vec![Span::raw(" ".repeat(indent))], text, indent, width);
+    };
+    let mut spans = vec![Span::raw("  ")];
+    for part in cell {
+        let color = match part.mark {
+            Mark::None => {
+                spans.push(Span::raw(part.text.clone()));
+                continue;
+            }
+            Mark::Cursor => Color::Cyan,
+            Mark::Choice => Color::Gray,
+            Mark::Done => Color::Yellow,
+        };
+        // Fonts can draw arrows past their cell, where the next one's
+        // background would cut them off.
+        let room = if part.text.ends_with(['←', '→']) {
+            " "
+        } else {
+            ""
+        };
+        spans.push(Span::styled(
+            format!("{}{room}", part.text),
+            Style::default().fg(Color::Black).bg(color),
+        ));
+    }
+    let used: usize = spans.iter().map(Span::width).sum();
+    spans.push(Span::raw(" ".repeat(column.saturating_sub(used).max(2))));
+    hang(spans, row.text, column, width)
+}
+
+/// Break text following `start` between words, indenting its later lines.
+fn hang(
+    start: Vec<Span<'static>>,
+    text: &'static str,
+    indent: usize,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let used: usize = start.iter().map(Span::width).sum();
+    let mut lines = vec![Line::from(start)];
+    // Too narrow a column would be harder to read than no indentation.
+    if width.saturating_sub(used.max(indent)) < 16 {
+        lines[0].push_span(text);
+        return lines;
+    }
+    let mut used = used;
+    let mut line = String::new();
+    for word in text.split_inclusive(' ') {
+        let word_width = Span::raw(word.trim_end()).width();
+        if !line.is_empty() && used + Span::raw(&line).width() + word_width > width {
+            let full = std::mem::take(&mut line);
+            if let Some(last) = lines.last_mut() {
+                last.push_span(full.trim_end().to_owned());
+            }
+            lines.push(Line::raw(" ".repeat(indent)));
+            used = indent;
+        }
+        line.push_str(word);
+    }
+    if let Some(last) = lines.last_mut() {
+        last.push_span(line);
+    }
+    lines
+}
+
+/// The width of a window that fits the lines, as far as the screen allows.
+fn help_width<'a>(frame: &Frame, lines: impl Iterator<Item = Line<'a>>) -> u16 {
     let screen = frame.area();
-    let desired_width = text
-        .lines()
-        .map(|line| Span::raw(line).width())
-        .max()
-        .unwrap_or(0)
-        + 2;
-    let width = desired_width.min(usize::from(
+    let desired_width = lines.map(|line| line.width()).max().unwrap_or(0) + 2;
+    desired_width.min(usize::from(
         screen
             .width
             .saturating_sub(if screen.width >= 20 { 4 } else { 0 }),
-    )) as u16;
-    let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
-    let lines = if width > 2 {
-        paragraph.line_count(width - 2)
-    } else {
-        0
-    };
+    )) as u16
+}
+
+/// How many lines the given ones wrap to.
+fn wrapped_height(lines: &[Line], width: usize) -> usize {
+    if width == 0 {
+        return 0;
+    }
+    Paragraph::new(lines.to_vec())
+        .wrap(Wrap { trim: false })
+        .line_count(width as u16)
+}
+
+/// Where to draw help with the given number of lines.
+fn help_area(frame: &Frame, width: u16, lines: usize, scroll: &mut HelpScroll) -> Rect {
+    let screen = frame.area();
     let height = (lines.saturating_add(2)).min(usize::from(
         screen
             .height
             .saturating_sub(if screen.height >= 6 { 2 } else { 0 }),
     )) as u16;
-    let area = Rect::new(
+    scroll.viewport(lines, usize::from(height.saturating_sub(2)));
+    Rect::new(
         screen.x + screen.width.saturating_sub(width) / 2,
         screen.y + screen.height.saturating_sub(height) / 2,
         width,
         height,
-    );
-    scroll.viewport(lines, usize::from(height.saturating_sub(2)));
+    )
+}
+
+fn draw_help(frame: &mut Frame, area: Rect, text: Vec<Line>, lines: usize, scroll: &HelpScroll) {
     let title = if scroll.maximum > 0 {
         format!(
             " Help {}–{}/{} ",
@@ -1012,7 +1166,8 @@ fn draw_help(frame: &mut Frame, text: &str, scroll: &mut HelpScroll) {
     };
     frame.render_widget(Clear, area);
     frame.render_widget(
-        paragraph
+        Paragraph::new(text)
+            .wrap(Wrap { trim: false })
             .scroll((scroll.offset.min(u16::MAX as usize) as u16, 0))
             .block(Block::bordered().title(title)),
         area,
@@ -2764,6 +2919,14 @@ mod tests {
         }
     }
 
+    fn help_text(keys: &keys::Keymap, view: HelpView, pane: HelpPane) -> String {
+        let rows = keys.help_rows(view, pane);
+        rows.iter()
+            .flat_map(|row| help_lines(row, 20, usize::MAX))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
+
     #[test]
     fn every_help_screen_lists_the_command_prompt_and_view_menu() {
         for (name, view) in [
@@ -2785,7 +2948,7 @@ mod tests {
                 ("Show", HelpPane::Show),
                 ("Status", HelpPane::Status),
             ] {
-                let text = Keymap::default().help_text(view, pane);
+                let text = help_text(&Keymap::default(), view, pane);
                 for key in [":", "V"] {
                     assert!(
                         text.lines()
@@ -2803,45 +2966,48 @@ mod tests {
         let mut app = App::new(vec![commit("underlying commit", 1)]);
         let press =
             |code, app: &mut App| handle(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)), app);
+        let wheel = |kind, app: &mut App| {
+            let event = MouseEvent {
+                kind,
+                column: 10,
+                row: 5,
+                modifiers: KeyModifiers::NONE,
+            };
+            handle(Event::Mouse(event), app);
+        };
         press(KeyCode::Char('h'), &mut app);
         let mut terminal = Terminal::new(TestBackend::new(74, 18)).unwrap();
         let mut contents = Vec::new();
         loop {
             terminal.draw(|frame| draw(frame, &mut app)).unwrap();
             assert!(app.help_scroll.maximum > 0);
-            let at_end = app.help_scroll.offset == app.help_scroll.maximum;
             // The popup fills 70x16, centered within this 74x18 terminal.
-            // Take the first interior row at each offset, and the remaining
-            // viewport on the last page, so every wrapped line is read once.
-            for y in if at_end { 2..16 } else { 2..3 } {
+            // Take the interior rows that earlier offsets didn't show, so
+            // every wrapped line is read once.
+            for line in contents.len()..app.help_scroll.offset + 14 {
+                let y = (2 + line - app.help_scroll.offset) as u16;
                 contents.push(
                     (3..71)
                         .map(|x| terminal.backend().buffer()[(x, y)].symbol())
                         .collect::<String>(),
                 );
             }
-            if at_end {
+            if app.help_scroll.offset == app.help_scroll.maximum {
                 break;
             }
-            press(KeyCode::Down, &mut app);
+            wheel(MouseEventKind::ScrollDown, &mut app);
         }
         let normalize = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(
             normalize(&contents.join("\n")),
-            normalize(&app.keys.help_text(HelpView::Log, HelpPane::List))
+            // The cursor's row also offers to add a key.
+            normalize(&help_text(&app.keys, HelpView::Log, HelpPane::List))
+                .replacen("↑/k", "↑/k +", 1)
         );
         assert_eq!(app.selected, 0);
         assert_eq!(app.mode, Mode::Log);
         let bottom = app.help_scroll.offset;
-        handle(
-            Event::Mouse(MouseEvent {
-                kind: MouseEventKind::ScrollUp,
-                column: 10,
-                row: 5,
-                modifiers: KeyModifiers::NONE,
-            }),
-            &mut app,
-        );
+        wheel(MouseEventKind::ScrollUp, &mut app);
         assert_eq!(app.help_scroll.offset, bottom.saturating_sub(3));
         press(KeyCode::Home, &mut app);
         assert_eq!(app.help_scroll.offset, 0);
@@ -2898,7 +3064,8 @@ mod tests {
         assert!(file_help.contains("pan source text left"));
         assert!(file_help.contains("toggle line wrapping"));
         for unavailable in [
-            "Enter",
+            // As listed, unlike in the footer.
+            "Enter  ",
             "Shift-←",
             "Tab",
             "before this commit",
@@ -4983,7 +5150,7 @@ mod tests {
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         let screen = (0..30).map(|y| row_text(&terminal, y)).collect::<String>();
         assert!(!screen.contains("Log"));
-        assert!(!screen.contains("previous / next commit"));
+        assert!(!screen.contains("previous commit"));
         assert!(screen.contains("toggle section or file"));
     }
 

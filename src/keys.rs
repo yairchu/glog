@@ -8,7 +8,16 @@ use crate::{
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::Deserialize;
-use std::{collections::BTreeMap, fmt, fs, io};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    fs::{self, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+};
+
+mod rebinding;
+pub use rebinding::Rebinding;
 
 /// The session that keys act in and help describes.
 #[derive(Clone, Copy)]
@@ -331,6 +340,30 @@ impl Key {
             }
         };
         Some(Self::pressed(KeyEvent::new(code, modifiers)))
+    }
+
+    /// How the settings file spells the key, if it can be used there.
+    fn name(self) -> Option<String> {
+        let mut name = String::new();
+        for (modifier, prefix) in [
+            (KeyModifiers::CONTROL, "ctrl-"),
+            (KeyModifiers::ALT, "alt-"),
+            (KeyModifiers::SHIFT, "shift-"),
+        ] {
+            if self.modifiers.contains(modifier) {
+                name.push_str(prefix);
+            }
+        }
+        match self.code {
+            KeyCode::BackTab => name.push_str("shift-tab"),
+            KeyCode::F(number) => name.push_str(&format!("f{number}")),
+            code => match (NAMED.iter().find(|(_, named)| *named == code), code) {
+                (Some((named, _)), _) => name.push_str(named),
+                (None, KeyCode::Char(c)) => name.push(c),
+                _ => return None,
+            },
+        }
+        Some(name)
     }
 
     /// Whether the key can be given to an action. Ctrl-C can't, so that no
@@ -1226,6 +1259,17 @@ impl Binding {
             .iter()
             .any(|a| other.scopes.iter().any(|b| a.overlaps(*b)))
     }
+
+    /// What the action does where the other one is available too.
+    fn description_beside(&self, other: &Self) -> &'static str {
+        let (_, text) = self
+            .help
+            .iter()
+            .find(|(scope, _)| other.scopes.iter().any(|other| scope.overlaps(*other)))
+            .or(self.help.first())
+            .expect("every action has a description");
+        text
+    }
 }
 
 #[derive(Clone)]
@@ -1248,6 +1292,8 @@ impl Bound {
 #[derive(Clone)]
 pub struct Keymap {
     bound: Vec<Bound>,
+    /// The settings file, if changes are to be saved.
+    path: Option<PathBuf>,
 }
 
 impl Default for Keymap {
@@ -1260,6 +1306,7 @@ impl Default for Keymap {
                     chosen: false,
                 })
                 .collect(),
+            path: None,
         }
     }
 }
@@ -1271,12 +1318,13 @@ impl Keymap {
         let Some(path) = crate::dirs::config().map(|dir| dir.join("keys.json")) else {
             return Default::default();
         };
-        let (keymap, problem) = match fs::read_to_string(&path) {
+        let (mut keymap, problem) = match fs::read_to_string(&path) {
             Ok(text) => Self::parse(&text),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
             Err(error) => (Self::default(), Some(error.to_string())),
         };
         let problem = problem.map(|problem| format!("{problem} (in {})", path.display()));
+        keymap.path = Some(path);
         (keymap, problem)
     }
 
@@ -1341,6 +1389,12 @@ impl Keymap {
         (keymap, problem)
     }
 
+    fn choose(&mut self, index: usize, keys: Vec<Key>) {
+        let bound = &mut self.bound[index];
+        bound.chosen = keys != bound.binding.keys;
+        bound.keys = keys;
+    }
+
     /// Have chosen keys take precedence over other actions' defaults.
     fn settle(&mut self) {
         let chosen: Vec<_> = self
@@ -1357,6 +1411,22 @@ impl Keymap {
                     .any(|other| other.clashes(bound.binding, &[*key]))
             });
         }
+    }
+
+    /// Update the settings file with the keys that differ from `previous`,
+    /// keeping the rest of it, and return its path.
+    pub fn save(&self, previous: &Self) -> Result<Option<&Path>, String> {
+        let Some(path) = &self.path else {
+            return Ok(None);
+        };
+        let changed = self
+            .bound
+            .iter()
+            .zip(&previous.bound)
+            .filter(|(new, old)| (&new.keys, new.chosen) != (&old.keys, old.chosen))
+            .map(|(new, _)| new);
+        update(path, changed).map_err(|error| format!("{error} (in {})", path.display()))?;
+        Ok(Some(path))
     }
 
     /// The action a key stands for in a view.
@@ -1388,6 +1458,55 @@ impl Keymap {
             .iter()
             .find(|bound| bound.binding.action == action)
             .expect("every action has a binding")
+    }
+
+    fn bound_mut(&mut self, action: Action) -> &mut Bound {
+        self.bound
+            .iter_mut()
+            .find(|bound| bound.binding.action == action)
+            .expect("every action has a binding")
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        let keys = |keymap: &Self| -> Vec<_> {
+            let bound = keymap.bound.iter();
+            bound.map(|bound| bound.keys.clone()).collect()
+        };
+        keys(self) == keys(other)
+    }
+
+    /// How many keys an action has.
+    pub fn count(&self, action: Action) -> usize {
+        self.bound(action).keys.len()
+    }
+
+    /// An action's keys for the help cursor to choose from, the last choice
+    /// being to add one.
+    pub fn choices(&self, action: Action, cursor: usize) -> Vec<Part> {
+        let keys = &self.bound(action).keys;
+        let mut parts = Vec::new();
+        for (index, key) in keys.iter().enumerate() {
+            if index > 0 {
+                parts.push(Part::new("/", Mark::None));
+            }
+            let mark = if index == cursor {
+                Mark::Cursor
+            } else {
+                Mark::None
+            };
+            parts.push(Part::new(key.to_string(), mark));
+        }
+        if parts.is_empty() {
+            parts.push(Part::new("none", Mark::None));
+        }
+        parts.push(Part::new("  ", Mark::None));
+        let mark = if cursor == keys.len() {
+            Mark::Cursor
+        } else {
+            Mark::None
+        };
+        parts.push(Part::new("+", mark));
+        parts
     }
 
     /// The label of a button that an action's key presses too.
@@ -1455,15 +1574,27 @@ impl Keymap {
         labels.join("/")
     }
 
-    pub fn help_text(&self, view: HelpView, pane: HelpPane) -> String {
+    pub fn help_rows(&self, view: HelpView, pane: HelpPane) -> Vec<HelpRow> {
         let describe = |help: &'static [(Scope, &'static str)]| {
             help.iter()
                 .find(|(scope, _)| scope.contains(view, pane))
                 .map(|(_, text)| *text)
         };
-        let describe_keys = |binding: &'static Binding| {
-            let text = describe(binding.help)?;
-            Some(format!("  {:<18}{text}", self.label(binding.action)))
+        let text = |text| HelpRow {
+            action: None,
+            cell: None,
+            text,
+        };
+        let action = |binding: &'static Binding| {
+            let keys = match self.label(binding.action) {
+                none if none.is_empty() => "none".into(),
+                keys => keys,
+            };
+            Some(HelpRow {
+                action: Some(binding.action),
+                cell: Some(vec![Part::new(keys, Mark::None)]),
+                text: describe(binding.help)?,
+            })
         };
         // The menu of the selected row's actions comes last among them.
         let items = item_actions::of((view, pane));
@@ -1471,27 +1602,102 @@ impl Keymap {
         if !items.is_empty() {
             selected.push(Action::Menu);
         }
-        let mut lines = Vec::new();
+        let mut rows = Vec::new();
         for row in ROWS {
             match row {
                 Row::Selected if selected.is_empty() => {}
                 Row::Selected => {
-                    lines.push("Selected row".to_owned());
+                    rows.push(text("Selected row"));
                     let selected = selected.iter().map(|&action| self.bound(action).binding);
-                    lines.extend(selected.filter_map(describe_keys));
-                    lines.push(String::new());
+                    rows.extend(selected.filter_map(action));
+                    rows.push(text(""));
                 }
-                Row::Text(scope, text) => {
-                    lines.extend(scope.contains(view, pane).then(|| (*text).to_owned()));
+                Row::Text(scope, note) => {
+                    rows.extend(scope.contains(view, pane).then(|| text(note)));
                 }
-                Row::Other(input, help) => {
-                    lines.extend(describe(help).map(|text| format!("  {input:<18}{text}")));
-                }
+                Row::Other(input, help) => rows.extend(describe(help).map(|text| HelpRow {
+                    action: None,
+                    cell: Some(vec![Part::new(*input, Mark::None)]),
+                    text,
+                })),
                 Row::Keys(binding) if selected.contains(&binding.action) => {}
-                Row::Keys(binding) => lines.extend(describe_keys(binding)),
+                Row::Keys(binding) => rows.extend(action(binding)),
             }
         }
-        lines.join("\n")
+        rows
+    }
+}
+
+/// Write the actions' keys to the settings file, leaving out defaults.
+fn update<'a>(path: &Path, changed: impl Iterator<Item = &'a Bound>) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    // Read it again under the lock, as another session may have changed it.
+    file.lock()?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    let mut settings: serde_json::Map<String, serde_json::Value> = if text.trim().is_empty() {
+        Default::default()
+    } else {
+        serde_json::from_str(&text)?
+    };
+    for bound in changed {
+        let mut names: Vec<_> = bound.keys.iter().filter_map(|key| key.name()).collect();
+        if !bound.chosen {
+            settings.remove(bound.binding.name);
+        } else if names.len() == 1 {
+            settings.insert(bound.binding.name.into(), names.remove(0).into());
+        } else {
+            settings.insert(bound.binding.name.into(), names.into());
+        }
+    }
+    let text = serde_json::to_string_pretty(&settings)? + "\n";
+    file.seek(SeekFrom::Start(0))?;
+    file.set_len(0)?;
+    file.write_all(text.as_bytes())
+}
+
+/// A row of the interactive help, as shown.
+#[derive(Clone)]
+pub struct HelpRow {
+    /// The action whose keys the row lists, if any.
+    pub action: Option<Action>,
+    /// The keys or other input described, except in headings and notes.
+    pub cell: Option<Vec<Part>>,
+    pub text: &'static str,
+}
+
+/// A stretch of text among the keys of a help row.
+#[derive(Clone)]
+pub struct Part {
+    pub text: String,
+    pub mark: Mark,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    None,
+    /// What Enter acts on.
+    Cursor,
+    /// Another choice beside the cursor's.
+    Choice,
+    /// A change already made.
+    Done,
+}
+
+impl Part {
+    fn new(text: impl Into<String>, mark: Mark) -> Self {
+        Self {
+            text: text.into(),
+            mark,
+        }
     }
 }
 

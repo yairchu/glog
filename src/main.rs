@@ -25,6 +25,7 @@ mod hunk_scopes;
 mod images;
 mod input;
 mod item_actions;
+mod key_help;
 mod keys;
 mod log_folds;
 mod log_format;
