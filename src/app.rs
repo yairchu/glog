@@ -486,6 +486,14 @@ impl App {
         })
     }
 
+    /// Whether a file is new in a stash, in any of its layers, and so has no
+    /// history before it.
+    fn added_in_stash(&self, file: &FileSection) -> bool {
+        file.stash_layer.is_some()
+            && (self.show_files.iter())
+                .any(|other| other.added && other.path_bytes == file.path_bytes)
+    }
+
     /// Whether the patch converted the file's text. Submodule and untracked
     /// patches are raw, as is a patch from a blame that was.
     fn patch_textconv(&self, file: &FileSection) -> bool {
@@ -3335,7 +3343,8 @@ impl App {
             item.history = sides
                 .as_ref()
                 .and_then(|sides| sides.side(None).ok())
-                .is_some_and(|version| version != git::Version::Untracked);
+                .is_some_and(|version| version != git::Version::Untracked)
+                && !selected.app.added_in_stash(selected.file);
             let position = |line| crate::blame::patch_position(&selected.patch, line);
             let version =
                 position(selected.source_line()).and_then(|(parent, _)| sides?.side(parent).ok());

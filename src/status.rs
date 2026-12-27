@@ -61,6 +61,11 @@ impl Entry {
             .filter(|state| state.starts_with('S'))
     }
 
+    /// Whether the index adds the file, also for changes on top of that.
+    fn newly_staged(&self) -> bool {
+        self.record.starts_with("1 A")
+    }
+
     fn dirty_submodule(&self) -> bool {
         self.key.group == Group::Unstaged
             && self
@@ -761,7 +766,7 @@ impl StatusView {
         let mut item = Item::of_path(path_bytes(&entry.raw_path).into_owned(), kind);
         item.fold = FOLD;
         item.blamable = !submodule;
-        item.history = key.group != Group::Untracked;
+        item.history = key.group != Group::Untracked && !entry.newly_staged();
         if !submodule {
             item.within_file = source.is_some();
             // Deleted lines have no number in the version shown.
@@ -4196,6 +4201,40 @@ mod tests {
             let history = view.row_history(&RowKey::File(key)).unwrap();
             assert_eq!(history.commits.len(), 1);
         }
+    }
+    #[test]
+    fn menus_offer_no_history_for_newly_added_files() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        std::fs::write("old.txt", "one\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add the file"]);
+        std::fs::write("old.txt", "two\n").unwrap();
+        std::fs::write("new.txt", "one\n").unwrap();
+        git(&["add", "."]);
+        std::fs::write("new.txt", "two\n").unwrap();
+        let view = StatusView::load().unwrap();
+        assert_eq!(view.snapshot.entries.len(), 3);
+        for entry in &view.snapshot.entries {
+            let item = view.row_item(&RowKey::File(entry.key.clone())).unwrap();
+            assert_eq!(item.history, item.title == "old.txt", "{}", item.title);
+        }
+        git(&["stash", "-q"]);
+        let mut app = crate::stash::load_app(&[]).unwrap();
+        app.switch_mode();
+        app.ensure_show_rows();
+        let mut titles = std::collections::BTreeSet::new();
+        for row in 0..app.show_rows.len() {
+            if app.show_rows[row].file.is_some() {
+                let item = app.show_path_item(row, &Default::default()).unwrap();
+                assert_eq!(item.history, item.title == "old.txt", "{}", item.title);
+                titles.insert(item.title);
+            }
+        }
+        assert_eq!(titles.len(), 2);
     }
     #[test]
     fn commits_of_a_submodule_show_their_labels_and_copy_their_hashes() {
