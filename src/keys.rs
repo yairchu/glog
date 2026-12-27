@@ -350,6 +350,12 @@ impl Key {
                 }
             }
         };
+        // Which character Shift gives depends on the keyboard, except in letters.
+        if modifiers.contains(KeyModifiers::SHIFT)
+            && matches!(code, KeyCode::Char(c) if !c.is_ascii_uppercase())
+        {
+            return None;
+        }
         Some(Self::normalized(KeyEvent::new(code, modifiers)))
     }
 
@@ -1755,6 +1761,16 @@ mod tests {
         assert_ne!(pressed, char('b'));
         assert_eq!(pressed.name().as_deref(), Some("ctrl-alt-b"));
         assert_eq!(Key::parse("ctrl-alt-b"), Some(pressed));
+    }
+
+    #[test]
+    fn shift_is_rejected_where_it_would_be_ignored() {
+        for name in ["shift-space", "shift-1", "ctrl-shift-space"] {
+            assert_eq!(Key::parse(name), None, "{name}");
+        }
+        assert_eq!(Key::parse("shift-x"), Some(char('X')));
+        assert!(Key::parse("shift-tab").is_some());
+        assert!(Key::parse("shift-left").is_some());
     }
 
     #[test]
