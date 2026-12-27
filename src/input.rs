@@ -554,6 +554,10 @@ fn apply(event: Event, app: &mut App) {
                 Mode::Log if matches!(app.history, History::Log | History::Branches) => {
                     app.select_log_row_at(mouse.row)
                 }
+                Mode::RangeDiff => app
+                    .range_diff_view
+                    .as_mut()
+                    .is_some_and(|view| view.click(mouse.row)),
                 _ => false,
             };
             if selected {
@@ -577,8 +581,14 @@ fn apply(event: Event, app: &mut App) {
                     }
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
-                    if let Some(view) = &mut app.range_diff_view {
-                        view.click(mouse.row);
+                    let clicked = app.range_diff_view.as_mut().and_then(|view| {
+                        app.search_match = None;
+                        view.click(mouse.row)
+                            .then(|| view.clicked_commit(mouse.column, mouse.row))?
+                    });
+                    if let Some(hash) = clicked {
+                        app.follow_reference(&hash);
+                        return;
                     }
                     if let Some(view) = &mut app.github_file_view {
                         app.search_match = None;

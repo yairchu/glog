@@ -1,4 +1,4 @@
-//! What can be done with the row selected in Log, Branches, Files, or Show. Key handling, key
+//! What can be done with the row selected in Log, Branches, Range-diff, Files, or Show. Key handling, key
 //! help, and the menu of a row's actions all read these definitions.
 use crate::{
     app::{App, History, LogAction, LogLink, Mode},
@@ -63,6 +63,8 @@ pub(crate) struct Item {
     /// Branches here that diverged from where they are pushed, the one that
     /// comparing acts on first.
     pub diverged: Vec<Branch>,
+    /// The old version of a commit in Range-diff that also has a new one.
+    pub old_version: Option<String>,
     /// Other text to copy, each with what it is.
     pub texts: Vec<(String, String)>,
 }
@@ -85,6 +87,7 @@ impl Item {
             branch: None,
             pull_request: false,
             diverged: Vec::new(),
+            old_version: None,
             texts: Vec::new(),
         }
     }
@@ -114,6 +117,7 @@ impl Item {
             Mode::Grep => app.grep_view.as_ref()?.item(),
             Mode::Log if app.history == History::Branches => app.branch_item(),
             Mode::Log => app.log_item(),
+            Mode::RangeDiff => app.range_diff_item(),
             _ => None,
         }
     }
@@ -128,6 +132,7 @@ enum Run {
     Fixup,
     /// Compare a branch with where it is pushed.
     RangeDiff(Branch),
+    Show(String),
     Copy(String),
     Submenu {
         title: String,
@@ -146,9 +151,12 @@ impl Entry {
     pub fn action(&self) -> Option<&'static Action> {
         match self.run {
             Run::Action(action) => Some(action),
-            Run::Fork(_) | Run::Fixup | Run::RangeDiff(_) | Run::Copy(_) | Run::Submenu { .. } => {
-                None
-            }
+            Run::Fork(_)
+            | Run::Fixup
+            | Run::RangeDiff(_)
+            | Run::Show(_)
+            | Run::Copy(_)
+            | Run::Submenu { .. } => None,
         }
     }
 }
@@ -331,6 +339,10 @@ pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
             label: format!("Go to target {hash}"),
             run: Run::Fixup,
         }));
+    let links = links.chain(item.old_version.iter().map(|hash| Entry {
+        label: "Show old version".into(),
+        run: Run::Show(hash.clone()),
+    }));
     let position = entries.len().min(1);
     entries.splice(position..position, links);
     // Keep the menu short by gathering what can be copied, if there is a
@@ -389,6 +401,7 @@ pub(crate) fn choose(app: &mut App, entry: Entry) {
             }
         }
         Run::RangeDiff(branch) => app.request_range_diff_of(&branch),
+        Run::Show(hash) => app.follow_reference(&hash),
         Run::Copy(text) => app.pending_copy = Some(text),
         Run::Submenu { title, entries } => {
             app.item_menu = Some(Menu {
@@ -440,6 +453,27 @@ pub(crate) const LOG: &[Action] = &[
         run: App::open_github_commit,
     },
     COPY_HASH,
+];
+
+pub(crate) const RANGE_DIFF_PAIRS: &[Action] = &[
+    Action {
+        key: KeyCode::Enter,
+        label: |item| {
+            Some(if item.old_version.is_some() {
+                "Show new version".into()
+            } else {
+                "Show".into()
+            })
+        },
+        help: |_| Some("open commit, in its new version if it has one"),
+        run: App::open_range_diff_commit,
+    },
+    Action {
+        key: COPY,
+        label: Item::copy_label,
+        help: |_| Some("copy commit hash"),
+        run: App::copy_range_diff_hash,
+    },
 ];
 
 pub(crate) const BRANCHES: &[Action] = &[
@@ -588,6 +622,7 @@ pub(crate) fn of(app: &App) -> &'static [Action] {
         Mode::Show => SHOW,
         Mode::Log if app.history == History::Log => LOG,
         Mode::Log if app.history == History::Branches => BRANCHES,
+        Mode::RangeDiff => RANGE_DIFF_PAIRS,
         Mode::Grep if app.is_file_list() => FILES,
         _ => &[],
     }

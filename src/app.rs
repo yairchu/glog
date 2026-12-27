@@ -4962,6 +4962,57 @@ impl App {
         }
     }
 
+    fn range_diff_pair(&mut self) -> Option<crate::range_diff::Pair> {
+        let pair = (self.range_diff_view.as_ref()).and_then(|view| view.selected_pair());
+        if pair.is_none() {
+            self.status = Some("Select a commit".into());
+        }
+        pair
+    }
+
+    pub(crate) fn open_range_diff_commit(&mut self) {
+        if let Some(hash) =
+            (self.range_diff_pair()).and_then(|pair| Some(pair.preferred()?.to_owned()))
+        {
+            self.follow_reference(&hash);
+        }
+    }
+
+    pub(crate) fn copy_range_diff_hash(&mut self) {
+        if let Some(hash) =
+            (self.range_diff_pair()).and_then(|pair| Some(pair.preferred()?.to_owned()))
+        {
+            self.pending_copy = Some(self.full_hash(&hash));
+        }
+    }
+
+    /// Range-diff only names commits by abbreviated hashes.
+    fn full_hash(&self, hash: &str) -> String {
+        git::read_command_at(self.repository.as_ref())
+            .args(["rev-parse", "--verify", "--quiet"])
+            .arg(format!("{hash}^{{commit}}"))
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .map_or_else(|| hash.to_owned(), |full| full.trim().to_owned())
+    }
+
+    /// The pair selected in Range-diff, for its menu.
+    pub(crate) fn range_diff_item(&mut self) -> Option<crate::item_actions::Item> {
+        use crate::item_actions::{Item, Kind};
+        let pair = self.range_diff_pair()?;
+        let mut item = Item::new(format!("Commit {}", pair.preferred()?), Kind::Other);
+        item.commit = true;
+        // Commits that didn't change have only one version.
+        if let Some(old) = (pair.old).filter(|old| pair.new.as_ref().is_some_and(|new| new != old))
+        {
+            item.texts.push(("old hash".into(), self.full_hash(&old)));
+            item.old_version = Some(old);
+        }
+        Some(item)
+    }
+
     pub fn cancel_branch_diff(&mut self) -> bool {
         if self.pending_branch_diff.take().is_some() {
             self.status = None;
@@ -5563,7 +5614,7 @@ impl App {
         };
         let loaded = git::load_show_app_with(&args, self.repository.as_ref(), |target| {
             self.prepare_followed(target);
-            target.followed_show_reference = self.mode == Mode::Show;
+            target.followed_show_reference = matches!(self.mode, Mode::Show | Mode::RangeDiff);
             let commit = &target.commits[target.selected];
             if target.followed_show_reference {
                 if let Some(kind) = crate::log_folds::commit_type(commit) {

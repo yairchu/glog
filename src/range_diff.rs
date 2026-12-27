@@ -50,6 +50,62 @@ pub(crate) fn load_view(
     Ok(View::new(&String::from_utf8_lossy(&output.stdout)))
 }
 
+/// The abbreviated hashes on a pair's line. At least one is present.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Pair {
+    pub old: Option<String>,
+    pub new: Option<String>,
+    /// Where the old version's number and hash end on the line.
+    old_end: usize,
+}
+
+impl Pair {
+    /// Parse a line such as `1:  ad93b40 ! 2:  649931f subject`.
+    fn parse(line: &str) -> Option<Self> {
+        // Numbers are padded to align, but the lines of a pair's own diff
+        // are indented further.
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if indent >= 4 {
+            return None;
+        }
+        let mut rest = line;
+        let mut word = || {
+            rest = rest.trim_start_matches(' ');
+            let (word, after) = rest.split_once(' ').unwrap_or((rest, ""));
+            rest = after;
+            (word, line.len() - after.len())
+        };
+        let number = |word: &str| {
+            word.strip_suffix(':').is_some_and(|number| {
+                !number.is_empty()
+                    && (number.bytes().all(|byte| byte == b'-')
+                        || number.bytes().all(|byte| byte.is_ascii_digit()))
+            })
+        };
+        // A missing version has dashes for its hash.
+        let hash = |word: &str| {
+            if !word.is_empty() && word.bytes().all(|byte| byte == b'-') {
+                Some(None)
+            } else {
+                (word.len() >= 4 && word.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                    .then(|| Some(word.to_owned()))
+            }
+        };
+        number(word().0).then_some(())?;
+        let (old, old_end) = word();
+        let old = hash(old)?;
+        matches!(word().0, "=" | "!" | "<" | ">").then_some(())?;
+        number(word().0).then_some(())?;
+        let new = hash(word().0)?;
+        (old.is_some() || new.is_some()).then_some(Self { old, new, old_end })
+    }
+
+    /// The version to show unless the old one is asked for.
+    pub fn preferred(&self) -> Option<&str> {
+        self.new.as_deref().or(self.old.as_deref())
+    }
+}
+
 /// Git's colored lines, wrapped to the screen, with a line cursor for search.
 pub struct View {
     heading: Option<String>,
@@ -99,14 +155,38 @@ impl View {
         let total = self.starts.last().copied().unwrap_or(self.lines.len());
         total.saturating_sub(self.height.max(1))
     }
-    pub fn click(&mut self, row: u16) {
+    /// Move the cursor to the line at a screen row, if there is one.
+    pub fn click(&mut self, row: u16) -> bool {
         if row < self.origin || usize::from(row - self.origin) >= self.height {
-            return;
+            return false;
         }
         let screen = self.offset + usize::from(row - self.origin);
-        if self.starts.last().is_some_and(|&total| screen < total) {
+        let found = self.starts.last().is_some_and(|&total| screen < total);
+        if found {
             self.cursor = self.line_at(screen);
         }
+        found
+    }
+
+    /// The pair whose line or diff the cursor is on.
+    pub(crate) fn selected_pair(&self) -> Option<Pair> {
+        self.lines
+            .get(..=self.cursor)?
+            .iter()
+            .rev()
+            .find_map(|line| Pair::parse(&ansi::plain(line)))
+    }
+
+    /// The commit to show for a click on a pair's own line, after `click`
+    /// moved the cursor there. Clicks on a pair's diff only move the cursor.
+    pub(crate) fn clicked_commit(&self, column: u16, row: u16) -> Option<String> {
+        let pair = Pair::parse(&ansi::plain(self.lines.get(self.cursor)?))?;
+        let first = self.offset + usize::from(row.checked_sub(self.origin)?)
+            == *self.starts.get(self.cursor)?;
+        // The line is plain ASCII up to there, so columns are bytes.
+        let on_old = first && usize::from(column) < pair.old_end;
+        let old = pair.old.as_deref().filter(|_| on_old);
+        old.or(pair.preferred()).map(str::to_owned)
     }
     pub fn scroll(&mut self, delta: isize) {
         self.offset = self
@@ -414,7 +494,6 @@ mod tests {
             // Patch-only actions must not interpret a diff of diffs as a file.
             for code in [
                 KeyCode::Tab,
-                KeyCode::Enter,
                 KeyCode::Char('s'),
                 KeyCode::Char('z'),
                 KeyCode::Char('B'),

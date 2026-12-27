@@ -7,9 +7,12 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Added
 
-- Press `.` or right-click a row in Log, Branches, Show, or Files for a menu of
-  what you can do with it, such as blaming a file or browsing its history. At a
-  commit that other branches leave from, it offers each branch's own log.
+- Click a commit in Range-diff, or press Enter, to show it. Clicking the old hash
+  shows the old version.
+- Press `.` or right-click a row in Log, Branches, Range-diff, Show, or Files for
+  a menu of what you can do with it, such as blaming a file or browsing its
+  history. At a commit that other branches leave from, it offers each branch's
+  own log.
   Branches that diverged from where they are pushed, such as after a rebase,
   also offer a range-diff, in both Log and Branches.
 - Press `y` to copy the selected commit's full hash, the branch name in

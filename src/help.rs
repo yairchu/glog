@@ -790,6 +790,8 @@ and > one only in the new version.
 BASE is what both versions branched from, so its own commits are left out.
 With OLD_TIP...NEW_TIP, commits that a rebase moved onto show as new ones.
 At the : prompt, Tab suggests comparisons for the current branch from its reflog.
+Enter or a click shows a commit, in its new version if it has one. Click the old
+hash, or press ., for the old version.
 Scroll with the mouse wheel or paging keys; / and ? search.
 Git's other options work too.";
 
@@ -847,8 +849,8 @@ Type a glog command after : (e.g. :grep 'two words' or :log --author=Alex).
 Enter opens it. Esc cancels input or goes back one level. q quits glog.
 Type restart after : to reopen the view in a newly installed glog.
 Type a file's path, or path:LINE, after : to read the file; B there shows blame.
-Press . or right-click in Log, Branches, Show, or Files for a menu of the
-selected row's actions. Press y to copy the hash of a commit, the name of a
+Press . or right-click in Log, Branches, Range-diff, Show, or Files for a menu
+of the selected row's actions. Press y to copy the hash of a commit, the name of a
 branch in Branches, or the path in Files. The menu also copies branch and tag
 names, and paths in Show. Over SSH, copying takes a terminal that supports OSC 52.
 Press V to switch between Status and Log, Branches, Stashes, Reflog, and Files,

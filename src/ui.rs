@@ -309,7 +309,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         "←/→ path/pan  Enter open/fold  B blame  z fold  Z fold all  t hide extension  T reset  / ? search"
             .to_owned()
     } else if app.mode == Mode::RangeDiff {
-        "↑/k ↓/j  wheel scroll  Space/b page  / ? search".to_owned()
+        "↑/k ↓/j  Enter/click show commit  . actions  Space/b page  / ? search".to_owned()
     } else if app.history == History::Branches {
         let remote = if app.selected_branch_for_diff().is_ok() {
             "  r remote range-diff"
@@ -1337,6 +1337,7 @@ fn item_help(view: HelpView, pane: HelpPane) -> Vec<String> {
         (HelpView::Files, HelpPane::List) => crate::item_actions::FILES,
         (HelpView::Log, HelpPane::List) => crate::item_actions::LOG,
         (HelpView::Branches, HelpPane::List) => crate::item_actions::BRANCHES,
+        (HelpView::RangeDiff, HelpPane::List) => crate::item_actions::RANGE_DIFF_PAIRS,
         _ => return Vec::new(),
     };
     let stash = matches!(view, HelpView::Stash);

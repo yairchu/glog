@@ -275,6 +275,10 @@ glog range-diff main origin/topic topic   # since topic was pushed
 At the `:` prompt, Tab after `range-diff` suggests comparing the current
 branch to what it was before its latest rebases, amends, and resets.
 
+Click a commit, or press Enter on it or its changes, to show it. Clicking the
+old hash shows the old version, which the `.` menu also offers. Escape or
+Backspace returns to the comparison.
+
 Scroll Git's colored comparison with the mouse wheel or paging keys, and
 search with `/` or `?`. Git's other range-diff forms and options work too.
 
