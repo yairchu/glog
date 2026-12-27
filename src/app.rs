@@ -420,6 +420,32 @@ impl ShowFile<'_> {
     }
 }
 
+/// The branches and tags at a commit, and any others, for copying their names.
+fn copied_names<'a>(
+    commit: &'a Commit,
+    others: impl Iterator<Item = &'a str>,
+) -> Vec<(String, String)> {
+    let mut names: Vec<&str> = commit
+        .decorations
+        .split(", ")
+        .map(|name| name.strip_prefix("HEAD -> ").unwrap_or(name))
+        .map(|name| name.strip_prefix("tag: ").unwrap_or(name))
+        // Git's own marks, rather than refs to name.
+        .filter(|name| !matches!(*name, "" | "HEAD" | "grafted" | "replaced"))
+        .collect();
+    names.extend(others);
+    names
+        .into_iter()
+        .map(|name| (name.to_owned(), name.to_owned()))
+        .collect()
+}
+
+/// A path for copying, unless it isn't text. Folders may end with a slash.
+fn copied_path(path: &[u8]) -> Option<String> {
+    let path = std::str::from_utf8(path).ok()?;
+    Some(path.strip_suffix('/').unwrap_or(path).to_owned())
+}
+
 fn commit_title(commit: &Commit) -> String {
     match commit.kind {
         CommitKind::Revision => format!("Commit {}", commit.short_hash),
@@ -698,6 +724,8 @@ pub struct App {
     pub redraw: bool,
     editor_diagnosis: Option<EditorDiagnosis>,
     pub pending_editor: Option<std::process::Command>,
+    /// Text to put in the clipboard.
+    pub pending_copy: Option<String>,
     histories: crate::prompt_history::Histories,
     history_index: usize,
     history_draft: Input,
@@ -859,6 +887,7 @@ impl App {
             redraw: false,
             editor_diagnosis: None,
             pending_editor: None,
+            pending_copy: None,
             histories: Default::default(),
             history_index: 0,
             history_draft: Input::default(),
@@ -3115,6 +3144,29 @@ impl App {
         }
     }
 
+    pub(crate) fn copy_hash(&mut self) {
+        match self.commits.get(self.selected) {
+            Some(commit) if commit.kind == CommitKind::Revision => {
+                self.pending_copy = Some(commit.hash.clone());
+            }
+            _ => self.status = Some("These changes have no commit hash".into()),
+        }
+    }
+
+    pub(crate) fn copy_listed_path(&mut self) {
+        let Some(path) = self
+            .grep_view
+            .as_ref()
+            .and_then(|view| view.selected_path())
+        else {
+            return;
+        };
+        match copied_path(path) {
+            Some(path) => self.pending_copy = Some(path),
+            None => self.status = Some("Copying requires a UTF-8 path".into()),
+        }
+    }
+
     /// The commit selected in Log, for its menu.
     pub(crate) fn log_item(&mut self) -> Option<crate::item_actions::Item> {
         use crate::item_actions::{Item, Kind};
@@ -3135,6 +3187,9 @@ impl App {
             .map(|kind| format!("{kind} commits"));
         item.github = github;
         item.forks.clone_from(&commit.forks);
+        item.commit = commit.kind == CommitKind::Revision;
+        let forks = commit.forks.iter().map(|fork| fork.name.as_str());
+        item.texts.extend(copied_names(commit, forks));
         item.fixup = match self.fixups.get(self.selected).copied().flatten() {
             Some(crate::fixups::Target::Commit(target)) => {
                 let link = LogLink {
@@ -3180,10 +3235,13 @@ impl App {
         let mut item = if let Some(path) = folder {
             let mut item = Item::new(crate::diff::display_path(path), Kind::Folder);
             item.history = true;
+            item.texts
+                .extend(copied_path(path).map(|path| ("path".into(), path)));
             item
         } else if let Some((path, submodule)) = self.show_path(cursor) {
             let title = crate::diff::display_path(&path);
-            if submodule {
+            let copied = copied_path(&path).map(|path| ("path".into(), path));
+            let mut item = if submodule {
                 let mut item = Item::new(title, Kind::Other);
                 item.history = true;
                 item
@@ -3202,7 +3260,9 @@ impl App {
                     item.committed = matches!(version, Some(git::Version::Revision(_)));
                 }
                 item
-            }
+            };
+            item.texts.extend(copied);
+            item
         } else {
             let commit = self.commits.get(self.selected)?;
             Item::new(commit_title(commit), Kind::Other)
@@ -3215,6 +3275,9 @@ impl App {
             .message_entry(&self.show_links)
             .is_some_and(|links| !links.is_empty());
         item.github = github;
+        let commit = self.commits.get(self.selected)?;
+        item.commit = commit.kind == CommitKind::Revision;
+        item.texts.extend(copied_names(commit, std::iter::empty()));
         Some(item)
     }
 

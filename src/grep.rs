@@ -1772,20 +1772,29 @@ impl View {
         })
     }
 
-    /// The history of the selected file or folder.
-    pub(crate) fn path_history(&self) -> Result<App, String> {
-        const SELECT: &str = "Select a file or folder";
-        let node = self.rows.get(self.cursor).ok_or(SELECT)?.node;
-        let path = match self.nodes[node].kind {
-            Kind::File(file) => &self.files[file].path,
+    /// The path of a file or folder, relative to its repository.
+    fn node_path(&self, node: usize) -> Option<&Vec<u8>> {
+        match self.nodes[node].kind {
+            Kind::File(file) => Some(&self.files[file].path),
             // The node's own path is quoted for display.
             Kind::Directory(_) => self
                 .directories
                 .iter()
-                .find_map(|((_, path), &directory)| (directory == node).then_some(path))
-                .ok_or(SELECT)?,
-            _ => return Err(SELECT.into()),
-        };
+                .find_map(|((_, path), &directory)| (directory == node).then_some(path)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn selected_path(&self) -> Option<&[u8]> {
+        self.node_path(self.rows.get(self.cursor)?.node)
+            .map(Vec::as_slice)
+    }
+
+    /// The history of the selected file or folder.
+    pub(crate) fn path_history(&self) -> Result<App, String> {
+        const SELECT: &str = "Select a file or folder";
+        let node = self.rows.get(self.cursor).ok_or(SELECT)?.node;
+        let path = self.node_path(node).ok_or(SELECT)?;
         let repository = self.repository.as_ref().ok_or("No local repository")?;
         crate::blame::load_path_history(&[(git::Version::Worktree, path.clone())], Some(repository))
     }

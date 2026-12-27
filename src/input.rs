@@ -212,12 +212,14 @@ fn apply(event: Event, app: &mut App) {
         }
         if let Some(menu) = &mut app.item_menu {
             match key.code {
-                KeyCode::Esc | KeyCode::Char('q' | '.') => app.item_menu = None,
+                KeyCode::Esc => app.item_menu = app.item_menu.take().and_then(|menu| menu.back()),
+                KeyCode::Char('q' | '.') => app.item_menu = None,
                 KeyCode::Up | KeyCode::Char('k') => menu.move_by(-1),
                 KeyCode::Down | KeyCode::Char('j') => menu.move_by(1),
                 KeyCode::Enter => {
-                    let selected = menu.selected;
-                    item_actions::choose(app, selected);
+                    if let Some(entry) = menu.selected_entry() {
+                        item_actions::choose(app, entry);
+                    }
                 }
                 key => {
                     if let Some(entry) = menu.entry_for(key) {

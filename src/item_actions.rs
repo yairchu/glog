@@ -54,6 +54,10 @@ pub(crate) struct Item {
     pub forks: Vec<git::Fork>,
     /// The commit a fixup is for, with its hash.
     pub fixup: Option<(LogLink, String)>,
+    /// Whether the row is of a commit, whose hash can be copied.
+    pub commit: bool,
+    /// Other text to copy, each with what it is.
+    pub texts: Vec<(String, String)>,
 }
 
 impl Item {
@@ -70,6 +74,8 @@ impl Item {
             github: false,
             forks: Vec::new(),
             fixup: None,
+            commit: false,
+            texts: Vec::new(),
         }
     }
 
@@ -95,14 +101,18 @@ impl Item {
     }
 }
 
+#[derive(Clone)]
 enum Run {
     Action(&'static Action),
     /// Open the log of a branch.
     Fork(git::Fork),
     /// Go to the commit the selected fixup is for.
     Fixup,
+    Copy(String),
+    Submenu(Vec<Entry>),
 }
 
+#[derive(Clone)]
 pub(crate) struct Entry {
     pub label: String,
     run: Run,
@@ -113,7 +123,7 @@ impl Entry {
     pub fn action(&self) -> Option<&'static Action> {
         match self.run {
             Run::Action(action) => Some(action),
-            Run::Fork(_) | Run::Fixup => None,
+            Run::Fork(_) | Run::Fixup | Run::Copy(_) | Run::Submenu(_) => None,
         }
     }
 }
@@ -127,6 +137,8 @@ pub(crate) struct Menu {
     pub anchor: Option<Position>,
     /// Where the entries were last drawn, and the first one shown.
     pub drawn: Option<(Rect, usize)>,
+    /// The menu this one was opened from.
+    parent: Option<Box<Menu>>,
 }
 
 impl Menu {
@@ -142,16 +154,34 @@ impl Menu {
     }
 
     /// The entry drawn at a position.
-    pub fn entry_at(&self, position: Position) -> Option<usize> {
+    pub fn entry_at(&self, position: Position) -> Option<Entry> {
         let (area, offset) = self.drawn?;
         let index = offset + usize::from(position.y.checked_sub(area.y)?);
-        (area.contains(position) && index < self.entries.len()).then_some(index)
+        let entry = self.entries.get(index)?;
+        area.contains(position).then(|| entry.clone())
     }
 
-    pub fn entry_for(&self, key: KeyCode) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|entry| entry.action().is_some_and(|action| action.key == key))
+    pub fn selected_entry(&self) -> Option<Entry> {
+        self.entries.get(self.selected).cloned()
+    }
+
+    /// The entry with this key, here or in a submenu.
+    pub fn entry_for(&self, key: KeyCode) -> Option<Entry> {
+        fn find(entries: &[Entry], key: KeyCode) -> Option<&Entry> {
+            entries.iter().find_map(|entry| match &entry.run {
+                Run::Submenu(entries) => find(entries, key),
+                _ => entry
+                    .action()
+                    .is_some_and(|action| action.key == key)
+                    .then_some(entry),
+            })
+        }
+        find(&self.entries, key).cloned()
+    }
+
+    /// Go back to the menu this one was opened from, if any.
+    pub fn back(self) -> Option<Self> {
+        self.parent.map(|parent| *parent)
     }
 }
 
@@ -182,6 +212,23 @@ pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
     }));
     let position = entries.len().min(1);
     entries.splice(position..position, links);
+    // Keep the menu short by gathering what can be copied, if there is a
+    // choice.
+    let (mut copies, mut entries): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|entry| entry.action().is_some_and(|action| action.key == COPY));
+    copies.extend(item.texts.iter().map(|(name, text)| Entry {
+        label: format!("Copy {name}"),
+        run: Run::Copy(text.clone()),
+    }));
+    if copies.len() > 1 {
+        entries.push(Entry {
+            label: "Copy…".into(),
+            run: Run::Submenu(copies),
+        });
+    } else {
+        entries.append(&mut copies);
+    }
     if entries.is_empty() {
         app.status = Some("Nothing to do with this row; press h for all keys".into());
         return;
@@ -192,11 +239,12 @@ pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
         selected: 0,
         anchor,
         drawn: None,
+        parent: None,
     });
 }
 
-/// Close the menu and run one of its entries.
-pub(crate) fn choose(app: &mut App, index: usize) {
+/// Close the menu and run one of its entries, or open its submenu.
+pub(crate) fn choose(app: &mut App, entry: Entry) {
     let Some(menu) = app.item_menu.take() else {
         return;
     };
@@ -206,18 +254,37 @@ pub(crate) fn choose(app: &mut App, index: usize) {
         app.status = Some(format!("{} is no longer selected", menu.item.title));
         return;
     };
-    match menu.entries.get(index).map(|entry| &entry.run) {
-        Some(Run::Action(action)) => (action.run)(app),
-        Some(Run::Fork(fork)) => app.open_fork(fork),
+    match entry.run {
+        Run::Action(action) => (action.run)(app),
+        Run::Fork(fork) => app.open_fork(&fork),
         // Its target may have moved since the menu opened.
-        Some(Run::Fixup) => {
+        Run::Fixup => {
             if let Some((link, _)) = current.fixup {
                 app.follow_fixup(link);
             }
         }
-        None => {}
+        Run::Copy(text) => app.pending_copy = Some(text),
+        Run::Submenu(entries) => {
+            app.item_menu = Some(Menu {
+                item: menu.item.clone(),
+                entries,
+                selected: 0,
+                anchor: menu.anchor,
+                drawn: None,
+                parent: Some(Box::new(menu)),
+            });
+        }
     }
 }
+
+const COPY: KeyCode = KeyCode::Char('y');
+
+const COPY_HASH: Action = Action {
+    key: COPY,
+    label: |item| item.commit.then(|| "Copy hash".into()),
+    help: |_| Some("copy commit hash"),
+    run: App::copy_hash,
+};
 
 pub(crate) const LOG: &[Action] = &[
     Action {
@@ -244,6 +311,7 @@ pub(crate) const LOG: &[Action] = &[
         help: |_| Some("open commit on GitHub"),
         run: App::open_github_commit,
     },
+    COPY_HASH,
 ];
 
 pub(crate) const FILES: &[Action] = &[
@@ -282,6 +350,12 @@ pub(crate) const FILES: &[Action] = &[
         label: Item::hide_label,
         help: |_| Some("hide files with this extension"),
         run: |app| app.grep_action(grep::Action::HideExtension),
+    },
+    Action {
+        key: COPY,
+        label: |_| Some("Copy path".into()),
+        help: |_| Some("copy path"),
+        run: App::copy_listed_path,
     },
 ];
 
@@ -340,6 +414,7 @@ pub(crate) const SHOW: &[Action] = &[
         help: |stash| (!stash).then_some("open commit on GitHub at this file/line"),
         run: App::open_github_commit,
     },
+    COPY_HASH,
 ];
 
 /// The actions of the current view, if its rows have any.

@@ -4,6 +4,7 @@ mod app;
 mod bisect;
 mod blame;
 mod branches;
+mod clipboard;
 mod code_stats;
 mod commit_links;
 mod compact_graph;
@@ -829,6 +830,13 @@ fn run<B: ratatui::backend::Backend>(
             if let Some(view) = &mut app.status_view {
                 let _ = view.refresh();
             }
+            changed = true;
+        }
+        if let Some(text) = app.pending_copy.take() {
+            app.status = Some(match clipboard::copy(&text, &mut io::stdout()) {
+                Ok(()) => format!("Copied {text}"),
+                Err(error) => format!("Could not copy: {error}"),
+            });
             changed = true;
         }
         changed |= app.poll_command();

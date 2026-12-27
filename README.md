@@ -280,6 +280,7 @@ Run `glog ls-files` or type `:ls-files` to browse tracked files. Add a pathspec,
 such as `glog ls-files -- src/`, to narrow the list. Search paths with `/`,
 open a file with Enter, or press `B` for Blame or `e` to edit. Press `H` for the
 history of a file or folder, or `.` or right-click for a menu of these actions.
+Press `y` to copy the path.
 Add `--watch`, or press `W`, to update the list as files are added and removed.
 
 ### Searching files
@@ -559,6 +560,7 @@ so graph edges may span them.
 | `B` | — | blame the selected line; deleted lines use the parent version |
 | `F` | — | open the committed file at the selected line without blame columns |
 | `.` / right-click | open a menu of the commit's actions and the branches leaving there | open a menu of the selected row's actions |
+| `y` | copy the commit's hash | copy the commit's hash |
 | `H` | — | history of the selected file or folder, up to the shown commit |
 | `Backspace` | return to the previous view | return to the previous view |
 | `a`, `d`, `r`, `x`, `s` | toggle author/date/refs/hash/subject | — |
