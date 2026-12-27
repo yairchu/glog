@@ -697,6 +697,18 @@ impl Parser {
     }
 }
 
+/// The pathspec matching the whole repository from any of its directories.
+pub(crate) const EVERY_FILE: &str = ":/";
+
+/// Whether these pathspecs list the whole repository.
+fn lists_every_file(paths: &[String], repository: &git::Repository) -> bool {
+    match paths {
+        [] => std::env::current_dir().is_ok_and(|current| current == repository.directory()),
+        [path] => path == EVERY_FILE,
+        _ => false,
+    }
+}
+
 pub(crate) fn load_files(args: &[String], cancel: &git::Cancel) -> Result<App, String> {
     let (mut paths, rest) = match args.iter().position(|arg| arg == "--") {
         Some(separator) => (args[..separator].to_vec(), &args[separator + 1..]),
@@ -712,10 +724,15 @@ pub(crate) fn load_files(args: &[String], cancel: &git::Cancel) -> Result<App, S
     let repository = git::Repository::main()?;
     let source = WatchSource::Files(paths.clone());
     let snapshot = watch.then(|| source.snapshot(None));
+    let every_file = lists_every_file(&paths, &repository);
     let mut view = View::from_files(Some(repository), vec![Source::Worktree], Vec::new());
     view.file_list = true;
     view.extend(tracked_files(&paths, cancel)?);
     let mut app = grep_app(view, None);
+    app.title_command = Some("Files".into());
+    if every_file {
+        app.views.activate(crate::views::View::Files);
+    }
     app.watch = watch;
     app.set_watch_source(source, snapshot);
     Ok(app)

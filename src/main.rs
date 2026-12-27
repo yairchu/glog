@@ -508,6 +508,7 @@ fn reopen_args(
             (View::Branches, _) => &["branch", "--watch"],
             (View::Stashes, _) => &["stash", "--watch"],
             (View::Reflog, _) => &["reflog", "--watch"],
+            (View::Files, _) => &["ls-files", "--watch", "--", grep::EVERY_FILE],
             (View::Original | View::Command(_), _) => unreachable!(),
         };
         reopened = defaults.iter().map(|&arg| arg.to_owned()).collect();
@@ -566,6 +567,8 @@ fn initialize_views(app: &mut App, command: Command, git_args: &[String]) {
         Command::Branch => views::View::Branches,
         Command::Stash => views::View::Stashes,
         Command::Reflog => views::View::Reflog,
+        // A list limited to some paths is kept apart from the whole one.
+        Command::LsFiles if app.views.active() == views::View::Files => views::View::Files,
         _ => {
             app.views.original_label = Some(match command {
                 Command::Log => "Log",
@@ -574,7 +577,7 @@ fn initialize_views(app: &mut App, command: Command, git_args: &[String]) {
                 Command::Blame => "Blame",
                 Command::RangeDiff => "Range diff",
                 Command::Grep => "Grep",
-                Command::LsFiles => "Files",
+                Command::LsFiles => "ls-files",
                 Command::OpenFile => "File",
                 Command::GithubSearch => "GitHub search",
                 Command::GithubReadFile => "GitHub file",

@@ -10,6 +10,7 @@ pub(crate) enum View {
     Branches,
     Stashes,
     Reflog,
+    Files,
     Original,
     /// A command typed at the colon prompt, until Escape closes it.
     Command(CommandId),
@@ -124,7 +125,13 @@ impl Session {
     }
 
     pub fn options(&self) -> Vec<View> {
-        let mut options = vec![View::StatusLog, View::Branches, View::Stashes, View::Reflog];
+        let mut options = vec![
+            View::StatusLog,
+            View::Branches,
+            View::Stashes,
+            View::Reflog,
+            View::Files,
+        ];
         if self.original_label.is_some() {
             options.push(View::Original);
         }
@@ -143,6 +150,7 @@ impl Session {
             View::Branches => "Branches",
             View::Stashes => "Stashes",
             View::Reflog => "Reflog",
+            View::Files => "Files",
             View::Original => self.original_label.unwrap_or("Original view"),
             View::Command(id) => self
                 .commands
@@ -168,6 +176,14 @@ impl View {
             Self::Branches => crate::branches::load_picker()?,
             Self::Stashes => crate::stash::load_app(&["--watch".into()])?,
             Self::Reflog => crate::git::start_reflog_app(&["--watch".into()]),
+            Self::Files => crate::grep::load_files(
+                &[
+                    "--watch".into(),
+                    "--".into(),
+                    crate::grep::EVERY_FILE.into(),
+                ],
+                &crate::git::Cancel::default(),
+            )?,
             Self::Original | Self::Command(_) => {
                 return Err("This view is no longer available".into())
             }
@@ -177,6 +193,7 @@ impl View {
             Self::Branches => "branch",
             Self::Stashes => "stash",
             Self::Reflog => "reflog",
+            Self::Files => "ls-files",
             Self::Original | Self::Command(_) => unreachable!(),
         }
         .into();

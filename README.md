@@ -80,8 +80,9 @@ glog --since="2 weeks ago"
 glog main -- src/
 ```
 
-Press `V` to switch between Status and Log, Branches, Stashes, and Reflog.
-Each view keeps your place, so you can check branches and return to your review.
+Press `V` to switch between Status and Log, Branches, Stashes, Reflog, and
+Files. Each view keeps your place, so you can check branches and return to your
+review.
 The last three commands typed at the `:` prompt are listed there too, until
 Escape closes them.
 
