@@ -1496,15 +1496,6 @@ pub(crate) fn head_commit(repository: Option<&Repository>) -> Result<Option<Stri
     }
 }
 
-/// Whether HEAD has a file, at a path from the repository's root.
-pub(crate) fn in_head(path: &[u8], repository: Option<&Repository>) -> bool {
-    read_command_at(repository)
-        .args(["cat-file", "-e"])
-        .arg(raw_path(&[b"HEAD:", path].concat()))
-        .output()
-        .is_ok_and(|output| output.status.success())
-}
-
 /// Peel a resolved object: after REV:, Git treats an appended ^{commit} as
 /// part of the filename instead of a type requirement.
 fn peel_commit(object: &str, repository: Option<&Repository>) -> Result<String, String> {

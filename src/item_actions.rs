@@ -605,7 +605,7 @@ pub(crate) const FILES: &[ItemAction] = &[
     },
     ItemAction {
         action: Action::FileHistory,
-        label: |_| Some("History".into()),
+        label: Item::history_label,
         run: App::open_path_history,
     },
     ItemAction {

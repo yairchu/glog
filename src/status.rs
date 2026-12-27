@@ -61,12 +61,6 @@ impl Entry {
             .filter(|state| state.starts_with('S'))
     }
 
-    /// Whether the index adds the file, also for changes on top of that, or
-    /// only marks it to be added, as `git add -N` does.
-    fn newly_added(&self) -> bool {
-        self.record.starts_with("1 A") || self.record.starts_with("1 .A")
-    }
-
     fn dirty_submodule(&self) -> bool {
         self.key.group == Group::Unstaged
             && self
@@ -767,7 +761,7 @@ impl StatusView {
         let mut item = Item::of_path(path_bytes(&entry.raw_path).into_owned(), kind);
         item.fold = FOLD;
         item.blamable = !submodule;
-        item.history = key.group != Group::Untracked && !entry.newly_added();
+        item.history = self.row_history(row).is_ok_and(|history| history.exists());
         if !submodule {
             item.within_file = source.is_some();
             // Deleted lines have no number in the version shown.
@@ -779,11 +773,11 @@ impl StatusView {
     }
 
     /// The history of the selected file.
-    pub(crate) fn history(&self) -> Result<crate::app::App, String> {
+    pub(crate) fn path_history(&self) -> Result<crate::blame::PathHistory, String> {
         self.row_history(self.selected_row_key().ok_or("Select a file")?)
     }
 
-    fn row_history(&self, row: &RowKey) -> Result<crate::app::App, String> {
+    fn row_history(&self, row: &RowKey) -> Result<crate::blame::PathHistory, String> {
         let key = match row {
             RowKey::Nested(key, row) => return self.submodules[key].row_history(row),
             RowKey::Recorded(key, row) => {
@@ -791,7 +785,7 @@ impl StatusView {
                     .view
                     .as_ref()
                     .map_err(Clone::clone)?
-                    .show_history(*row, &crate::path_groups::Cursor::default());
+                    .show_path_history(*row, &crate::path_groups::Cursor::default());
             }
             RowKey::File(key) | RowKey::Patch(key, _) => key,
             _ => return Err("Select a file".into()),
@@ -816,8 +810,10 @@ impl StatusView {
                 (crate::git::Version::Worktree, path)
             })
             .collect();
-        let repository = crate::git::Repository::checked_out(self.root.clone());
-        crate::blame::load_path_history(&versions, Some(&repository))
+        Ok(crate::blame::PathHistory {
+            versions,
+            repository: Some(crate::git::Repository::checked_out(self.root.clone())),
+        })
     }
 
     fn load_submodule(&self, key: &Key) -> Result<Self, String> {
@@ -4200,7 +4196,8 @@ mod tests {
                 path: "new.txt".into(),
             };
             let history = view.row_history(&RowKey::File(key)).unwrap();
-            assert_eq!(history.commits.len(), 1);
+            assert!(history.exists());
+            assert_eq!(history.load().unwrap().commits.len(), 1);
         }
     }
     #[test]
@@ -4265,7 +4262,9 @@ mod tests {
                 if app.show_rows[row].file.is_some() {
                     let item = app.show_path_item(row, &Default::default()).unwrap();
                     assert_eq!(item.history, item.title == "old.txt", "{args:?}");
-                    let opened = app.show_history(row, &Default::default());
+                    let opened = app
+                        .show_path_history(row, &Default::default())
+                        .and_then(|history| history.load());
                     assert_eq!(opened.is_ok(), item.history, "{args:?}");
                     titles.insert(item.title);
                 }

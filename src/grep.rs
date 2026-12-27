@@ -1808,7 +1808,7 @@ impl View {
 
     /// The history of the selected file or folder, or of a match's file, up to
     /// the searched revision, if any.
-    pub(crate) fn path_history(&self) -> Result<App, String> {
+    pub(crate) fn path_history(&self) -> Result<crate::blame::PathHistory, String> {
         const SELECT: &str = "Select a file or folder";
         let node = self.action_node().ok_or(SELECT)?;
         let path = self.node_path(node).ok_or(SELECT)?;
@@ -1824,7 +1824,10 @@ impl View {
             Some(Source::Revision { hash, .. }) => git::Version::Revision(hash.clone()),
             _ => git::Version::Worktree,
         };
-        crate::blame::load_path_history(&[(version, path.clone())], Some(repository))
+        Ok(crate::blame::PathHistory {
+            versions: vec![(version, path.clone())],
+            repository: Some(repository.clone()),
+        })
     }
 
     /// Open the selected local file at its selected line.
@@ -1893,7 +1896,7 @@ impl View {
             }
         };
         item.path = self.node_path(node).cloned();
-        item.history = item.path.is_some();
+        item.history = self.path_history().is_ok_and(|history| history.exists());
         item.category = (self.selected_extension().as_deref())
             .filter(|_| item.file())
             .map(extension_label);
@@ -3333,7 +3336,7 @@ mod tests {
             b"src/deep/a.rs\0\x31\0needle\nsrc/deep/b.rs\0\x31\0needle\nsrc/c.rs\0\x31\0needle\n",
         )
         .unwrap();
-        let commits = |view: &View| view.path_history().unwrap().commits.len();
+        let commits = |view: &View| view.path_history().unwrap().load().unwrap().commits.len();
         // The folder is highlighted for folding, but the match is selected.
         assert!(view.focused_path_node().is_some());
         let item = view.item().unwrap();
@@ -3473,6 +3476,51 @@ mod tests {
             2,
             "restoring sibling findings splits the targets again"
         );
+    }
+
+    #[test]
+    fn menus_offer_history_only_for_committed_files_and_folders() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        std::fs::create_dir_all("new/deep").unwrap();
+        std::fs::create_dir("src").unwrap();
+        std::fs::write("src/old.rs", "needle\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add a file"]);
+        for file in ["src/new.rs", "new/deep/a.rs", "new/deep/b.rs"] {
+            std::fs::write(file, "needle\n").unwrap();
+        }
+        git(&["add", "."]);
+        let mut view = View::parse(
+            git::Repository::checked_out(std::env::current_dir().unwrap()),
+            vec![Source::Worktree],
+            b"new/deep/a.rs\0\x31\0needle\nnew/deep/b.rs\0\x31\0needle\nsrc/new.rs\0\x31\0needle\nsrc/old.rs\0\x31\0needle\n",
+        )
+        .unwrap();
+        let mut offered = std::collections::BTreeMap::new();
+        for row in 0..view.rows.len() {
+            view.move_to(row);
+            for _ in 0..2 {
+                let item = view.item().unwrap();
+                let opened = view.path_history().and_then(|history| history.load());
+                assert_eq!(opened.is_ok(), item.history, "{}", item.title);
+                offered.insert(item.title, item.history);
+                // Then the folder in its path, if there is one.
+                view.move_horizontal(false);
+            }
+        }
+        for (title, history) in [
+            ("new/deep/a.rs:1", false),
+            ("new/deep/", false),
+            ("src/new.rs:1", false),
+            ("src/old.rs:1", true),
+            ("src/", true),
+        ] {
+            assert_eq!(offered.get(title), Some(&history), "{title}: {offered:?}");
+        }
     }
 
     #[test]

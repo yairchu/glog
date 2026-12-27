@@ -486,14 +486,6 @@ impl App {
         })
     }
 
-    /// Whether a file is new in a stash, in any of its layers, and so has no
-    /// history before it.
-    fn added_in_stash(&self, file: &FileSection) -> bool {
-        file.stash_layer.is_some()
-            && (self.show_files.iter())
-                .any(|other| other.added && other.path_bytes == file.path_bytes)
-    }
-
     /// Whether the patch converted the file's text. Submodule and untracked
     /// patches are raw, as is a patch from a blame that was.
     fn patch_textconv(&self, file: &FileSection) -> bool {
@@ -2757,18 +2749,18 @@ impl App {
             self.status_view
                 .as_ref()
                 .ok_or_else(|| "Select a file".to_owned())
-                .and_then(|view| view.history())
+                .and_then(|view| view.path_history())
         } else if self.mode == Mode::Log && self.history == History::Blame {
             self.commits
                 .get(self.selected)
                 .and_then(Commit::blame)
                 .ok_or_else(|| "No file selected".to_owned())
-                .and_then(|line| line.history())
+                .map(|line| line.path_history())
         } else {
             self.ensure_show_rows();
-            self.show_history(self.show_cursor, &self.summary_cursor)
+            self.show_path_history(self.show_cursor, &self.summary_cursor)
         };
-        let loaded = loaded.map(|mut target| {
+        let loaded = loaded.and_then(|history| history.load()).map(|mut target| {
             // The selection may be inside a submodule.
             let repository = target.repository.take();
             self.prepare_followed(&mut target);
@@ -2783,14 +2775,14 @@ impl App {
 
     /// The history of the file at `cursor`, or of the folder that `focus`
     /// picks from its path.
-    pub(crate) fn show_history(
+    pub(crate) fn show_path_history(
         &self,
         cursor: usize,
         focus: &crate::path_groups::Cursor,
-    ) -> Result<App, String> {
+    ) -> Result<crate::blame::PathHistory, String> {
         const SELECT: &str = "Select a file or folder";
         if let Some((key, row)) = self.submodule_rows.get(&cursor) {
-            return self.submodules[key].show_history(*row, focus);
+            return self.submodules[key].show_path_history(*row, focus);
         }
         let row = self.show_rows.get(cursor).ok_or(SELECT)?;
         let file = &self.show_files[row.file.ok_or(SELECT)?];
@@ -2831,7 +2823,10 @@ impl App {
                 repository,
             ));
         }
-        crate::blame::load_path_history(&versions, repository)
+        Ok(crate::blame::PathHistory {
+            versions,
+            repository: repository.cloned(),
+        })
     }
 
     fn enter_source_view(&mut self, loaded: Result<App, String>) {
@@ -3327,30 +3322,19 @@ impl App {
         };
         let row = self.show_rows.get(cursor)?;
         let focused = row.path.as_ref().and_then(|path| path.focused(focus));
+        let history = (self.show_path_history(cursor, focus)).is_ok_and(|history| history.exists());
         let mut item = if let Some(Target::Directory(path)) = focused {
             let mut item = Item::of_path(path.clone(), Kind::Folder);
-            item.history = true;
+            item.history = history;
             item.fold = Some("Fold / expand");
             return Some(item);
         } else {
             let (path, submodule) = self.show_path(cursor)?;
             Item::of_path(path, if submodule { Kind::Other } else { Kind::File })
         };
-        if !item.file() {
-            item.history = true;
-        } else if let Ok(selected) = self.show_file(cursor) {
+        item.history = history;
+        if let (true, Ok(selected)) = (item.file(), self.show_file(cursor)) {
             let sides = selected.app.patch_sides(selected.file).ok();
-            let new = sides.as_ref().and_then(|sides| sides.side(None).ok());
-            item.history = match new {
-                None | Some(git::Version::Untracked) => false,
-                Some(git::Version::Revision(_)) => !selected.app.added_in_stash(selected.file),
-                // The history starts from HEAD. A file added since an older
-                // revision may be there.
-                Some(_) => {
-                    !selected.file.added
-                        || git::in_head(&selected.file.path_bytes, selected.app.show_repository())
-                }
-            };
             let position = |line| crate::blame::patch_position(&selected.patch, line);
             let version =
                 position(selected.source_line()).and_then(|(parent, _)| sides?.side(parent).ok());
@@ -3377,7 +3361,7 @@ impl App {
         item.line = Some(line.number);
         item.within_file = true;
         item.opens = line.is_symlink();
-        item.history = true;
+        item.history = line.path_history().exists();
         item.github = github;
         let committed = commit.kind == CommitKind::Revision;
         // The file view doesn't show which commit each line is from.
@@ -5152,7 +5136,8 @@ impl App {
 
     pub(crate) fn open_path_history(&mut self) {
         if let Some(view) = &self.grep_view {
-            self.enter_followed(view.path_history(), None);
+            let loaded = view.path_history().and_then(|history| history.load());
+            self.enter_followed(loaded, None);
         }
     }
 
