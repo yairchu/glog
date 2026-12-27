@@ -433,7 +433,11 @@ fn copied_names<'a>(
         // Git's own marks, rather than refs to name.
         .filter(|name| !matches!(*name, "" | "HEAD" | "grafted" | "replaced"))
         .collect();
-    names.extend(others);
+    for name in others {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
     names
         .into_iter()
         .map(|name| (name.to_owned(), name.to_owned()))
@@ -3167,6 +3171,51 @@ impl App {
         }
     }
 
+    pub(crate) fn copy_branch(&mut self) {
+        let node = self.commits.get(self.selected).and_then(Commit::branch);
+        match node.and_then(|node| node.by_preference().next()) {
+            Some(branch) => self.pending_copy = Some(branch.name.clone()),
+            None => self.copy_hash(),
+        }
+    }
+
+    /// The node selected in Branches, for its menu.
+    pub(crate) fn branch_item(&mut self) -> Option<crate::item_actions::Item> {
+        use crate::item_actions::{Item, Kind};
+        let github = self.github_commit_url().is_ok();
+        let commit = self.commits.get(self.selected)?;
+        let node = commit.branch()?;
+        let names: Vec<_> = node
+            .by_preference()
+            .map(|branch| branch.name.as_str())
+            .collect();
+        let title = if names.is_empty() {
+            commit_title(commit)
+        } else {
+            names.join(", ")
+        };
+        let mut item = Item::new(title, Kind::Other);
+        item.github = github;
+        item.commit = true;
+        item.pull_request = crate::branches::pull_requests::selected_url(commit).is_some();
+        if crate::branches::single_base(commit, &self.commits) {
+            item.diverged = node
+                .by_preference()
+                .filter(|branch| branch.remote_diff_name().is_ok())
+                .cloned()
+                .collect();
+        }
+        if let Some((first, others)) = names.split_first() {
+            item.branch = Some((*first).to_owned());
+            item.texts = copied_names(commit, others.iter().copied());
+            item.texts.retain(|(name, _)| name != first);
+            item.texts.push(("hash".into(), commit.hash.clone()));
+        } else {
+            item.texts = copied_names(commit, std::iter::empty());
+        }
+        Some(item)
+    }
+
     /// The commit selected in Log, for its menu.
     pub(crate) fn log_item(&mut self) -> Option<crate::item_actions::Item> {
         use crate::item_actions::{Item, Kind};
@@ -4833,10 +4882,7 @@ impl App {
             .ok_or("No branch selected")?;
         let node = commit.branch().ok_or("No branch selected")?;
         let mut candidates = node
-            .branches
-            .iter()
-            .filter(|branch| branch.current)
-            .chain(node.branches.iter().filter(|branch| !branch.current))
+            .by_preference()
             .filter(|branch| branch.remote_name().is_some())
             .peekable();
         let first = *candidates
@@ -4849,12 +4895,22 @@ impl App {
     }
 
     pub fn request_branch_diff(&mut self) {
-        let branch = match self.selected_branch_for_diff().cloned() {
-            Ok(branch) => branch,
-            Err(error) => {
-                self.status = Some(error);
-                return;
-            }
+        match self.selected_branch_for_diff().cloned() {
+            Ok(branch) => self.request_range_diff_of(&branch),
+            Err(error) => self.status = Some(error),
+        }
+    }
+
+    /// Compare a branch at the selected node with where it is pushed.
+    pub(crate) fn request_range_diff_of(&mut self, branch: &crate::branches::Branch) {
+        // Watching may have updated the branch since it was offered.
+        let node = self.commits.get(self.selected).and_then(Commit::branch);
+        let Some(branch) = node
+            .and_then(|node| node.branches.iter().find(|other| other.same_ref(branch)))
+            .cloned()
+        else {
+            self.status = Some(format!("{} is no longer selected", branch.name));
+            return;
         };
         let repository = self
             .repository

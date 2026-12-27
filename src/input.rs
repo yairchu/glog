@@ -464,8 +464,6 @@ fn apply(event: Event, app: &mut App) {
         }
         match key.code {
             KeyCode::Tab => app.switch_mode(),
-            KeyCode::Enter if app.history == History::Branches => app.open_branch(),
-            KeyCode::Char('r') if app.history == History::Branches => app.request_branch_diff(),
             KeyCode::Enter if app.mode == Mode::Log => app.open_log_row(),
             KeyCode::Char('p') if app.mode == Mode::Log && app.history == History::Blame => {
                 app.blame_parent()
@@ -553,7 +551,9 @@ fn apply(event: Event, app: &mut App) {
                     .grep_view
                     .as_mut()
                     .is_some_and(|view| view.select_at(mouse.row)),
-                Mode::Log if app.history == History::Log => app.select_log_row_at(mouse.row),
+                Mode::Log if matches!(app.history, History::Log | History::Branches) => {
+                    app.select_log_row_at(mouse.row)
+                }
                 _ => false,
             };
             if selected {

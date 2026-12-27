@@ -1,7 +1,8 @@
-//! What can be done with the row selected in Log, Files, or Show. Key handling, key
+//! What can be done with the row selected in Log, Branches, Files, or Show. Key handling, key
 //! help, and the menu of a row's actions all read these definitions.
 use crate::{
     app::{App, History, LogAction, LogLink, Mode},
+    branches::Branch,
     git, grep,
 };
 use crossterm::event::KeyCode;
@@ -56,6 +57,12 @@ pub(crate) struct Item {
     pub fixup: Option<(LogLink, String)>,
     /// Whether the row is of a commit, whose hash can be copied.
     pub commit: bool,
+    /// The branch the row's keys act on, in Branches.
+    pub branch: Option<String>,
+    pub pull_request: bool,
+    /// Branches here that diverged from where they are pushed, the one that
+    /// comparing acts on first.
+    pub diverged: Vec<Branch>,
     /// Other text to copy, each with what it is.
     pub texts: Vec<(String, String)>,
 }
@@ -75,6 +82,9 @@ impl Item {
             forks: Vec::new(),
             fixup: None,
             commit: false,
+            branch: None,
+            pull_request: false,
+            diverged: Vec::new(),
             texts: Vec::new(),
         }
     }
@@ -91,10 +101,18 @@ impl Item {
         Some(format!("Hide {}", self.category.as_ref()?))
     }
 
+    fn copy_label(&self) -> Option<String> {
+        match &self.branch {
+            Some(branch) => Some(format!("Copy {branch}")),
+            None => self.commit.then(|| "Copy hash".into()),
+        }
+    }
+
     fn selected(app: &mut App) -> Option<Self> {
         match app.mode {
             Mode::Show => app.show_item(),
             Mode::Grep => app.grep_view.as_ref()?.item(),
+            Mode::Log if app.history == History::Branches => app.branch_item(),
             Mode::Log => app.log_item(),
             _ => None,
         }
@@ -108,6 +126,8 @@ enum Run {
     Fork(git::Fork),
     /// Go to the commit the selected fixup is for.
     Fixup,
+    /// Compare a branch with where it is pushed.
+    RangeDiff(Branch),
     Copy(String),
     Submenu(Vec<Entry>),
 }
@@ -123,7 +143,7 @@ impl Entry {
     pub fn action(&self) -> Option<&'static Action> {
         match self.run {
             Run::Action(action) => Some(action),
-            Run::Fork(_) | Run::Fixup | Run::Copy(_) | Run::Submenu(_) => None,
+            Run::Fork(_) | Run::Fixup | Run::RangeDiff(_) | Run::Copy(_) | Run::Submenu(_) => None,
         }
     }
 }
@@ -185,6 +205,10 @@ impl Menu {
     }
 }
 
+fn range_diff_label(branch: &Branch) -> Option<String> {
+    Some(format!("Range-diff with {}", branch.remote_name()?))
+}
+
 /// Open the menu of the selected row's actions, if it has any.
 pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
     app.cancel_editor_diagnosis();
@@ -201,6 +225,20 @@ pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
             })
         })
         .collect();
+    // The key compares only one of the branches sharing a commit.
+    if let Some(position) = entries.iter().position(|entry| {
+        entry
+            .action()
+            .is_some_and(|action| action.key == RANGE_DIFF)
+    }) {
+        let others = item.diverged.iter().skip(1).filter_map(|branch| {
+            Some(Entry {
+                label: range_diff_label(branch)?,
+                run: Run::RangeDiff(branch.clone()),
+            })
+        });
+        entries.splice(position + 1..position + 1, others);
+    }
     // Below what Enter does, as these have no keys of their own.
     let links = item.forks.iter().map(|fork| Entry {
         label: format!("Log of {}", fork.name),
@@ -263,6 +301,7 @@ pub(crate) fn choose(app: &mut App, entry: Entry) {
                 app.follow_fixup(link);
             }
         }
+        Run::RangeDiff(branch) => app.request_range_diff_of(&branch),
         Run::Copy(text) => app.pending_copy = Some(text),
         Run::Submenu(entries) => {
             app.item_menu = Some(Menu {
@@ -278,10 +317,11 @@ pub(crate) fn choose(app: &mut App, entry: Entry) {
 }
 
 const COPY: KeyCode = KeyCode::Char('y');
+const RANGE_DIFF: KeyCode = KeyCode::Char('r');
 
 const COPY_HASH: Action = Action {
     key: COPY,
-    label: |item| item.commit.then(|| "Copy hash".into()),
+    label: Item::copy_label,
     help: |_| Some("copy commit hash"),
     run: App::copy_hash,
 };
@@ -312,6 +352,43 @@ pub(crate) const LOG: &[Action] = &[
         run: App::open_github_commit,
     },
     COPY_HASH,
+];
+
+pub(crate) const BRANCHES: &[Action] = &[
+    Action {
+        key: KeyCode::Enter,
+        label: |_| Some("Log".into()),
+        help: |_| Some("open its Log up to the next shared node"),
+        run: App::open_branch,
+    },
+    Action {
+        key: RANGE_DIFF,
+        label: |item| range_diff_label(item.diverged.first()?),
+        help: |_| {
+            Some(
+                "range-diff with the stored remote counterpart (current branch first at shared tips)",
+            )
+        },
+        run: App::request_branch_diff,
+    },
+    Action {
+        key: KeyCode::Char('e'),
+        label: |item| item.pull_request.then(|| "Open PR".into()),
+        help: |_| Some("open branch PR on GitHub (current branch first for shared tips)"),
+        run: App::request_editor,
+    },
+    Action {
+        key: KeyCode::Char('O'),
+        label: |item| item.github.then(|| "Open commit on GitHub".into()),
+        help: |_| Some("open commit on GitHub"),
+        run: App::open_github_commit,
+    },
+    Action {
+        key: COPY,
+        label: Item::copy_label,
+        help: |_| Some("copy branch name, or a shared ancestor's hash"),
+        run: App::copy_branch,
+    },
 ];
 
 pub(crate) const FILES: &[Action] = &[
@@ -422,6 +499,7 @@ pub(crate) fn of(app: &App) -> &'static [Action] {
     match app.mode {
         Mode::Show => SHOW,
         Mode::Log if app.history == History::Log => LOG,
+        Mode::Log if app.history == History::Branches => BRANCHES,
         Mode::Grep if app.is_file_list() => FILES,
         _ => &[],
     }

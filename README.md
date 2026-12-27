@@ -106,6 +106,9 @@ Press `r` or click **Range-diff with origin/…** to compare a branch with its
 stored remote counterpart. Each side uses its own resolved branching point;
 Escape or Backspace returns to Branches.
 
+Press `.` or right-click a branch for a menu of its actions. Press `y` to copy
+its name.
+
 ### Folding merge histories
 
 In Log, select a merge and press `z` to collapse or expand the commits it brought

@@ -316,7 +316,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         } else {
             ""
         };
-        format!("↑/k ↓/j  Enter/click branch log{remote}  e PR  d date  / ? search")
+        format!("↑/k ↓/j  Enter/click branch log{remote}  . actions  e PR  d date  / ? search")
     } else if app.mode == Mode::Log && app.history == History::Bisect {
         "↑/k ↓/j select  ←/→ gap  Shift-←/→ commit  Enter show/expand  z expand/fold  / ? search"
             .to_owned()
@@ -1001,7 +1001,7 @@ const VIEW_HELP_ROWS: &[HelpRow] = &[
     (
         "O",
         &[(
-            list(DETAILED & !(LOG | STASH) | FILE | BRANCHES),
+            list(DETAILED & !(LOG | STASH) | FILE),
             "open commit on GitHub",
         )],
     ),
@@ -1026,7 +1026,6 @@ const VIEW_HELP_ROWS: &[HelpRow] = &[
             (list(BISECT), "open commit / expand focused gap"),
             (list(STASH), "open stash"),
             (status(DETAILED), "open commit / toggle section or file"),
-            (list(BRANCHES), "open its Log up to the next shared node"),
             (list(GREP), "open file at match / fold group"),
             (list(GITHUB_SEARCH), "open remote file / fold group"),
         ],
@@ -1129,10 +1128,6 @@ const VIEW_HELP_ROWS: &[HelpRow] = &[
             (list(GREP), "open working file at matching line in editor"),
             (list(GITHUB_SEARCH), "open selected result on GitHub"),
             (list(GITHUB_FILE), "open selected line on GitHub"),
-            (
-                list(BRANCHES),
-                "open branch PR on GitHub (current branch first for shared tips)",
-            ),
             (
                 list(BLAME | FILE),
                 "open working file at selected line in editor",
@@ -1240,13 +1235,6 @@ const VIEW_HELP_ROWS: &[HelpRow] = &[
         )],
     ),
     (
-        "r",
-        &[(
-            list(BRANCHES),
-            "range-diff with the stored remote counterpart (current branch first at shared tips)",
-        )],
-    ),
-    (
         "",
         &[(
             list(BRANCHES),
@@ -1348,6 +1336,7 @@ fn item_help(view: HelpView, pane: HelpPane) -> Vec<String> {
         _ if show(DETAILED).contains(view, pane) => crate::item_actions::SHOW,
         (HelpView::Files, HelpPane::List) => crate::item_actions::FILES,
         (HelpView::Log, HelpPane::List) => crate::item_actions::LOG,
+        (HelpView::Branches, HelpPane::List) => crate::item_actions::BRANCHES,
         _ => return Vec::new(),
     };
     let stash = matches!(view, HelpView::Stash);

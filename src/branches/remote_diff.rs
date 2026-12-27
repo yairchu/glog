@@ -111,12 +111,12 @@ struct Request {
 }
 
 fn range(node: &Commit, rows: &[Commit], name: String) -> Result<Range, String> {
-    let bases = super::log_bases(node, rows);
-    if bases.len() != 1 {
+    if !super::single_base(node, rows) {
         return Err(format!(
             "Cannot resolve a single branching point for {name}"
         ));
     }
+    let bases = super::log_bases(node, rows);
     Ok(Range {
         name,
         base: bases.into_iter().next().unwrap(),

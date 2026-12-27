@@ -59,6 +59,7 @@ impl Branch {
             None => Ok(&remote.name),
         }
     }
+
     /// Local and remote branches can share a name.
     pub fn same_ref(&self, other: &Branch) -> bool {
         self.kind == other.kind && self.name == other.name
@@ -500,6 +501,12 @@ fn default_branch(tips: &HashMap<String, Vec<Branch>>, remote: Option<&str>) -> 
 }
 
 impl BranchNode {
+    /// The current branch first, as the keys acting on one branch prefer it.
+    pub fn by_preference(&self) -> impl Iterator<Item = &Branch> {
+        let current = self.branches.iter().filter(|branch| branch.current);
+        current.chain(self.branches.iter().filter(|branch| !branch.current))
+    }
+
     pub fn style_graph(
         &self,
         mut line: Line<'static>,
@@ -569,6 +576,12 @@ pub fn log_args(node: &Commit, rows: &[Commit]) -> Vec<String> {
     }
     args.push("--".into());
     args
+}
+
+/// Whether the commits of a branch start from a single known commit, as
+/// comparing them requires.
+pub(crate) fn single_base(node: &Commit, rows: &[Commit]) -> bool {
+    log_bases(node, rows).len() == 1
 }
 
 fn log_bases(node: &Commit, rows: &[Commit]) -> BTreeSet<String> {
