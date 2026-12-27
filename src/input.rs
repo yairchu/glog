@@ -1,6 +1,7 @@
 use crate::{
     app::{App, History, LogAction, Mode},
     item_actions,
+    keys::{self, Action},
 };
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use tui_input::{backend::crossterm::to_input_request, Input, InputRequest};
@@ -196,33 +197,34 @@ fn apply(event: Event, app: &mut App) {
                 return;
             }
         }
+        let Some(action) = keys::action(key, app) else {
+            return;
+        };
         if let Some(menu) = &mut app.show_link_menu {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => app.show_link_menu = None,
-                KeyCode::Up | KeyCode::Char('k') => {
-                    menu.selected = menu.selected.saturating_sub(1);
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
+            match action {
+                Action::Cancel | Action::Quit => app.show_link_menu = None,
+                Action::Up => menu.selected = menu.selected.saturating_sub(1),
+                Action::Down => {
                     menu.selected = (menu.selected + 1).min(menu.options.len() - 1);
                 }
-                KeyCode::Enter => app.select_show_link(),
+                Action::Open => app.select_show_link(),
                 _ => {}
             }
             return;
         }
         if let Some(menu) = &mut app.item_menu {
-            match key.code {
-                KeyCode::Esc => app.item_menu = app.item_menu.take().and_then(|menu| menu.back()),
-                KeyCode::Char('q' | '.') => app.item_menu = None,
-                KeyCode::Up | KeyCode::Char('k') => menu.move_by(-1),
-                KeyCode::Down | KeyCode::Char('j') => menu.move_by(1),
-                KeyCode::Enter => {
+            match action {
+                Action::Cancel => app.item_menu = app.item_menu.take().and_then(|menu| menu.back()),
+                Action::Quit | Action::Menu => app.item_menu = None,
+                Action::Up => menu.move_by(-1),
+                Action::Down => menu.move_by(1),
+                Action::Open => {
                     if let Some(entry) = menu.selected_entry() {
                         item_actions::choose(app, entry);
                     }
                 }
-                key => {
-                    if let Some(entry) = menu.entry_for(key) {
+                action => {
+                    if let Some(entry) = menu.entry_for(action) {
                         item_actions::choose(app, entry);
                     }
                 }
@@ -230,162 +232,152 @@ fn apply(event: Event, app: &mut App) {
             return;
         }
         if let Some(index) = &mut app.view_menu {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q' | 'V') => app.view_menu = None,
-                KeyCode::Up | KeyCode::Char('k') => *index = index.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => {
-                    *index = (*index + 1).min(app.views.options().len() - 1);
-                }
-                KeyCode::Enter => app.select_view(),
+            match action {
+                Action::Cancel | Action::Quit | Action::ViewMenu => app.view_menu = None,
+                Action::Up => *index = index.saturating_sub(1),
+                Action::Down => *index = (*index + 1).min(app.views.options().len() - 1),
+                Action::Open => app.select_view(),
                 _ => {}
             }
             return;
         }
-        if key.code == KeyCode::Char('V') {
+        if action == Action::ViewMenu {
             app.open_view_menu();
             return;
         }
         if app.help.is_some() {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => app.help = None,
-                KeyCode::Up | KeyCode::Char('k') => app.help_scroll.move_by(-1),
-                KeyCode::Down | KeyCode::Char('j') => app.help_scroll.move_by(1),
-                KeyCode::PageUp | KeyCode::Char('b') => app.help_scroll.page(-1),
-                KeyCode::PageDown | KeyCode::Char(' ' | 'f') => app.help_scroll.page(1),
-                KeyCode::Home | KeyCode::Char('g' | '<') => app.help_scroll.top(),
-                KeyCode::End | KeyCode::Char('G' | '>') => app.help_scroll.bottom(),
+            match action {
+                Action::Cancel | Action::Help | Action::Quit => app.help = None,
+                Action::Up => app.help_scroll.move_by(-1),
+                Action::Down => app.help_scroll.move_by(1),
+                Action::PageUp => app.help_scroll.page(-1),
+                Action::PageDown => app.help_scroll.page(1),
+                Action::Top => app.help_scroll.top(),
+                Action::Bottom => app.help_scroll.bottom(),
                 _ => {}
             }
             return;
         }
-        if key.code == KeyCode::Char(':') {
-            app.begin_command();
-            return;
+        match action {
+            Action::Command => {
+                app.begin_command();
+                return;
+            }
+            Action::Quit => {
+                app.quit = true;
+                return;
+            }
+            Action::Cancel => {
+                app.escape();
+                return;
+            }
+            Action::Help => {
+                app.open_help();
+                return;
+            }
+            Action::Menu => {
+                item_actions::open_menu(app, None);
+                return;
+            }
+            _ => {}
         }
-        if key.code == KeyCode::Char('q') {
-            app.quit = true;
-            return;
-        }
-        if key.code == KeyCode::Esc {
-            app.escape();
-            return;
-        }
-        if key.code == KeyCode::Char('.') {
-            item_actions::open_menu(app, None);
-            return;
-        }
-        if let Some(action) = item_actions::of(app)
-            .iter()
-            .find(|action| action.key == key.code)
+        if let Some(item) =
+            (item_actions::of(keys::focus(app)).iter()).find(|item| item.action == action)
         {
-            (action.run)(app);
+            (item.run)(app);
             return;
         }
         if app.mode == Mode::Grep {
-            match key.code {
-                KeyCode::Backspace if app.has_reference_back() => app.reference_back(),
+            match action {
+                Action::Back if app.has_reference_back() => app.reference_back(),
                 // Rows other than matches fold instead.
-                KeyCode::Enter | KeyCode::Tab => app.open_grep_match(),
-                KeyCode::Char('W') if app.is_file_list() => app.toggle_watch(),
-                KeyCode::Char('e') => app.request_editor(),
-                KeyCode::Char('z') => app.grep_action(crate::grep::Action::Fold),
-                KeyCode::Char('Z') => app.grep_action(crate::grep::Action::FoldAll),
-                KeyCode::Char('t') => app.grep_action(crate::grep::Action::HideExtension),
-                KeyCode::Char('T') => app.grep_action(crate::grep::Action::Reset),
-                KeyCode::Left | KeyCode::Right => {
+                Action::Open | Action::Switch => app.open_grep_match(),
+                Action::Watch => app.toggle_watch(),
+                Action::Edit => app.request_editor(),
+                Action::Fold => app.grep_action(crate::grep::Action::Fold),
+                Action::FoldAll => app.grep_action(crate::grep::Action::FoldAll),
+                Action::Hide => app.grep_action(crate::grep::Action::HideExtension),
+                Action::ClearFilters => app.grep_action(crate::grep::Action::Reset),
+                Action::Left | Action::Right => {
                     if let Some(view) = &mut app.grep_view {
-                        view.move_horizontal(key.code == KeyCode::Right);
+                        view.move_horizontal(action == Action::Right);
                     }
                 }
-                _ => pager_key(key.code, app),
+                _ => pager_action(action, app),
             }
             return;
         }
         if app.mode == Mode::GithubFile {
-            match key.code {
-                KeyCode::Char('e') => app.request_editor(),
-                KeyCode::Backspace => app.reference_back(),
-                _ => pager_key(key.code, app),
+            match action {
+                Action::Edit => app.request_editor(),
+                Action::Back => app.reference_back(),
+                _ => pager_action(action, app),
             }
             return;
         }
         if app.mode == Mode::RangeDiff {
-            if key.code == KeyCode::Backspace && app.has_reference_back() {
-                app.reference_back();
-                return;
+            match action {
+                Action::Back if app.has_reference_back() => app.reference_back(),
+                Action::PreviousEntry => app.range_diff_action(|view| view.jump_pair(-1)),
+                Action::NextEntry => app.range_diff_action(|view| view.jump_pair(1)),
+                Action::FoldAll => app.range_diff_action(|view| view.toggle_all_folds()),
+                _ => pager_action(action, app),
             }
-            match key.code {
-                KeyCode::Left | KeyCode::Right if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                    let delta = if key.code == KeyCode::Right { 1 } else { -1 };
-                    app.range_diff_action(|view| view.jump_pair(delta));
-                }
-                KeyCode::Char('Z') => app.range_diff_action(|view| view.toggle_all_folds()),
-                _ => pager_key(key.code, app),
-            }
-            return;
-        }
-        if key.code == KeyCode::Char('O') {
-            app.open_github_commit();
-            return;
-        }
-        if key.code == KeyCode::Char('W') && app.mode != Mode::Status {
-            app.toggle_watch();
-            return;
-        }
-        if key.code == KeyCode::Backspace && app.history == History::Blame && app.has_blame_back() {
-            app.blame_back();
-            return;
-        }
-        if key.code == KeyCode::Backspace
-            && app.mode == Mode::Show
-            && app.history == History::Bisect
-        {
-            app.switch_mode();
-            return;
-        }
-        if key.code == KeyCode::Backspace && app.has_reference_back() {
-            app.reference_back();
-            return;
-        }
-        if key.code == KeyCode::Char('U') && matches!(app.mode, Mode::Show | Mode::Status) {
-            app.cycle_stat_unit();
             return;
         }
         if app.mode == Mode::Status {
             // Don't let a message hide the key hints for good.
             app.status = None;
-            if key.code == KeyCode::Char('C') {
+        }
+        match action {
+            Action::Github => {
+                app.open_github_commit();
+                return;
+            }
+            Action::Watch => {
+                app.toggle_watch();
+                return;
+            }
+            Action::StatUnit => {
+                app.cycle_stat_unit();
+                return;
+            }
+            Action::CodeStats => {
                 app.toggle_code_stats();
                 return;
             }
-            if key.code == KeyCode::Char('B') {
-                app.open_bisect();
+            Action::Back => {
+                if app.history == History::Blame && app.has_blame_back() {
+                    app.blame_back();
+                } else if app.mode == Mode::Show && app.history == History::Bisect {
+                    app.switch_mode();
+                } else if app.has_reference_back() {
+                    app.reference_back();
+                } else if blame(app) {
+                    // Explains that there is nothing to return to.
+                    app.blame_back();
+                }
                 return;
             }
-            match key.code {
-                KeyCode::Tab => app.switch_mode(),
-                KeyCode::Char('h') => app.open_help(),
-                KeyCode::Left if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                    show_adjacent(app, -1)
-                }
-                KeyCode::Right if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                    show_adjacent(app, 1)
-                }
+            _ => {}
+        }
+        if app.mode == Mode::Status {
+            match action {
+                Action::Bisect => app.open_bisect(),
+                Action::Switch => app.switch_mode(),
+                Action::PreviousEntry => show_adjacent(app, -1),
+                Action::NextEntry => show_adjacent(app, 1),
                 _ => {
                     if let Some(view) = &mut app.status_view {
-                        match key.code {
-                            KeyCode::Up | KeyCode::Char('k') => view.move_by(-1),
-                            KeyCode::Down | KeyCode::Char('j') => view.move_by(1),
-                            KeyCode::PageUp | KeyCode::Char('b') => {
-                                view.move_by(-(view.height.max(1) as isize))
-                            }
-                            KeyCode::PageDown | KeyCode::Char(' ') | KeyCode::Char('f') => {
-                                view.move_by(view.height.max(1) as isize)
-                            }
-                            KeyCode::Left | KeyCode::Right => view.pan(key.code == KeyCode::Right),
-                            KeyCode::Home | KeyCode::Char('g' | '<') => view.cursor = 0,
-                            KeyCode::End | KeyCode::Char('G' | '>') => view.bottom(),
-                            KeyCode::Char('s') => {
+                        match action {
+                            Action::Up => view.move_by(-1),
+                            Action::Down => view.move_by(1),
+                            Action::PageUp => view.move_by(-(view.height.max(1) as isize)),
+                            Action::PageDown => view.move_by(view.height.max(1) as isize),
+                            Action::Left | Action::Right => view.pan(action == Action::Right),
+                            Action::Top => view.cursor = 0,
+                            Action::Bottom => view.bottom(),
+                            Action::Summary => {
                                 view.toggle_stat();
                                 app.show_stat = view.show_stat;
                             }
@@ -397,97 +389,72 @@ fn apply(event: Event, app: &mut App) {
             return;
         }
         if app.mode == Mode::Log && app.history == History::Bisect {
-            if matches!(key.code, KeyCode::Left | KeyCode::Right)
-                && !key.modifiers.contains(KeyModifiers::SHIFT)
-            {
-                app.move_bisect_gap(key.code == KeyCode::Right);
+            if matches!(action, Action::Left | Action::Right) {
+                app.move_bisect_gap(action == Action::Right);
                 return;
             }
-            if key.code == KeyCode::Char('z')
-                || key.code == KeyCode::Enter && app.focused_bisect_gap().is_some()
+            if action == Action::Fold
+                || action == Action::Open && app.focused_bisect_gap().is_some()
             {
                 app.toggle_bisect_gap();
                 return;
             }
             if matches!(
-                key.code,
-                KeyCode::Left
-                    | KeyCode::Right
-                    | KeyCode::Home
-                    | KeyCode::End
-                    | KeyCode::Tab
-                    | KeyCode::Char('g' | 'G' | '<' | '>' | '/' | '?' | 'n' | 'N')
+                action,
+                Action::PreviousEntry
+                    | Action::NextEntry
+                    | Action::Top
+                    | Action::Bottom
+                    | Action::Switch
+                    | Action::Search
+                    | Action::SearchBackward
+                    | Action::NextMatch
+                    | Action::PreviousMatch
             ) {
                 if let Some(graph) = &mut app.bisect_graph {
                     graph.focus = None;
                 }
             }
         }
-        use crate::log_format::Field;
-        let field = match key.code {
-            KeyCode::Char(c) if app.mode == Mode::Log => {
-                Field::for_key(c).filter(|field| match app.history {
-                    History::Log | History::Bisect => true,
-                    History::Blame => Field::ATTRIBUTION.contains(field),
-                    History::Stash => matches!(field, Field::Author | Field::Date),
-                    History::Branches => field == &Field::Date,
-                    History::Reflog
-                    | History::RangeDiff
-                    | History::Grep
-                    | History::GithubSearch => false,
-                })
+        match action {
+            Action::Toggle(field) => {
+                if app.log_format.shows(field) || app.ensure_blame() {
+                    app.log_format.toggle(field);
+                    app.search_match = None;
+                }
             }
-            _ => None,
-        };
-        if let Some(field) = field {
-            if app.log_format.shows(field) || app.ensure_blame() {
-                app.log_format.toggle(field);
-                app.search_match = None;
-            }
-            return;
-        }
-        match key.code {
-            KeyCode::Tab => app.switch_mode(),
-            KeyCode::Enter if app.mode == Mode::Log => app.open_log_row(),
-            KeyCode::Backspace if app.mode == Mode::Log && app.history == History::Blame => {
-                app.blame_back()
-            }
-            KeyCode::Char(c @ ('T' | 'M' | 'z' | 'Z')) if app.mode == Mode::Log => app
-                .apply_log_action(match c {
-                    'T' => LogAction::Reset,
-                    'M' => LogAction::Merges,
-                    'z' => LogAction::Fold,
-                    _ => LogAction::FoldAll,
-                }),
-            KeyCode::Char('s') if app.mode == Mode::Show => app.toggle_show_stat(),
-            KeyCode::Char('C') if app.mode == Mode::Show => app.toggle_code_stats(),
-            KeyCode::Char('T') if app.mode == Mode::Show => app.toggle_file_filter(None),
-            KeyCode::Char('B') if blame(app) => app.toggle_attribution(),
-            KeyCode::Char('L') if blame(app) => {
-                app.hide_blame_line_numbers = !app.hide_blame_line_numbers;
-            }
-            KeyCode::Char('+' | '=') if app.mode == Mode::Show => app.adjust_show_context(1),
-            KeyCode::Char('-') if app.mode == Mode::Show => app.adjust_show_context(-1),
-            KeyCode::Char('[') if app.mode == Mode::Show => app.jump_show_file(-1),
-            KeyCode::Char(']') if app.mode == Mode::Show => app.jump_show_file(1),
+            Action::Switch => app.switch_mode(),
+            Action::Open => app.open_log_row(),
+            Action::Merges => app.apply_log_action(LogAction::Merges),
+            Action::FoldAll => app.apply_log_action(LogAction::FoldAll),
+            Action::Fold => app.apply_log_action(LogAction::Fold),
+            Action::ClearFilters if app.mode == Mode::Log => app.apply_log_action(LogAction::Reset),
+            Action::ClearFilters => app.toggle_file_filter(None),
+            Action::Summary => app.toggle_show_stat(),
+            Action::BlameColumns => app.toggle_attribution(),
+            Action::LineNumbers => app.hide_blame_line_numbers = !app.hide_blame_line_numbers,
+            Action::MoreContext => app.adjust_show_context(1),
+            Action::LessContext => app.adjust_show_context(-1),
+            Action::PreviousFile => app.jump_show_file(-1),
+            Action::NextFile => app.jump_show_file(1),
             // Plain arrows act within the view, as horizontal keys do in
             // pagers; Shift-arrows step through history.
-            KeyCode::Left | KeyCode::Right if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                let delta = if key.code == KeyCode::Right { 1 } else { -1 };
+            Action::PreviousEntry | Action::NextEntry => {
+                let delta = if action == Action::NextEntry { 1 } else { -1 };
                 if app.mode == Mode::Show {
                     show_adjacent(app, delta)
                 } else {
                     app.move_adjacent(delta)
                 }
             }
-            KeyCode::Char('S') if app.text_view() => app.toggle_text_wrap(),
-            KeyCode::Left | KeyCode::Right if app.mode == Mode::Show && app.on_summary_path() => {
-                app.move_summary_path(key.code == KeyCode::Right)
+            Action::Wrap => app.toggle_text_wrap(),
+            Action::Left | Action::Right if app.mode == Mode::Show && app.on_summary_path() => {
+                app.move_summary_path(action == Action::Right)
             }
-            KeyCode::Left | KeyCode::Right if app.text_view() => {
-                app.pan_text(key.code == KeyCode::Right)
+            Action::Left | Action::Right if app.text_view() => {
+                app.pan_text(action == Action::Right)
             }
-            _ => pager_key(key.code, app),
+            _ => pager_action(action, app),
         }
     } else if let Event::Mouse(mouse) = event {
         if app.view_menu.is_some() || app.show_link_menu.is_some() || app.command_input.is_some() {
@@ -779,31 +746,26 @@ fn wrapped_blame(app: &App) -> bool {
 }
 
 /// Navigation shared by history, patches, and the range-diff text pager.
-fn pager_key(code: KeyCode, app: &mut App) {
-    match code {
-        KeyCode::Up | KeyCode::Char('k') => app.move_by(-1, 1),
-        KeyCode::Down | KeyCode::Char('j') => app.move_by(1, 1),
-        KeyCode::PageUp | KeyCode::Char('b') if app.mode == Mode::Show => {
+fn pager_action(action: Action, app: &mut App) {
+    match action {
+        Action::Up => app.move_by(-1, 1),
+        Action::Down => app.move_by(1, 1),
+        Action::PageUp if app.mode == Mode::Show => {
             app.scroll_show(-(app.visible_show_rows.max(1) as isize));
         }
-        KeyCode::PageDown | KeyCode::Char(' ') | KeyCode::Char('f') if app.mode == Mode::Show => {
+        Action::PageDown if app.mode == Mode::Show => {
             app.scroll_show(app.visible_show_rows.max(1) as isize);
         }
-        KeyCode::PageUp | KeyCode::Char('b') if blame(app) => {
-            app.move_by(-2, app.blame_wrap.height);
-        }
-        KeyCode::PageDown | KeyCode::Char(' ' | 'f') if blame(app) => {
-            app.move_by(2, app.blame_wrap.height);
-        }
-        KeyCode::PageUp | KeyCode::Char('b') => app.move_by(-2, 20),
-        KeyCode::PageDown | KeyCode::Char(' ' | 'f') => app.move_by(2, 20),
-        KeyCode::Char('g' | '<') | KeyCode::Home => app.top(),
-        KeyCode::Char('G' | '>') | KeyCode::End => app.bottom(),
-        KeyCode::Char('/') => app.begin_search(false),
-        KeyCode::Char('?') => app.begin_search(true),
-        KeyCode::Char('n') => app.repeat_search(false),
-        KeyCode::Char('N') => app.repeat_search(true),
-        KeyCode::Char('h') => app.open_help(),
+        Action::PageUp if blame(app) => app.move_by(-2, app.blame_wrap.height),
+        Action::PageDown if blame(app) => app.move_by(2, app.blame_wrap.height),
+        Action::PageUp => app.move_by(-2, 20),
+        Action::PageDown => app.move_by(2, 20),
+        Action::Top => app.top(),
+        Action::Bottom => app.bottom(),
+        Action::Search => app.begin_search(false),
+        Action::SearchBackward => app.begin_search(true),
+        Action::NextMatch => app.repeat_search(false),
+        Action::PreviousMatch => app.repeat_search(true),
         _ => {}
     }
 }

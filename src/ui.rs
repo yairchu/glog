@@ -1,7 +1,7 @@
 use crate::{
     ansi,
     app::{App, History, LogAction, Mode, ShowScroll, Title},
-    keys::{help_text, HelpPane, HelpView},
+    keys::{self, help_text},
 };
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -397,27 +397,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Paragraph::new(help).style(Style::default().fg(Color::Gray)),
         chunks[2],
     );
-    let help_view = match app.history {
-        History::RangeDiff => HelpView::RangeDiff,
-        History::Grep if app.is_file_list() => HelpView::Files,
-        History::Grep => HelpView::Grep,
-        History::GithubSearch if app.mode == Mode::GithubFile => HelpView::GithubFile,
-        History::GithubSearch => HelpView::GithubSearch,
-        _ if !has_log => HelpView::Detail,
-        History::Log => HelpView::Log,
-        History::Bisect => HelpView::Bisect,
-        History::Reflog => HelpView::Reflog,
-        History::Blame if file_view => HelpView::File,
-        History::Blame => HelpView::Blame,
-        History::Stash => HelpView::Stash,
-        History::Branches => HelpView::Branches,
-    };
     match &app.help {
-        Some(Help::Keys) => draw_help(
-            frame,
-            &help_text(help_view, HelpPane::of(app.mode)),
-            &mut app.help_scroll,
-        ),
+        Some(Help::Keys) => {
+            let (view, pane) = keys::focus(app);
+            draw_help(frame, &help_text(view, pane), &mut app.help_scroll);
+        }
         Some(Help::Command(text)) => draw_help(frame, text, &mut app.help_scroll),
         None => {}
     }
@@ -677,7 +661,7 @@ fn draw_item_menu(frame: &mut Frame, menu: &mut crate::item_actions::Menu) {
         .map(|entry| {
             let label = &entry.label;
             let padding = label_width - Span::raw(label).width() + 2;
-            let key = entry.action().map(|action| action.key_label());
+            let key = entry.action().map(|item| keys::label(item.action));
             let key = format!("{:>5}", key.unwrap_or_default());
             ListItem::new(Line::from(vec![
                 Span::raw(label.clone()),
@@ -2555,6 +2539,7 @@ mod tests {
     use crate::app::LogLink;
     use crate::git::{Commit, CommitKind};
     use crate::input::handle;
+    use crate::keys::{HelpPane, HelpView};
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{backend::TestBackend, Terminal};
 
@@ -2601,7 +2586,7 @@ mod tests {
                 ("Status", HelpPane::Status),
             ] {
                 let text = help_text(view, pane);
-                for key in [":command", "V"] {
+                for key in [":", "V"] {
                     assert!(
                         text.lines()
                             .any(|line| line.split_whitespace().next() == Some(key)),
@@ -2708,13 +2693,13 @@ mod tests {
                 .collect::<String>()
         };
         let file_help = render(&mut app, &mut terminal);
-        assert!(file_help.contains("show author/date/hash; enable line history"));
-        assert!(file_help.contains("previous / next line"));
-        assert!(file_help.contains("←/→"));
+        assert!(file_help.contains("show author; enable line history"));
+        assert!(file_help.contains("previous line"));
+        assert!(file_help.contains("pan source text left"));
         assert!(file_help.contains("toggle line wrapping"));
         for unavailable in [
             "Enter",
-            "Shift-←/→",
+            "Shift-←",
             "Tab",
             "before this commit",
             "(Show)",
@@ -2725,7 +2710,7 @@ mod tests {
         for field in Field::ATTRIBUTION {
             app.log_format.toggle(field);
             let blame_help = render(&mut app, &mut terminal);
-            assert!(blame_help.contains("previous / next commit chunk"));
+            assert!(blame_help.contains("previous commit chunk"));
             assert!(blame_help.contains("blame the file before this commit"));
             app.log_format.toggle(field);
             assert_eq!(render(&mut app, &mut terminal), file_help);
