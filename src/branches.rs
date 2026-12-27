@@ -109,7 +109,7 @@ pub fn load(args: &[String], open_when_empty: bool) -> Result<Launch, String> {
     let (watch, date) = parse_args(args)?;
     let source = crate::app::WatchSource::Branches(args.to_vec());
     let snapshot = watch.then(|| source.snapshot(None));
-    let tips = local_tips()?;
+    let tips = local_tips(None)?;
     let count: usize = tips.values().map(Vec::len).sum();
     let current = tips.values().flatten().any(|branch| branch.current);
     if !watch && !open_when_empty && (count == 0 || (count == 1 && current)) {
@@ -141,7 +141,7 @@ pub fn load_picker() -> Result<App, String> {
     let source = crate::app::WatchSource::Branches(Vec::new());
     let snapshot = source.snapshot(None);
     Ok(picker(
-        rows(local_tips()?, None)?,
+        rows(local_tips(None)?, None)?,
         true,
         source,
         Some(snapshot),
@@ -173,14 +173,14 @@ fn picker(
 /// Watch sessions keep the picker open even for empty and trivial lists.
 pub fn load_watched(args: &[String]) -> Result<Vec<Commit>, String> {
     let (_, date) = parse_args(args)?;
-    rows(local_tips()?, date)
+    rows(local_tips(None)?, date)
 }
 
 /// The picker's rows without their dates and decorations, enough to find
 /// which bases a branch's Log excludes.
 pub fn load_graph(args: &[String]) -> Result<Vec<Commit>, String> {
     parse_args(args)?;
-    graph_rows(local_tips()?)
+    graph_rows(local_tips(None)?, None, &git::Cancel::default())
 }
 
 /// Locate a blamed commit in the compact graph without adding a node. Hidden
@@ -241,10 +241,12 @@ fn parse_args(args: &[String]) -> Result<(bool, Option<String>), String> {
     Ok((watch, date))
 }
 
-fn local_tips() -> Result<HashMap<String, Vec<Branch>>, String> {
+fn local_tips(
+    repository: Option<&git::Repository>,
+) -> Result<HashMap<String, Vec<Branch>>, String> {
     // Push targets only annotate branches; listing them must not depend on it.
-    let mut push_targets = push_target::load(None).unwrap_or_default();
-    let output = git::read_command()
+    let mut push_targets = push_target::load(repository).unwrap_or_default();
+    let output = git::read_command_at(repository)
         .args([
             "for-each-ref",
             "--sort=refname",
@@ -336,7 +338,7 @@ fn tracking_namespaces<'a>(refs: impl Iterator<Item = &'a str>) -> Vec<&'a str> 
 }
 
 fn rows(tips: HashMap<String, Vec<Branch>>, date: Option<String>) -> Result<Vec<Commit>, String> {
-    let mut rows = graph_rows(tips)?;
+    let mut rows = graph_rows(tips, None, &git::Cancel::default())?;
     let date = date
         .map(Ok)
         .unwrap_or_else(|| git::configured_log_date("format-local:%Y-%m-%d %H:%M"))?;
@@ -344,9 +346,13 @@ fn rows(tips: HashMap<String, Vec<Branch>>, date: Option<String>) -> Result<Vec<
     Ok(rows)
 }
 
-fn graph_rows(mut tips: HashMap<String, Vec<Branch>>) -> Result<Vec<Commit>, String> {
-    let remote_ref = origin_default_ref();
-    let remote = remote_default(remote_ref.as_deref());
+fn graph_rows(
+    mut tips: HashMap<String, Vec<Branch>>,
+    repository: Option<&git::Repository>,
+    cancel: &git::Cancel,
+) -> Result<Vec<Commit>, String> {
+    let remote_ref = origin_default_ref(repository);
+    let remote = remote_default(remote_ref.as_deref(), repository);
     let primary_name = remote_ref
         .as_deref()
         .and_then(|reference| reference.strip_prefix("refs/remotes/"))
@@ -362,7 +368,7 @@ fn graph_rows(mut tips: HashMap<String, Vec<Branch>>) -> Result<Vec<Commit>, Str
             push: None,
         });
     }
-    compact_tips(tips, primary.as_deref())
+    compact_tips(tips, primary.as_deref(), repository, cancel)
 }
 
 /// Compact selected revisions and their shared ancestors using the branch graph.
@@ -378,9 +384,11 @@ pub(crate) fn selected_graph(
 fn compact_tips(
     tips: HashMap<String, Vec<Branch>>,
     primary: Option<&str>,
+    repository: Option<&git::Repository>,
+    cancel: &git::Cancel,
 ) -> Result<Vec<Commit>, String> {
     compact(
-        &read_ancestry(
+        &read_ancestry_at(
             tips.keys()
                 .cloned()
                 .chain(tips.values().flatten().filter_map(|branch| {
@@ -390,6 +398,8 @@ fn compact_tips(
                         .map(|remote| remote.hash.clone())
                 }))
                 .collect(),
+            repository,
+            cancel,
         )?,
         tips,
         primary,
@@ -430,8 +440,8 @@ fn read_ancestry_at(
     }
 }
 
-fn origin_default_ref() -> Option<String> {
-    git::read_command()
+fn origin_default_ref(repository: Option<&git::Repository>) -> Option<String> {
+    git::read_command_at(repository)
         .args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
         .output()
         .ok()
@@ -443,11 +453,14 @@ fn origin_default_ref() -> Option<String> {
 
 /// Origin's default branch, such as `origin/main`, if it was fetched.
 pub(crate) fn default_remote_branch() -> Option<String> {
-    remote_default(origin_default_ref().as_deref()).map(|(name, _)| name)
+    remote_default(origin_default_ref(None).as_deref(), None).map(|(name, _)| name)
 }
 
 /// Read only the stored tracking refs; never fetch to populate the graph.
-fn remote_default(symbolic: Option<&str>) -> Option<(String, String)> {
+fn remote_default(
+    symbolic: Option<&str>,
+    repository: Option<&git::Repository>,
+) -> Option<(String, String)> {
     let mut candidates = vec![
         "refs/remotes/origin/main".to_owned(),
         "refs/remotes/origin/master".to_owned(),
@@ -455,7 +468,7 @@ fn remote_default(symbolic: Option<&str>) -> Option<(String, String)> {
     if let Some(reference) = symbolic {
         candidates.insert(0, reference.to_owned());
     }
-    let output = git::read_command()
+    let output = git::read_command_at(repository)
         .args([
             "for-each-ref",
             "--format=%(refname)%00\

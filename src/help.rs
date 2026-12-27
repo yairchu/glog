@@ -797,7 +797,9 @@ const BRANCH_RANGE_DIFF: &str =
     "In Branches, r or the Range-diff button compares the selected branch with the
 remote branch git push sends it to, using its remote-tracking ref.
 Both series require a single resolved branching point. The remote range is
-resolved with its tip replacing the local branch; no fetch is performed.";
+resolved with its tip replacing the local branch; no fetch is performed.
+In Log, the . menu offers it at a branch's tip and where the branch leaves the
+history.";
 
 const SHOW: &str = "Show opens HEAD or the specified commit, with history available via Tab.
 Breaking-change markers, section headings, and footer labels are emphasized.

@@ -3252,6 +3252,21 @@ impl App {
         Some(item)
     }
 
+    /// The branches at the selected commit of Log, or leaving there, that
+    /// diverged from where they are pushed.
+    pub(crate) fn log_diverged(&self) -> Vec<crate::branches::Branch> {
+        let Some(commit) = self.commits.get(self.selected).filter(|commit| {
+            commit.kind == CommitKind::Revision
+                && !(commit.decorations.is_empty() && commit.forks.is_empty())
+        }) else {
+            return Vec::new();
+        };
+        let forks: Vec<_> = (commit.forks.iter())
+            .map(|fork| fork.refname.as_str())
+            .collect();
+        crate::branches::remote_diff::diverged(&commit.hash, &forks, self.repository.as_ref())
+    }
+
     /// Select the commit at a screen position in Log, without acting on it.
     pub(crate) fn select_log_row_at(&mut self, row: u16) -> bool {
         let selected = row
@@ -4903,6 +4918,19 @@ impl App {
 
     /// Compare a branch at the selected node with where it is pushed.
     pub(crate) fn request_range_diff_of(&mut self, branch: &crate::branches::Branch) {
+        if self.history != History::Branches {
+            let repository = self.repository.clone();
+            match repository.map_or_else(git::Repository::main, Ok) {
+                Ok(repository) => {
+                    self.pending_branch_diff = Some(
+                        crate::branches::remote_diff::start_unresolved(branch.clone(), repository),
+                    );
+                    self.status = Some("Loading range-diff… Esc cancels".into());
+                }
+                Err(error) => self.status = Some(error),
+            }
+            return;
+        }
         // Watching may have updated the branch since it was offered.
         let node = self.commits.get(self.selected).and_then(Commit::branch);
         let Some(branch) = node
@@ -4945,6 +4973,10 @@ impl App {
 
     pub fn poll_branch_diff(&mut self) -> bool {
         use std::sync::mpsc::TryRecvError;
+        // The commit opened meanwhile must not be replaced.
+        if self.mode != Mode::Log {
+            return self.cancel_branch_diff();
+        }
         let Some(pending) = &self.pending_branch_diff else {
             return false;
         };

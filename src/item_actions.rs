@@ -129,7 +129,10 @@ enum Run {
     /// Compare a branch with where it is pushed.
     RangeDiff(Branch),
     Copy(String),
-    Submenu(Vec<Entry>),
+    Submenu {
+        title: String,
+        entries: Vec<Entry>,
+    },
 }
 
 #[derive(Clone)]
@@ -143,7 +146,9 @@ impl Entry {
     pub fn action(&self) -> Option<&'static Action> {
         match self.run {
             Run::Action(action) => Some(action),
-            Run::Fork(_) | Run::Fixup | Run::RangeDiff(_) | Run::Copy(_) | Run::Submenu(_) => None,
+            Run::Fork(_) | Run::Fixup | Run::RangeDiff(_) | Run::Copy(_) | Run::Submenu { .. } => {
+                None
+            }
         }
     }
 }
@@ -151,6 +156,7 @@ impl Entry {
 /// The open menu of the selected row's actions.
 pub(crate) struct Menu {
     item: Item,
+    title: String,
     pub entries: Vec<Entry>,
     pub selected: usize,
     /// Where the row was clicked, to open the menu there.
@@ -163,7 +169,7 @@ pub(crate) struct Menu {
 
 impl Menu {
     pub fn title(&self) -> &str {
-        &self.item.title
+        &self.title
     }
 
     pub fn move_by(&mut self, delta: isize) {
@@ -189,7 +195,7 @@ impl Menu {
     pub fn entry_for(&self, key: KeyCode) -> Option<Entry> {
         fn find(entries: &[Entry], key: KeyCode) -> Option<&Entry> {
             entries.iter().find_map(|entry| match &entry.run {
-                Run::Submenu(entries) => find(entries, key),
+                Run::Submenu { entries, .. } => find(entries, key),
                 _ => entry
                     .action()
                     .is_some_and(|action| action.key == key)
@@ -205,6 +211,81 @@ impl Menu {
     }
 }
 
+/// What can be done with each branch at a commit of Log or leaving there. When
+/// there are several, each has a submenu, which also takes over copying its
+/// name.
+fn branch_entries(item: &mut Item) -> Vec<Entry> {
+    struct Group {
+        name: String,
+        refname: String,
+        fork: Option<git::Fork>,
+        diverged: Option<Branch>,
+    }
+    let mut groups: Vec<_> = item
+        .forks
+        .iter()
+        .map(|fork| Group {
+            name: fork.name.clone(),
+            refname: fork.refname.clone(),
+            fork: Some(fork.clone()),
+            diverged: None,
+        })
+        .collect();
+    // In Branches, these belong to the action comparing them.
+    if item.branch.is_none() {
+        for branch in &item.diverged {
+            let refname = branch.refname();
+            match groups.iter_mut().find(|group| group.refname == refname) {
+                Some(group) => group.diverged = Some(branch.clone()),
+                None => groups.push(Group {
+                    name: branch.name.clone(),
+                    refname,
+                    fork: None,
+                    diverged: Some(branch.clone()),
+                }),
+            }
+        }
+    }
+    let several = groups.len() > 1;
+    let mut entries = Vec::new();
+    for group in groups {
+        let mut actions = Vec::new();
+        if let Some(fork) = group.fork {
+            actions.push(Entry {
+                label: if several {
+                    "Log".into()
+                } else {
+                    format!("Log of {}", group.name)
+                },
+                run: Run::Fork(fork),
+            });
+        }
+        if let Some(branch) = group.diverged {
+            actions.extend(range_diff_label(&branch).map(|label| Entry {
+                label,
+                run: Run::RangeDiff(branch),
+            }));
+        }
+        if several {
+            item.texts.retain(|(_, text)| *text != group.name);
+            actions.push(Entry {
+                label: "Copy name".into(),
+                run: Run::Copy(group.name.clone()),
+            });
+            entries.push(Entry {
+                label: format!("{}…", group.name),
+                run: Run::Submenu {
+                    title: group.name,
+                    entries: actions,
+                },
+            });
+        } else {
+            entries.append(&mut actions);
+        }
+    }
+    entries
+}
+
 fn range_diff_label(branch: &Branch) -> Option<String> {
     Some(format!("Range-diff with {}", branch.remote_name()?))
 }
@@ -213,9 +294,12 @@ fn range_diff_label(branch: &Branch) -> Option<String> {
 pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
     app.cancel_editor_diagnosis();
     app.cancel_message_link();
-    let Some(item) = Item::selected(app) else {
+    let Some(mut item) = Item::selected(app) else {
         return;
     };
+    if app.mode == Mode::Log && app.history == History::Log {
+        item.diverged = app.log_diverged();
+    }
     let mut entries: Vec<_> = of(app)
         .iter()
         .filter_map(|action| {
@@ -240,14 +324,13 @@ pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
         entries.splice(position + 1..position + 1, others);
     }
     // Below what Enter does, as these have no keys of their own.
-    let links = item.forks.iter().map(|fork| Entry {
-        label: format!("Log of {}", fork.name),
-        run: Run::Fork(fork.clone()),
-    });
-    let links = links.chain(item.fixup.iter().map(|(_, hash)| Entry {
-        label: format!("Go to target {hash}"),
-        run: Run::Fixup,
-    }));
+    let links = branch_entries(&mut item);
+    let links = links
+        .into_iter()
+        .chain(item.fixup.iter().map(|(_, hash)| Entry {
+            label: format!("Go to target {hash}"),
+            run: Run::Fixup,
+        }));
     let position = entries.len().min(1);
     entries.splice(position..position, links);
     // Keep the menu short by gathering what can be copied, if there is a
@@ -262,7 +345,10 @@ pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
     if copies.len() > 1 {
         entries.push(Entry {
             label: "Copy…".into(),
-            run: Run::Submenu(copies),
+            run: Run::Submenu {
+                title: item.title.clone(),
+                entries: copies,
+            },
         });
     } else {
         entries.append(&mut copies);
@@ -272,6 +358,7 @@ pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
         return;
     }
     app.item_menu = Some(Menu {
+        title: item.title.clone(),
         item,
         entries,
         selected: 0,
@@ -303,8 +390,9 @@ pub(crate) fn choose(app: &mut App, entry: Entry) {
         }
         Run::RangeDiff(branch) => app.request_range_diff_of(&branch),
         Run::Copy(text) => app.pending_copy = Some(text),
-        Run::Submenu(entries) => {
+        Run::Submenu { title, entries } => {
             app.item_menu = Some(Menu {
+                title,
                 item: menu.item.clone(),
                 entries,
                 selected: 0,

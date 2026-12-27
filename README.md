@@ -104,7 +104,8 @@ rebased or cherry-picked changes without counting shared ancestry.
 
 Press `r` or click **Range-diff with origin/…** to compare a branch with its
 stored remote counterpart. Each side uses its own resolved branching point;
-Escape or Backspace returns to Branches.
+Escape or Backspace returns to Branches. In Log, the `.` menu offers it at a
+branch's tip and where the branch leaves the history.
 
 Press `.` or right-click a branch for a menu of its actions. Press `y` to copy
 its name.

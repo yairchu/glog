@@ -218,6 +218,54 @@ pub(crate) fn start(
     }))
 }
 
+/// Compare a branch given without the graph that Branches resolves it in.
+pub(crate) fn start_unresolved(
+    branch: Branch,
+    repository: Repository,
+) -> git::BackgroundRead<Result<Loaded, String>> {
+    git::BackgroundRead::start(move |cancel| {
+        let tips = super::local_tips(Some(&repository))?;
+        let rows = super::graph_rows(tips, Some(&repository), cancel)?;
+        let (node, branch) = rows
+            .iter()
+            .find_map(|row| {
+                let mut branches = row.branch()?.branches.iter();
+                Some((row, branches.find(|other| other.same_ref(&branch))?))
+            })
+            .ok_or_else(|| format!("Branch {} no longer exists", branch.name))?;
+        Request::new(node, branch, &rows)?.load(&repository, cancel)
+    })
+}
+
+/// The local branches at a commit, and those among `refnames`, which diverged
+/// from where they are pushed. Comparing them may still find that they have
+/// no single branching point, which takes reading the whole graph.
+pub(crate) fn diverged(
+    hash: &str,
+    refnames: &[&str],
+    repository: Option<&Repository>,
+) -> Vec<Branch> {
+    let mut branches: Vec<_> = super::local_tips(repository)
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|(tip, branches)| {
+            branches
+                .into_iter()
+                .map(move |branch| (tip.clone(), branch))
+        })
+        .filter(|(tip, branch)| tip == hash || refnames.contains(&branch.refname().as_str()))
+        .filter(|(tip, branch)| {
+            branch.counterpart.as_ref().is_some_and(|remote| {
+                let base = super::merge_base(&[], &[tip, &remote.hash], repository);
+                base.is_some_and(|base| base != *tip && base != remote.hash)
+            })
+        })
+        .map(|(_, branch)| branch)
+        .collect();
+    branches.sort_by(|a, b| (!a.current, &a.name).cmp(&(!b.current, &b.name)));
+    branches
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
