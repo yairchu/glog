@@ -1963,6 +1963,8 @@ impl View {
             if already_focused {
                 self.toggle_fold(node);
                 self.rebuild();
+                // The row's path may have changed, along with what was chosen in it.
+                self.path_cursor = crate::path_groups::Cursor::default();
             }
             return false;
         }
@@ -3458,6 +3460,32 @@ mod tests {
             2,
             "restoring sibling findings splits the targets again"
         );
+    }
+
+    #[test]
+    fn a_folder_folded_by_clicking_stays_selected() {
+        let directory = TestDirectory::new();
+        let mut view = View::parse(
+            git::Repository::checked_out(directory.path().to_owned()),
+            vec![Source::Worktree],
+            b"src/deep/a.rs\0\x31\0needle\nsrc/deep/a.rs\0\x32\0needle\nsrc/deep/b.rs\0\x31\0needle\nsrc/c.rs\0\x31\0needle\n",
+        )
+        .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        // The first click selects the folder, and the second one folds it.
+        for _ in 0..2 {
+            terminal
+                .draw(|frame| view.draw(frame, frame.area(), None, None))
+                .unwrap();
+            let (button, _) = *(view.fold_buttons.iter())
+                .find(|(_, node)| {
+                    matches!(&view.nodes[*node].kind, Kind::Directory(path) if path == "src/deep")
+                })
+                .unwrap();
+            view.click(button.x, button.y);
+            assert_eq!(view.item().unwrap().title, "src/deep/");
+        }
+        assert!(!has_hit(&view, 0));
     }
 
     #[test]
