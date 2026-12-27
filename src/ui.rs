@@ -1,7 +1,8 @@
 use crate::{
     ansi,
     app::{App, History, LogAction, Mode, ShowScroll, Title},
-    keys::{self, help_text},
+    keys::{self, Action, Keymap},
+    log_format::Field,
 };
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -198,7 +199,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     match app.mode {
         Mode::Status => {
             if let Some(view) = &mut app.status_view {
-                view.draw_with_images(frame, chunks[1], &mut app.images);
+                view.draw_with_images(frame, chunks[1], &mut app.images, &app.keys);
             }
         }
         Mode::Grep | Mode::RangeDiff | Mode::GithubFile => {
@@ -207,6 +208,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 .filter(|(mode, _)| *mode == app.mode)
                 .map(|(_, index)| index);
             let search = app.search.clone();
+            if let Some(view) = &mut app.grep_view {
+                view.clear_button = app.keys.button(Action::ClearFilters, "all");
+            }
             if let Some(view) = app.pager_view() {
                 view.draw(frame, chunks[1], search.as_ref(), current);
             }
@@ -283,110 +287,55 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 .or_else(|| app.status.clone())
         })
         .flatten();
-    let mut help = if app.mode == Mode::Status {
-        status_error.clone().unwrap_or_else(|| {
-            let pan = if app.status_view.as_ref().is_some_and(|view| view.can_pan()) {
-                "  ←/→ pan"
-            } else {
-                ""
-            };
-            let log = if app.status_escape_goes_back() {
-                "Tab Log"
-            } else {
-                "Tab/Esc Log"
-            };
-            format!("↑/k ↓/j  . actions  e edit  Enter show/fold  s summary  U stats unit  C code stats  Shift-←/→ commit{pan}  {log}  Ctrl-L redraw · WATCH")
-        })
-    } else if let Some(message) = app.message() {
-        message.to_owned()
-    } else if app.mode == Mode::GithubFile {
-        "↑/k ↓/j  e GitHub  :number line  / ? search".to_owned()
-    } else if app.mode == Mode::Grep && app.history == History::GithubSearch {
-        "←/→ path/pan  Enter file/fold  e GitHub  z fold  Z fold all  t hide extension  T reset  / ? search".to_owned()
-    } else if app.mode == Mode::Grep && app.is_file_list() {
-        "←/→ pan  Enter open/fold  . actions  B blame  H history  e edit  z fold  / ? search"
-            .to_owned()
-    } else if app.mode == Mode::Grep {
-        "←/→ path/pan  Enter open/fold  . actions  B blame  z fold  Z fold all  t hide extension  T reset  / ? search"
-            .to_owned()
-    } else if app.mode == Mode::RangeDiff {
-        "↑/k ↓/j  Shift-←/→ commit  Enter/click show  . actions  z fold  Z fold all  / ? search"
-            .to_owned()
-    } else if app.history == History::Branches {
-        let remote = if app.selected_branch_for_diff().is_ok() {
-            "  r remote range-diff"
-        } else {
-            ""
-        };
-        format!("↑/k ↓/j  Enter/click branch log{remote}  . actions  e PR  d date  / ? search")
-    } else if app.mode == Mode::Log && app.history == History::Bisect {
-        "↑/k ↓/j select  ←/→ gap  Shift-←/→ commit  Enter show/expand  z expand/fold  / ? search"
-            .to_owned()
-    } else if app.mode == Mode::Log && app.history == History::Reflog {
-        "↑/k ↓/j  Shift-←/→ entry  Enter show  z fold  / ? search".to_owned()
-    } else if app.mode == Mode::Log && app.history == History::Stash {
-        "↑/k ↓/j  Shift-←/→ stash  Enter show  a author  d date  / ? search".to_owned()
-    } else if app.mode == Mode::Log && file_view {
-        "↑/k ↓/j  ←/→ pan  S wrap  L numbers  :number line  . actions  B blame  a author  d date  x hash  / ? search"
-            .to_owned()
-    } else if app.mode == Mode::Log && app.history == History::Blame {
-        "↑/k ↓/j  ←/→ pan  S wrap  L numbers  :number line  Shift-←/→ chunk  Enter show  . actions  p blame parent  a author  d date  x hash  / ? search"
-            .to_owned()
-    } else if app.mode == Mode::Log {
-        // Keep the hint short by omitting the row format toggles (x hash,
-        // s subject); the help screen lists every key.
-        "↑/k ↓/j  Shift-←/→ commit  Enter show  . actions  t hide type  z fold merge  Z fold all  a author  d date  r refs  / ? search".to_owned()
-    } else if !has_log {
-        "↑/k ↓/j  ←/→ pan  S wrap  [/ ] file  . actions  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
-            .to_owned()
-    } else if app.history == History::Stash {
-        "↑/k ↓/j  Shift-←/→ stash  ←/→ pan  S wrap  [/ ] file  . actions  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  Tab Stash  / ? search"
-            .to_owned()
+    let busy = if app.mode == Mode::Status {
+        status_error
     } else {
-        "↑/k ↓/j  Shift-←/→ commit  ←/→ pan  S wrap  [/ ] file  . actions  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
-            .to_owned()
+        app.message().map(str::to_owned)
     };
-    if app.show_link_menu.is_some() {
-        help = "↑/k ↓/j choose  Enter open  Esc cancel".into();
+    let mut help = if app.show_link_menu.is_some() {
+        hints(
+            app,
+            &[
+                (MOVE, "choose"),
+                (&[], "Enter open"),
+                (&[Action::Cancel], "cancel"),
+            ],
+        )
     } else if app.item_menu.is_some() {
-        help = "↑/k ↓/j choose  Enter or the listed key acts  Esc cancel".into();
+        hints(
+            app,
+            &[
+                (MOVE, "choose"),
+                (&[], "Enter or the listed key acts"),
+                (&[Action::Cancel], "cancel"),
+            ],
+        )
     } else if app.view_menu.is_some() {
-        help = "↑/k ↓/j choose  Enter switch  Esc cancel".into();
+        hints(
+            app,
+            &[
+                (MOVE, "choose"),
+                (&[], "Enter switch"),
+                (&[Action::Cancel], "cancel"),
+            ],
+        )
     } else if app.help.is_some() {
-        help = "Help: ↑/k ↓/j scroll  Space/b page  Home/End  wheel scroll  Esc/h/q close".into();
-    } else if status_error.is_none() && app.message().is_none() {
-        if app.mode == Mode::Show
-            && app
-                .show_rows
-                .get(app.show_cursor)
-                .is_some_and(|row| row.message_entry(&app.show_links).is_some())
-        {
-            help = format!("Enter open link  {help}");
-        }
-        let back = if app.mode == Mode::Show && app.has_log_view() && !app.has_show_reference_back()
-        {
-            if app.has_reference_back() {
-                "  Esc back  Backspace return"
-            } else {
-                "  Esc back"
-            }
-        } else if app.mode == Mode::Status && app.has_reference_back() {
-            if app.status_escape_goes_back() {
-                "  Esc/Backspace back"
-            } else {
-                "  Backspace back"
-            }
-        } else if app.has_reference_back()
-            || (app.history == History::Blame && app.has_blame_back())
-        {
-            "  Esc/Backspace back"
-        } else if app.views.in_command() && app.mode != Mode::Status {
-            "  Esc back"
-        } else {
-            ""
-        };
-        help = format!("V views  h help  q quit{back}  : command  {help}");
-    }
+        let keys = hints(
+            app,
+            &[
+                (MOVE, "scroll"),
+                (PAGE, "page"),
+                (&[], "Home/End"),
+                (&[], "wheel scroll"),
+                (&[Action::Cancel, Action::Help, Action::Quit], "close"),
+            ],
+        );
+        format!("Help: {keys}")
+    } else if let Some(message) = busy {
+        message
+    } else {
+        view_hints(app, has_log, file_view)
+    };
     if let Some(hint) = app.keyboard_layout_hint {
         help = format!(
             "Unrecognized key ‘{}’ — check your keyboard layout",
@@ -400,7 +349,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     match &app.help {
         Some(Help::Keys) => {
             let (view, pane) = keys::focus(app);
-            draw_help(frame, &help_text(view, pane), &mut app.help_scroll);
+            let text = app.keys.help_text(view, pane);
+            draw_help(frame, &text, &mut app.help_scroll);
         }
         Some(Help::Command(text)) => draw_help(frame, text, &mut app.help_scroll),
         None => {}
@@ -424,7 +374,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         let width = items.iter().map(ListItem::width).max().unwrap_or(0) + 4;
         draw_choice_menu(frame, " Open link ", items, width.max(16), menu.selected);
     } else if let Some(menu) = &mut app.item_menu {
-        draw_item_menu(frame, menu);
+        draw_item_menu(frame, menu, &app.keys);
     } else if let Some(selected) = app.view_menu {
         draw_view_menu(frame, app, selected);
     }
@@ -646,7 +596,7 @@ fn fit_trail(trail: &[&str], width: usize) -> String {
     crate::log_format::truncate(&shortened, width)
 }
 
-fn draw_item_menu(frame: &mut Frame, menu: &mut crate::item_actions::Menu) {
+fn draw_item_menu(frame: &mut Frame, menu: &mut crate::item_actions::Menu, keys: &Keymap) {
     // Borders, the highlight symbol, and a trailing space.
     const CHROME: usize = 5;
     let label_width = menu
@@ -661,7 +611,7 @@ fn draw_item_menu(frame: &mut Frame, menu: &mut crate::item_actions::Menu) {
         .map(|entry| {
             let label = &entry.label;
             let padding = label_width - Span::raw(label).width() + 2;
-            let key = entry.action().map(|item| keys::label(item.action));
+            let key = entry.action().map(|item| keys.hint(&[item.action]));
             let key = format!("{:>5}", key.unwrap_or_default());
             ListItem::new(Line::from(vec![
                 Span::raw(label.clone()),
@@ -741,6 +691,244 @@ fn draw_choice_menu_at(
         &mut state,
     );
     (inner, state.offset())
+}
+
+fn fold_label(app: &App, index: usize) -> String {
+    let mut label = app.log_folds.label(index);
+    if let Some(next) = app.log_folds.next_fold(index) {
+        let key = app.keys.hint(&[Action::Fold]);
+        if !key.is_empty() {
+            label.push_str(&format!(" · {key}: {next}"));
+        }
+    }
+    label
+}
+
+/// Actions and what to say of their keys, or without actions, the hint itself.
+type Hint = (&'static [Action], &'static str);
+
+const MOVE: &[Action] = &[Action::Up, Action::Down];
+const PAGE: &[Action] = &[Action::PageDown, Action::PageUp];
+const SIDEWAYS: &[Action] = &[Action::Left, Action::Right];
+const ENTRIES: &[Action] = &[Action::PreviousEntry, Action::NextEntry];
+const FILES: &[Action] = &[Action::PreviousFile, Action::NextFile];
+const AUTHOR: Hint = (&[Action::Toggle(Field::Author)], "author");
+const DATE: Hint = (&[Action::Toggle(Field::Date)], "date");
+const HASH: Hint = (&[Action::Toggle(Field::Hash)], "hash");
+const SEARCH: Hint = (&[Action::Search, Action::SearchBackward], "search");
+const LINE_NUMBER: Hint = (&[Action::Command], "line number");
+const ACTIONS: Hint = (&[Action::Menu], "actions");
+const CLEAR_FILTERS: Hint = (&[Action::ClearFilters], "reset");
+
+fn hints(app: &App, hints: &[Hint]) -> String {
+    hints
+        .iter()
+        .filter_map(|&(actions, text)| {
+            if actions.is_empty() {
+                return Some(text.to_owned());
+            }
+            // Actions can be left without keys.
+            let keys = app.keys.hint(actions);
+            (!keys.is_empty()).then(|| format!("{keys} {text}").trim_end().to_owned())
+        })
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
+/// The keys to remember in the current view, most important first, as narrow
+/// terminals cut the line short. The help screen lists every key.
+fn view_hints(app: &App, has_log: bool, file_view: bool) -> String {
+    let mut line: Vec<Hint> = vec![
+        (&[Action::ViewMenu], "views"),
+        (&[Action::Help], "help"),
+        (&[Action::Quit], "quit"),
+    ];
+    const BOTH: Hint = (&[Action::Cancel, Action::Back], "back");
+    const ESCAPE: Hint = (&[Action::Cancel], "back");
+    if app.mode == Mode::Show && app.has_log_view() && !app.has_show_reference_back() {
+        line.push(ESCAPE);
+        if app.has_reference_back() {
+            line.push((&[Action::Back], "return"));
+        }
+    } else if app.mode == Mode::Status && app.has_reference_back() {
+        line.push(if app.status_escape_goes_back() {
+            BOTH
+        } else {
+            (&[Action::Back], "back")
+        });
+    } else if app.has_reference_back() || (app.history == History::Blame && app.has_blame_back()) {
+        line.push(BOTH);
+    } else if app.views.in_command() && app.mode != Mode::Status {
+        line.push(ESCAPE);
+    }
+    line.push((&[Action::Command], "command"));
+    if app.mode == Mode::Show
+        && app
+            .show_rows
+            .get(app.show_cursor)
+            .is_some_and(|row| row.message_entry(&app.show_links).is_some())
+    {
+        line.push((&[Action::Open], "open link"));
+    }
+    match app.mode {
+        Mode::Status => {
+            line.extend_from_slice(&[
+                (MOVE, ""),
+                ACTIONS,
+                (&[Action::Edit], "edit"),
+                (&[Action::Open], "show/fold"),
+                (&[Action::Summary], "summary"),
+                (&[Action::StatUnit], "stats unit"),
+                (&[Action::CodeStats], "code stats"),
+                (ENTRIES, "commit"),
+            ]);
+            if app.status_view.as_ref().is_some_and(|view| view.can_pan()) {
+                line.push((SIDEWAYS, "pan"));
+            }
+            line.push(if app.status_escape_goes_back() {
+                (&[Action::Switch], "Log")
+            } else {
+                (&[Action::Switch, Action::Cancel], "Log")
+            });
+            line.push((&[Action::Redraw], "redraw"));
+            line.push((&[], "· WATCH"));
+        }
+        Mode::GithubFile => {
+            line.extend_from_slice(&[(MOVE, ""), (&[Action::Edit], "GitHub"), LINE_NUMBER, SEARCH])
+        }
+        Mode::Grep if app.history == History::GithubSearch => line.extend_from_slice(&[
+            (SIDEWAYS, "path/pan"),
+            (&[Action::Open], "file/fold"),
+            (&[Action::Edit], "GitHub"),
+            (&[Action::Fold], "fold"),
+            (&[Action::FoldAll], "fold all"),
+            (&[Action::Hide], "hide extension"),
+            CLEAR_FILTERS,
+            SEARCH,
+        ]),
+        Mode::Grep if app.is_file_list() => line.extend_from_slice(&[
+            (SIDEWAYS, "pan"),
+            (&[Action::Open], "open/fold"),
+            ACTIONS,
+            (&[Action::Blame], "blame"),
+            (&[Action::FileHistory], "history"),
+            (&[Action::Edit], "edit"),
+            (&[Action::Fold], "fold"),
+            SEARCH,
+        ]),
+        Mode::Grep => line.extend_from_slice(&[
+            (SIDEWAYS, "path/pan"),
+            (&[Action::Open], "open/fold"),
+            ACTIONS,
+            (&[Action::Blame], "blame"),
+            (&[Action::Fold], "fold"),
+            (&[Action::FoldAll], "fold all"),
+            (&[Action::Hide], "hide extension"),
+            CLEAR_FILTERS,
+            SEARCH,
+        ]),
+        Mode::RangeDiff => line.extend_from_slice(&[
+            (MOVE, ""),
+            (ENTRIES, "commit"),
+            (&[Action::Open], "or click show"),
+            ACTIONS,
+            (&[Action::Fold], "fold"),
+            (&[Action::FoldAll], "fold all"),
+            SEARCH,
+        ]),
+        Mode::Log | Mode::Show if app.history == History::Branches => {
+            line.extend_from_slice(&[(MOVE, ""), (&[Action::Open], "or click branch log")]);
+            if app.selected_branch_for_diff().is_ok() {
+                line.push((&[Action::RemoteDiff], "remote range-diff"));
+            }
+            line.extend_from_slice(&[ACTIONS, (&[Action::Edit], "PR"), DATE, SEARCH]);
+        }
+        Mode::Log => {
+            line.push((
+                MOVE,
+                if app.history == History::Bisect {
+                    "select"
+                } else {
+                    ""
+                },
+            ));
+            match app.history {
+                History::Bisect => line.extend_from_slice(&[
+                    (SIDEWAYS, "gap"),
+                    (ENTRIES, "commit"),
+                    (&[Action::Open], "show/expand"),
+                    (&[Action::Fold], "expand/fold"),
+                ]),
+                History::Reflog => line.extend_from_slice(&[
+                    (ENTRIES, "entry"),
+                    (&[Action::Open], "show"),
+                    (&[Action::Fold], "fold"),
+                ]),
+                History::Stash => line.extend_from_slice(&[
+                    (ENTRIES, "stash"),
+                    (&[Action::Open], "show"),
+                    AUTHOR,
+                    DATE,
+                ]),
+                History::Blame => {
+                    line.extend_from_slice(&[
+                        (SIDEWAYS, "pan"),
+                        (&[Action::Wrap], "wrap"),
+                        (&[Action::LineNumbers], "numbers"),
+                        LINE_NUMBER,
+                    ]);
+                    if file_view {
+                        line.extend_from_slice(&[ACTIONS, (&[Action::BlameColumns], "blame")]);
+                    } else {
+                        line.extend_from_slice(&[
+                            (ENTRIES, "chunk"),
+                            (&[Action::Open], "show"),
+                            ACTIONS,
+                            (&[Action::BlameParent], "blame parent"),
+                        ]);
+                    }
+                    line.extend_from_slice(&[AUTHOR, DATE, HASH]);
+                }
+                // Keep the hint short by omitting the hash and subject toggles.
+                _ => line.extend_from_slice(&[
+                    (ENTRIES, "commit"),
+                    (&[Action::Open], "show"),
+                    ACTIONS,
+                    (&[Action::Hide], "hide type"),
+                    (&[Action::Fold], "fold merge"),
+                    (&[Action::FoldAll], "fold all"),
+                    AUTHOR,
+                    DATE,
+                    (&[Action::Toggle(Field::Refs)], "refs"),
+                ]),
+            }
+            line.push(SEARCH);
+        }
+        Mode::Show => {
+            line.push((MOVE, ""));
+            let stash = app.history == History::Stash;
+            if has_log {
+                line.push((ENTRIES, if stash { "stash" } else { "commit" }));
+            }
+            line.extend_from_slice(&[
+                (SIDEWAYS, "pan"),
+                (&[Action::Wrap], "wrap"),
+                (FILES, "file"),
+                ACTIONS,
+                (&[Action::Blame], "blame"),
+                (&[Action::Edit], "edit"),
+                (&[Action::Open, Action::Fold], "fold"),
+                (&[Action::Hide], "hide type"),
+                CLEAR_FILTERS,
+                (&[Action::Summary], "summary"),
+            ]);
+            if stash && has_log {
+                line.push((&[Action::Switch], "Stash"));
+            }
+            line.push(SEARCH);
+        }
+    }
+    hints(app, &line)
 }
 
 /// The help shown over the current view.
@@ -843,14 +1031,18 @@ fn draw_type_controls(frame: &mut Frame, app: &mut App, area: Rect) {
             LogAction::Reset,
             false,
         ));
-        items.push(("[T show all] ".to_owned(), LogAction::Reset, true));
+        items.push((
+            app.keys.button(Action::ClearFilters, "show all"),
+            LogAction::Reset,
+            true,
+        ));
         for kind in &app.log_folds.hidden_types {
             items.push((format!("[{kind} ×] "), LogAction::Type(kind.clone()), true));
         }
     }
     if let Some(kind) = app.selected_hideable_type() {
         items.push((
-            format!("[t hide {kind}] "),
+            app.keys.button(Action::Hide, &format!("hide {kind}")),
             LogAction::Type(kind.into_owned()),
             true,
         ));
@@ -863,12 +1055,14 @@ fn draw_type_controls(frame: &mut Frame, app: &mut App, area: Rect) {
         })
     {
         items.push((
-            if app.log_folds.hide_merges {
-                "[M show merges] "
-            } else {
-                "[M hide merges] "
-            }
-            .to_owned(),
+            app.keys.button(
+                Action::Merges,
+                if app.log_folds.hide_merges {
+                    "show merges"
+                } else {
+                    "hide merges"
+                },
+            ),
             LogAction::Merges,
             true,
         ));
@@ -1364,7 +1558,10 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     if !(0..app.commits.len()).any(|i| app.log_folds.visible(i)) {
         frame.render_widget(
-            Paragraph::new("All commits hidden. Press T to clear filters."),
+            Paragraph::new(format!(
+                "All commits hidden.{}",
+                app.keys.advice(Action::ClearFilters, "clear filters")
+            )),
             area,
         );
         return;
@@ -1573,7 +1770,7 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
                     line.spans.extend(row.spans);
                     stand_ins = row.stand_ins.shifted(start);
                     line.spans.push(Span::styled(
-                        app.log_folds.label(index),
+                        fold_label(app, index),
                         Style::default().fg(Color::Yellow),
                     ));
                 }
@@ -1639,7 +1836,7 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
             );
             line.spans.extend(metadata.spans);
             line.spans.push(Span::styled(
-                app.log_folds.label(index),
+                fold_label(app, index),
                 Style::default().fg(Color::Yellow),
             ));
             if let Some(query) = &app.search {
@@ -1691,13 +1888,14 @@ fn draw_file_filters(
     counts: std::collections::BTreeMap<crate::file_filters::Category, usize>,
 ) {
     let label = if app.code_stats && app.counting_code() {
-        "[C code stats…] "
+        "code stats…"
     } else if app.code_stats {
-        "[C code stats] "
+        "code stats"
     } else {
-        "[C code] "
+        "code"
     };
-    let width = Span::raw(label).width().min(usize::from(area.width)) as u16;
+    let label = app.keys.button(Action::CodeStats, label);
+    let width = Span::raw(&label).width().min(usize::from(area.width)) as u16;
     let button = Rect::new(area.x, area.y, width, area.height.min(1));
     frame.render_widget(
         Paragraph::new(label).style(Style::default().fg(Color::Cyan).bg(dark_gray_background())),
@@ -1706,7 +1904,8 @@ fn draw_file_filters(
     app.code_stats_button = Some(button);
     let area = Rect::new(area.x + width, area.y, area.width - width, area.height);
     let progress = if app.counting_text() { "…" } else { "" };
-    let label = format!("[U {}{progress}] ", app.stat_unit.label());
+    let label = format!("{}{progress}", app.stat_unit.label());
+    let label = app.keys.button(Action::StatUnit, &label);
     let width = Span::raw(&label).width().min(usize::from(area.width)) as u16;
     let button = Rect::new(area.x, area.y, width, area.height.min(1));
     frame.render_widget(
@@ -1717,10 +1916,11 @@ fn draw_file_filters(
     let area = Rect::new(area.x + width, area.y, area.width - width, area.height);
     let hidden = app.hidden_file_count();
     let label = if hidden == 0 {
-        "Files [T all] ".to_owned()
+        "Files".to_owned()
     } else {
-        format!("Files ({hidden} hidden) [T all] ")
+        format!("Files ({hidden} hidden)")
     };
+    let label = format!("{label} {}", app.keys.button(Action::ClearFilters, "all"));
     let mut items = vec![(label, None, false)];
     items.extend(counts.into_iter().map(|(category, count)| {
         let hidden = app.file_filters.hides_category(&category);
@@ -2585,7 +2785,7 @@ mod tests {
                 ("Show", HelpPane::Show),
                 ("Status", HelpPane::Status),
             ] {
-                let text = help_text(view, pane);
+                let text = Keymap::default().help_text(view, pane);
                 for key in [":", "V"] {
                     assert!(
                         text.lines()
@@ -2628,7 +2828,7 @@ mod tests {
         let normalize = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(
             normalize(&contents.join("\n")),
-            normalize(&help_text(HelpView::Log, HelpPane::List))
+            normalize(&app.keys.help_text(HelpView::Log, HelpPane::List))
         );
         assert_eq!(app.selected, 0);
         assert_eq!(app.mode, Mode::Log);
@@ -4844,9 +5044,11 @@ mod tests {
         app.context = "log 界 -- a very long path with spaces".into();
         app.watch = true;
         let now = Instant::now();
-        app.activity.poll(&[Task::PullRequests, Task::History], now);
+        app.activity
+            .poll(&[Task::PullRequests, Task::History], "", now);
         app.activity.poll(
             &[Task::PullRequests, Task::History],
+            "",
             now + Duration::from_millis(200),
         );
         for width in 0..=80 {
@@ -4866,7 +5068,7 @@ mod tests {
                 assert!(header.contains("Loading PRs… +1"), "{width}: {header}");
             }
         }
-        app.activity.poll(&[], now + Duration::from_secs(1));
+        app.activity.poll(&[], "", now + Duration::from_secs(1));
         let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         let header: String = (0..80)

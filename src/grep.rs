@@ -4,6 +4,7 @@ use crate::{
     app::{App, History, Mode, WatchSource},
     git,
     github_search::Location,
+    keys::{self, Keymap},
     pager::PagerView,
 };
 use ratatui::{
@@ -114,6 +115,8 @@ pub enum Action {
 
 pub struct View {
     pub(crate) file_list: bool,
+    /// The label of the button that shows all extensions.
+    pub(crate) clear_button: String,
     repository: Option<git::Repository>,
     sources: Vec<Source>,
     files: Vec<File>,
@@ -1032,6 +1035,7 @@ impl View {
     ) -> Self {
         let mut view = Self {
             file_list: false,
+            clear_button: Keymap::default().button(keys::Action::ClearFilters, "all"),
             repository,
             sources,
             files: Vec::new(),
@@ -2063,7 +2067,7 @@ impl PagerView for View {
     ) {
         self.buttons.clear();
         self.fold_buttons.clear();
-        let mut controls = vec![("[T all] ".to_owned(), Action::Reset, false)];
+        let mut controls = vec![(self.clear_button.clone(), Action::Reset, false)];
         controls.extend(self.extensions.iter().map(|(ext, &count)| {
             (
                 format!("[{} {count}] ", extension_label(ext)),
@@ -2118,11 +2122,11 @@ impl PagerView for View {
         if self.rows.is_empty() {
             frame.render_widget(
                 Paragraph::new(if !self.file_list {
-                    "All matches hidden. Press T to clear extension filters."
+                    "All matches hidden by extension filters."
                 } else if self.files.is_empty() {
                     "No tracked files."
                 } else {
-                    "All files hidden. Press T to clear extension filters."
+                    "All files hidden by extension filters."
                 }),
                 rows_area,
             );

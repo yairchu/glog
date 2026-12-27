@@ -429,6 +429,16 @@ impl Folds {
         }
     }
 
+    /// What folding does next at the head of an expanded chain.
+    pub(super) fn next_fold(&self, index: usize) -> Option<&'static str> {
+        self.chains.get(&index).filter(|chain| chain.expanded)?;
+        Some(if self.groups[&index].expanded {
+            "fold chain"
+        } else {
+            "latest steps"
+        })
+    }
+
     pub(super) fn label(&self, index: usize) -> String {
         if let Some(visits) = self.visits.get(&index) {
             let mut label = self.group_label(index);
@@ -452,15 +462,7 @@ impl Folds {
             return label;
         }
         if let Some(chain) = self.chains.get(&index) {
-            let mut label = format!(" · {} rebases", chain.headers.len());
-            if chain.expanded {
-                label.push_str(if self.groups[&index].expanded {
-                    " · z: fold chain"
-                } else {
-                    " · z: latest steps"
-                });
-            }
-            return label;
+            return format!(" · {} rebases", chain.headers.len());
         }
         self.group_label(index)
     }

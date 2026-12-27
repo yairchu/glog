@@ -115,7 +115,10 @@ fn apply(event: Event, app: &mut App) {
             app.quit = true;
             return;
         }
-        if key.code == KeyCode::Char('l') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        if key.code == KeyCode::Char('l')
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+            && (app.command_input.is_some() || app.search_input.is_some())
+        {
             app.redraw = true;
             return;
         }
@@ -190,16 +193,27 @@ fn apply(event: Event, app: &mut App) {
             }
             return;
         }
-        // Command bindings use ASCII; text entry above accepts every script.
-        if let KeyCode::Char(c) = key.code {
-            if !c.is_ascii() && c.is_alphabetic() {
-                app.keyboard_layout_hint = Some(crate::app::KeyboardLayoutHint::new(c));
-                return;
+        let menu = app.show_link_menu.is_some()
+            || app.item_menu.is_some()
+            || app.view_menu.is_some()
+            || app.help.is_some();
+        let action = menu
+            .then(|| keys::menu_action(key.code))
+            .flatten()
+            .or_else(|| app.keys.action(key, keys::focus(app)));
+        let Some(action) = action else {
+            // Default bindings use ASCII; text entry above accepts every script.
+            if let KeyCode::Char(c) = key.code {
+                if !c.is_ascii() && c.is_alphabetic() {
+                    app.keyboard_layout_hint = Some(crate::app::KeyboardLayoutHint::new(c));
+                }
             }
-        }
-        let Some(action) = keys::action(key, app) else {
             return;
         };
+        if action == Action::Redraw {
+            app.redraw = true;
+            return;
+        }
         if let Some(menu) = &mut app.show_link_menu {
             match action {
                 Action::Cancel | Action::Quit => app.show_link_menu = None,

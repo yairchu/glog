@@ -2,7 +2,7 @@ use std::{
     env,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 const LIMIT: usize = 100;
@@ -41,7 +41,7 @@ impl Histories {
             let mut command = path.clone();
             command.push(".commands");
             (PathBuf::from(path), PathBuf::from(command))
-        } else if let Some(dir) = history_dir() {
+        } else if let Some(dir) = crate::dirs::state() {
             (dir.join("search_history"), dir.join("command_history"))
         } else {
             return Self::default();
@@ -147,21 +147,6 @@ fn read<E: Entry>(file: &mut File) -> io::Result<Vec<E>> {
         );
     }
     Ok(entries)
-}
-
-fn history_dir() -> Option<PathBuf> {
-    // The XDG spec says to ignore relative paths, which would otherwise put
-    // the history inside whichever repository glog was started in.
-    let state = env::var_os("XDG_STATE_HOME").filter(|path| Path::new(path).is_absolute());
-    #[cfg(windows)]
-    let state = state.or_else(|| env::var_os("LOCALAPPDATA"));
-    #[cfg(not(windows))]
-    let state = state.or_else(|| {
-        env::var_os("HOME")
-            .filter(|path| !path.is_empty())
-            .map(|home| PathBuf::from(home).join(".local/state").into_os_string())
-    });
-    state.map(|state| PathBuf::from(state).join("glog"))
 }
 
 #[cfg(test)]

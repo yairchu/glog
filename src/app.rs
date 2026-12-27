@@ -9,6 +9,7 @@ use tui_input::Input;
 use crate::{
     diff::{self, FileSection},
     git::{self, Commit, CommitKind},
+    keys::{Action, Keymap},
     pager::PagerView,
 };
 
@@ -731,6 +732,7 @@ pub struct App {
     /// Text to put in the clipboard.
     pub pending_copy: Option<String>,
     histories: crate::prompt_history::Histories,
+    pub keys: Keymap,
     history_index: usize,
     history_draft: Input,
     history_draft_regex: bool,
@@ -893,6 +895,7 @@ impl App {
             pending_editor: None,
             pending_copy: None,
             histories: Default::default(),
+            keys: Keymap::default(),
             history_index: 0,
             history_draft: Input::default(),
             history_draft_regex: false,
@@ -956,7 +959,10 @@ impl App {
     /// Explain how to reach line history when the file view has none.
     fn refuse_in_file_view(&mut self) -> bool {
         if self.file_view() {
-            self.status = Some("Press B to show blame and explore line history".into());
+            self.status = Some(format!(
+                "Line history needs blame columns.{}",
+                self.keys.advice(Action::BlameColumns, "show them")
+            ));
         }
         self.file_view()
     }
@@ -1864,7 +1870,7 @@ impl App {
         if !self.browser_results.is_empty() {
             tasks.push(Task::Browser);
         }
-        self.activity.poll(&tasks, now)
+        self.activity.poll(&tasks, &self.keys.cancels(), now)
     }
 
     pub(crate) fn apply_reflog(
@@ -4099,7 +4105,10 @@ impl App {
         // The commit message stays visible, so check for file rows rather than any rows.
         if !self.show_files.is_empty() && nested_rows.iter().all(|row| row.file.is_none()) {
             nested_rows.push(ShowRow {
-                text: "All files hidden. Press T to clear file filters.".into(),
+                text: format!(
+                    "All files hidden.{}",
+                    self.keys.advice(Action::ClearFilters, "clear file filters")
+                ),
                 source: lines.len(),
                 file: None,
                 folded: false,
@@ -4961,7 +4970,7 @@ impl App {
                     self.pending_branch_diff = Some(
                         crate::branches::remote_diff::start_unresolved(branch.clone(), repository),
                     );
-                    self.status = Some("Loading range-diff… Esc cancels".into());
+                    self.status = Some(format!("Loading range-diff…{}", self.keys.cancels()));
                 }
                 Err(error) => self.status = Some(error),
             }
@@ -4992,7 +5001,7 @@ impl App {
         match pending {
             Ok(pending) => {
                 self.pending_branch_diff = Some(pending);
-                self.status = Some("Loading range-diff… Esc cancels".into());
+                self.status = Some(format!("Loading range-diff…{}", self.keys.cancels()));
             }
             Err(error) => self.status = Some(error),
         }
@@ -5170,7 +5179,7 @@ impl App {
             Some(target) => {
                 self.pending_github_file =
                     Some(crate::github_search::Pending::start(target, action));
-                self.status = Some("Loading GitHub file… Esc cancels".into());
+                self.status = Some(format!("Loading GitHub file…{}", self.keys.cancels()));
             }
             None => self.status = Some("No file selected".into()),
         }
@@ -5835,6 +5844,7 @@ impl App {
     /// view replacing this one. Only the active view is drawn and polled.
     fn hand_over(&mut self, view: &mut App) {
         view.exit_on_esc = self.exit_on_esc;
+        view.keys = std::mem::take(&mut self.keys);
         if view.code_stats != self.code_stats || view.stat_unit != self.stat_unit {
             view.code_stats = self.code_stats;
             view.stat_unit = self.stat_unit;
@@ -6060,6 +6070,14 @@ impl App {
 
     pub fn load_histories(&mut self) {
         self.histories = crate::prompt_history::Histories::load();
+    }
+
+    pub fn load_keys(&mut self) {
+        let (keys, problem) = Keymap::load();
+        self.keys = keys;
+        if problem.is_some() {
+            self.status = problem;
+        }
     }
 
     #[cfg(test)]

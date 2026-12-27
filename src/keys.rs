@@ -7,7 +7,8 @@ use crate::{
     log_format::Field,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::fmt;
+use serde::Deserialize;
+use std::{collections::BTreeMap, fmt, fs, io};
 
 /// The session that keys act in and help describes.
 #[derive(Clone, Copy)]
@@ -77,7 +78,14 @@ struct Scope {
 
 impl Scope {
     fn contains(self, view: HelpView, pane: HelpPane) -> bool {
-        self.views & view_bit(view) != 0 && self.panes & pane_bit(pane) != 0
+        self.overlaps(Self {
+            views: view_bit(view),
+            panes: pane_bit(pane),
+        })
+    }
+
+    fn overlaps(self, other: Self) -> bool {
+        self.views & other.views != 0 && self.panes & other.panes != 0
     }
 }
 
@@ -137,6 +145,23 @@ const fn anywhere(views: u16) -> Scope {
     on(views, EVERY_PANE)
 }
 
+/// What a key does in menus, whatever it does in views.
+pub fn menu_action(code: KeyCode) -> Option<Action> {
+    Some(match code {
+        KeyCode::Up => Action::Up,
+        KeyCode::Down => Action::Down,
+        KeyCode::Left => Action::Left,
+        KeyCode::Right => Action::Right,
+        KeyCode::PageUp => Action::PageUp,
+        KeyCode::PageDown => Action::PageDown,
+        KeyCode::Home => Action::Top,
+        KeyCode::End => Action::Bottom,
+        KeyCode::Enter => Action::Open,
+        KeyCode::Esc => Action::Cancel,
+        _ => return None,
+    })
+}
+
 /// What a key asks for. A key that does unrelated things in different views
 /// stands for a separate action in each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,6 +187,7 @@ pub enum Action {
     ViewMenu,
     Help,
     Quit,
+    Redraw,
     Search,
     SearchBackward,
     NextMatch,
@@ -220,6 +246,110 @@ const fn char(c: char) -> Key {
     key(KeyCode::Char(c))
 }
 
+const fn ctrl(c: char) -> Key {
+    Key {
+        code: KeyCode::Char(c),
+        modifiers: KeyModifiers::CONTROL,
+    }
+}
+
+/// Keys that aren't characters, as the settings file names them.
+const NAMED: &[(&str, KeyCode)] = &[
+    ("space", KeyCode::Char(' ')),
+    ("tab", KeyCode::Tab),
+    ("backspace", KeyCode::Backspace),
+    ("delete", KeyCode::Delete),
+    ("insert", KeyCode::Insert),
+    ("enter", KeyCode::Enter),
+    ("esc", KeyCode::Esc),
+    ("up", KeyCode::Up),
+    ("down", KeyCode::Down),
+    ("left", KeyCode::Left),
+    ("right", KeyCode::Right),
+    ("home", KeyCode::Home),
+    ("end", KeyCode::End),
+    ("page-up", KeyCode::PageUp),
+    ("page-down", KeyCode::PageDown),
+];
+
+impl Key {
+    /// The key pressed, however the terminal reports its modifiers.
+    fn pressed(event: KeyEvent) -> Self {
+        let mut modifiers =
+            event.modifiers & (KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT);
+        let mut code = event.code;
+        match &mut code {
+            KeyCode::Char(c) => {
+                // The character itself tells whether Shift is held.
+                modifiers.remove(KeyModifiers::SHIFT);
+                // Windows reports AltGr as Ctrl+Alt.
+                if modifiers == KeyModifiers::CONTROL | KeyModifiers::ALT {
+                    modifiers = KeyModifiers::NONE;
+                }
+                // Terminals can't tell Ctrl-X from Ctrl-Shift-X.
+                if modifiers == KeyModifiers::CONTROL {
+                    c.make_ascii_lowercase();
+                }
+            }
+            KeyCode::BackTab => modifiers.remove(KeyModifiers::SHIFT),
+            _ => {}
+        }
+        Self { code, modifiers }
+    }
+
+    /// Parse a key as the settings file spells it, such as `X` or `ctrl-e`.
+    fn parse(text: &str) -> Option<Self> {
+        let mut modifiers = KeyModifiers::NONE;
+        let mut rest = text;
+        while let Some((prefix, after)) =
+            rest.split_once('-').filter(|(_, after)| !after.is_empty())
+        {
+            modifiers |= match prefix.to_ascii_lowercase().as_str() {
+                "ctrl" => KeyModifiers::CONTROL,
+                "alt" => KeyModifiers::ALT,
+                "shift" => KeyModifiers::SHIFT,
+                _ => break,
+            };
+            rest = after;
+        }
+        let mut characters = rest.chars();
+        let code = match (characters.next()?, characters.as_str()) {
+            (c, "") if modifiers.contains(KeyModifiers::SHIFT) => {
+                KeyCode::Char(c.to_ascii_uppercase())
+            }
+            (c, "") => KeyCode::Char(c),
+            _ => {
+                let name = rest.to_ascii_lowercase();
+                let named = NAMED.iter().find(|(named, _)| *named == name);
+                match named {
+                    Some((_, KeyCode::Tab)) if modifiers.contains(KeyModifiers::SHIFT) => {
+                        KeyCode::BackTab
+                    }
+                    Some((_, code)) => *code,
+                    None => KeyCode::F(name.strip_prefix('f')?.parse().ok()?),
+                }
+            }
+        };
+        Some(Self::pressed(KeyEvent::new(code, modifiers)))
+    }
+
+    /// Whether the key can be given to an action. Ctrl-C can't, so that no
+    /// settings can prevent quitting.
+    fn assignable(self) -> bool {
+        self != ctrl('c')
+    }
+
+    fn is_arrow(&self) -> bool {
+        use KeyCode::{Down, Left, Right, Up};
+        self.modifiers.is_empty() && matches!(self.code, Up | Down | Left | Right)
+    }
+
+    fn pages(&self) -> bool {
+        use KeyCode::{End, Home, PageDown, PageUp};
+        self.modifiers.is_empty() && matches!(self.code, Home | End | PageUp | PageDown)
+    }
+}
+
 impl fmt::Display for Key {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         for (modifier, name) in [
@@ -245,6 +375,7 @@ impl fmt::Display for Key {
             KeyCode::Enter => f.write_str("Enter"),
             KeyCode::Backspace => f.write_str("Backspace"),
             KeyCode::Delete => f.write_str("Delete"),
+            KeyCode::BackTab => f.write_str("Shift-Tab"),
             code => write!(f, "{code}"),
         }
     }
@@ -253,6 +384,9 @@ impl fmt::Display for Key {
 /// An action, its keys, and where they apply.
 struct Binding {
     action: Action,
+    /// Its name in the settings file.
+    name: &'static str,
+    /// The default keys.
     keys: &'static [Key],
     scopes: &'static [Scope],
     /// Descriptions, the first whose scope contains the help screen's session
@@ -282,12 +416,14 @@ const fn other(input: &'static str, help: &'static [(Scope, &'static str)]) -> R
 
 const fn bind(
     action: Action,
+    name: &'static str,
     keys: &'static [Key],
     scopes: &'static [Scope],
     help: &'static [(Scope, &'static str)],
 ) -> Row {
     Row::Keys(Binding {
         action,
+        name,
         keys,
         scopes,
         help,
@@ -316,6 +452,7 @@ const ROWS: &[Row] = &[
     text(anywhere(EVERY_VIEW), "Navigation"),
     bind(
         Action::Up,
+        "up",
         &[key(KeyCode::Up), char('k')],
         EVERYWHERE,
         &[
@@ -329,6 +466,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Down,
+        "down",
         &[key(KeyCode::Down), char('j')],
         EVERYWHERE,
         &[
@@ -352,18 +490,21 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::PageUp,
+        "page-up",
         &[key(KeyCode::PageUp), char('b')],
         EVERYWHERE,
         &[(anywhere(EVERY_VIEW), "page up")],
     ),
     bind(
         Action::PageDown,
+        "page-down",
         &[key(KeyCode::PageDown), char(' '), char('f')],
         EVERYWHERE,
         &[(anywhere(EVERY_VIEW), "page down")],
     ),
     bind(
         Action::Left,
+        "left",
         &[key(KeyCode::Left)],
         EVERYWHERE,
         &[
@@ -383,6 +524,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Right,
+        "right",
         &[key(KeyCode::Right)],
         EVERYWHERE,
         &[
@@ -402,6 +544,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Wrap,
+        "wrap",
         &[char('S')],
         &[list(BLAME | FILE), show(EVERY_VIEW)],
         &[
@@ -411,6 +554,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::PreviousEntry,
+        "previous-entry",
         &[shift(KeyCode::Left)],
         &[anywhere(HISTORIES | RANGE_DIFF)],
         &[
@@ -423,6 +567,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::NextEntry,
+        "next-entry",
         &[shift(KeyCode::Right)],
         &[anywhere(HISTORIES | RANGE_DIFF)],
         &[
@@ -435,24 +580,28 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::PreviousFile,
+        "previous-file",
         &[char('[')],
         IN_SHOW,
         &[(show(DETAILED), "previous changed file")],
     ),
     bind(
         Action::NextFile,
+        "next-file",
         &[char(']')],
         IN_SHOW,
         &[(show(DETAILED), "next changed file")],
     ),
     bind(
         Action::MoreContext,
+        "more-context",
         &[char('+'), char('=')],
         IN_SHOW,
         &[(show(DETAILED), "more context lines")],
     ),
     bind(
         Action::LessContext,
+        "less-context",
         &[char('-')],
         IN_SHOW,
         &[(show(DETAILED), "fewer context lines")],
@@ -464,12 +613,14 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Top,
+        "top",
         &[key(KeyCode::Home), char('g'), char('<')],
         EVERYWHERE,
         &[(anywhere(EVERY_VIEW), "top")],
     ),
     bind(
         Action::Bottom,
+        "bottom",
         &[key(KeyCode::End), char('G'), char('>')],
         EVERYWHERE,
         &[(anywhere(EVERY_VIEW), "bottom")],
@@ -477,6 +628,7 @@ const ROWS: &[Row] = &[
     text(anywhere(EVERY_VIEW), ""),
     bind(
         Action::Toggle(Field::Author),
+        "author",
         &[char('a')],
         &[list(LOG | BISECT | BLAME | FILE | STASH)],
         &[
@@ -486,6 +638,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Toggle(Field::Date),
+        "date",
         &[char('d')],
         &[list(LOG | BISECT | BLAME | FILE | STASH | BRANCHES)],
         &[
@@ -496,12 +649,14 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Toggle(Field::Refs),
+        "refs",
         &[char('r')],
         &[list(LOG | BISECT)],
         &[(list(LOG | BISECT), "toggle refs")],
     ),
     bind(
         Action::Toggle(Field::Hash),
+        "hash",
         &[char('x')],
         &[list(LOG | BISECT | BLAME | FILE)],
         &[
@@ -511,6 +666,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Toggle(Field::Subject),
+        "subject",
         &[char('s')],
         &[list(LOG | BISECT)],
         &[(list(LOG | BISECT), "toggle subject")],
@@ -524,6 +680,7 @@ const ROWS: &[Row] = &[
     text(anywhere(EVERY_VIEW), "Views and search"),
     bind(
         Action::Command,
+        "command",
         &[char(':')],
         EVERYWHERE,
         &[
@@ -539,12 +696,14 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::ViewMenu,
+        "views",
         &[char('V')],
         EVERYWHERE,
         &[(anywhere(EVERY_VIEW), "open the view menu")],
     ),
     bind(
         Action::Watch,
+        "watch",
         &[char('W')],
         &[on(HISTORIES | FILES, LIST | SHOW)],
         &[
@@ -558,6 +717,7 @@ const ROWS: &[Row] = &[
     // Stashes and working tree changes have no GitHub commit page.
     bind(
         Action::Github,
+        "github",
         &[char('O')],
         &[anywhere(HISTORIES)],
         &[
@@ -573,6 +733,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::FileHistory,
+        "file-history",
         &[char('H')],
         &[
             list(BLAME | FILE | GREP | FILES),
@@ -597,6 +758,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Blame,
+        "blame",
         &[char('B')],
         &[list(GREP | FILES), show(EVERY_VIEW)],
         &[
@@ -607,6 +769,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::BlameColumns,
+        "blame-columns",
         &[char('B')],
         IN_BLAME,
         &[
@@ -616,24 +779,28 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Bisect,
+        "bisect",
         &[char('B')],
         IN_STATUS,
         &[(status(DETAILED), "open bisect graph, when bisecting")],
     ),
     bind(
         Action::OpenFile,
+        "open-file",
         &[char('F')],
         IN_SHOW,
         &[(show(DETAILED), "open the committed file at the patch line")],
     ),
     bind(
         Action::BlameStatus,
+        "blame-status",
         &[char('A')],
         IN_STATUS,
         &[(status(DETAILED), "blame selected file or patch line")],
     ),
     bind(
         Action::Open,
+        "open",
         &[key(KeyCode::Enter)],
         EVERYWHERE,
         &[
@@ -658,6 +825,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Menu,
+        "menu",
         &[char('.')],
         // Says so in views whose rows have no menu.
         EVERYWHERE,
@@ -678,6 +846,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Copy,
+        "copy",
         &[char('y')],
         IN_ITEMS,
         &[
@@ -692,6 +861,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Fold,
+        "fold",
         &[char('z')],
         &[
             list(LOG | REFLOG | BISECT | SEARCHES | RANGE_DIFF),
@@ -720,6 +890,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::FoldAll,
+        "fold-all",
         &[char('Z')],
         &[list(LOG | SEARCHES | RANGE_DIFF)],
         &[
@@ -730,6 +901,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Hide,
+        "hide",
         &[char('t')],
         FILTERABLE,
         &[
@@ -741,6 +913,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::ClearFilters,
+        "clear-filters",
         &[char('T')],
         FILTERABLE,
         &[
@@ -773,24 +946,28 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Merges,
+        "merges",
         &[char('M')],
         &[list(LOG)],
         &[(list(LOG), "hide / show merge commits")],
     ),
     bind(
         Action::BlameParent,
+        "blame-parent",
         &[char('p')],
         &[list(BLAME)],
         &[(list(BLAME), "blame the file before this commit")],
     ),
     bind(
         Action::LineNumbers,
+        "line-numbers",
         &[char('L')],
         IN_BLAME,
         &[(list(BLAME | FILE), "toggle line numbers")],
     ),
     bind(
         Action::Back,
+        "back",
         &[key(KeyCode::Backspace)],
         EVERYWHERE,
         &[
@@ -814,6 +991,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Edit,
+        "edit",
         &[char('e')],
         &[
             list(BLAME | FILE | BRANCHES | SEARCHES | GITHUB_FILE),
@@ -840,6 +1018,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::CodeStats,
+        "code-stats",
         &[char('C')],
         IN_PATCHES,
         &[(
@@ -849,6 +1028,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::StatUnit,
+        "stat-unit",
         &[char('U')],
         IN_PATCHES,
         &[(
@@ -858,12 +1038,14 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Summary,
+        "summary",
         &[char('s')],
         IN_PATCHES,
         &[(on(DETAILED, SHOW | STATUS), "toggle file summary / patch")],
     ),
     bind(
         Action::Cancel,
+        "cancel",
         &[key(KeyCode::Esc)],
         EVERYWHERE,
         &[
@@ -904,6 +1086,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Switch,
+        "switch",
         &[key(KeyCode::Tab)],
         EVERYWHERE,
         &[
@@ -921,6 +1104,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::Search,
+        "search",
         &[char('/')],
         &[SEARCHABLE],
         &[(
@@ -930,32 +1114,43 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::SearchBackward,
+        "search-backward",
         &[char('?')],
         &[SEARCHABLE],
         &[(SEARCHABLE, "search backward")],
     ),
     bind(
         Action::NextMatch,
+        "next-match",
         &[char('n')],
         &[SEARCHABLE],
         &[(SEARCHABLE, "repeat search")],
     ),
     bind(
         Action::PreviousMatch,
+        "previous-match",
         &[char('N')],
         &[SEARCHABLE],
         &[(SEARCHABLE, "reverse search")],
     ),
-    other("Ctrl-L", &[(anywhere(EVERY_VIEW), "redraw the screen")]),
+    bind(
+        Action::Redraw,
+        "redraw",
+        &[ctrl('l')],
+        EVERYWHERE,
+        &[(anywhere(EVERY_VIEW), "redraw the screen")],
+    ),
     text(anywhere(EVERY_VIEW), ""),
     bind(
         Action::Help,
+        "help",
         &[char('h')],
         EVERYWHERE,
         &[(anywhere(EVERY_VIEW), "close help")],
     ),
     bind(
         Action::Quit,
+        "quit",
         &[char('q')],
         EVERYWHERE,
         &[(anywhere(EVERY_VIEW), "quit glog (or close help)")],
@@ -968,6 +1163,7 @@ const ROWS: &[Row] = &[
     ),
     bind(
         Action::RemoteDiff,
+        "remote-diff",
         &[char('r')],
         &[list(BRANCHES)],
         &[(
@@ -1022,83 +1218,286 @@ fn bindings() -> impl Iterator<Item = &'static Binding> {
     })
 }
 
-/// The action a key stands for in the current view.
-pub fn action(event: KeyEvent, app: &App) -> Option<Action> {
-    let (view, pane) = focus(app);
-    let find = |modifiers| {
-        let pressed = Key {
+impl Binding {
+    /// Whether both actions can be available at once, and so need
+    /// different keys.
+    fn overlaps(&self, other: &Self) -> bool {
+        self.scopes
+            .iter()
+            .any(|a| other.scopes.iter().any(|b| a.overlaps(*b)))
+    }
+}
+
+#[derive(Clone)]
+struct Bound {
+    binding: &'static Binding,
+    keys: Vec<Key>,
+    /// Whether the settings file has them, rather than their being defaults.
+    chosen: bool,
+}
+
+impl Bound {
+    fn clashes(&self, binding: &Binding, keys: &[Key]) -> bool {
+        self.binding.action != binding.action
+            && self.binding.overlaps(binding)
+            && self.keys.iter().any(|key| keys.contains(key))
+    }
+}
+
+/// Each action's keys, as changed by the settings file.
+#[derive(Clone)]
+pub struct Keymap {
+    bound: Vec<Bound>,
+}
+
+impl Default for Keymap {
+    fn default() -> Self {
+        Self {
+            bound: bindings()
+                .map(|binding| Bound {
+                    binding,
+                    keys: binding.keys.to_vec(),
+                    chosen: false,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl Keymap {
+    /// Read the settings file, also returning what is wrong with it, if
+    /// anything. The rest of it still applies.
+    pub fn load() -> (Self, Option<String>) {
+        let Some(path) = crate::dirs::config().map(|dir| dir.join("keys.json")) else {
+            return Default::default();
+        };
+        let (keymap, problem) = match fs::read_to_string(&path) {
+            Ok(text) => Self::parse(&text),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
+            Err(error) => (Self::default(), Some(error.to_string())),
+        };
+        let problem = problem.map(|problem| format!("{problem} (in {})", path.display()));
+        (keymap, problem)
+    }
+
+    /// Settings map action names to a key or a list of keys.
+    fn parse(text: &str) -> (Self, Option<String>) {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Keys {
+            One(String),
+            Several(Vec<String>),
+        }
+        let mut keymap = Self::default();
+        let settings: BTreeMap<String, serde_json::Value> = match serde_json::from_str(text) {
+            Ok(settings) => settings,
+            Err(error) => return (keymap, Some(error.to_string())),
+        };
+        let mut problem = None;
+        for (name, value) in settings {
+            let Some(index) = keymap
+                .bound
+                .iter()
+                .position(|bound| bound.binding.name == name)
+            else {
+                problem = Some(format!("no action is named {name}"));
+                continue;
+            };
+            let binding = keymap.bound[index].binding;
+            let names = match serde_json::from_value(value) {
+                Ok(Keys::One(key)) => vec![key],
+                Ok(Keys::Several(keys)) => keys,
+                Err(_) => {
+                    problem = Some(format!("{name} needs a key or a list of keys"));
+                    continue;
+                }
+            };
+            let disabled = names.is_empty();
+            let mut keys = Vec::new();
+            for name in names {
+                let Some(key) = Key::parse(&name).filter(|key| key.assignable()) else {
+                    problem = Some(format!("{name} can't be used for {}", binding.name));
+                    continue;
+                };
+                let other = keymap
+                    .bound
+                    .iter()
+                    .find(|other| other.chosen && other.clashes(binding, &[key]));
+                if let Some(other) = other {
+                    problem = Some(format!(
+                        "{name} is used for both {} and {}",
+                        other.binding.name, binding.name
+                    ));
+                } else if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+            if disabled || !keys.is_empty() {
+                keymap.bound[index].keys = keys;
+                keymap.bound[index].chosen = true;
+            }
+        }
+        keymap.settle();
+        (keymap, problem)
+    }
+
+    /// Have chosen keys take precedence over other actions' defaults.
+    fn settle(&mut self) {
+        let chosen: Vec<_> = self
+            .bound
+            .iter()
+            .filter(|bound| bound.chosen)
+            .cloned()
+            .collect();
+        for bound in self.bound.iter_mut().filter(|bound| !bound.chosen) {
+            bound.keys = bound.binding.keys.to_vec();
+            bound.keys.retain(|key| {
+                !chosen
+                    .iter()
+                    .any(|other| other.clashes(bound.binding, &[*key]))
+            });
+        }
+    }
+
+    /// The action a key stands for in a view.
+    pub fn action(&self, event: KeyEvent, (view, pane): (HelpView, HelpPane)) -> Option<Action> {
+        let find = |pressed: Key| {
+            self.bound
+                .iter()
+                .find(|Bound { binding, keys, .. }| {
+                    keys.contains(&pressed)
+                        && binding
+                            .scopes
+                            .iter()
+                            .any(|scope| scope.contains(view, pane))
+                })
+                .map(|bound| bound.binding.action)
+        };
+        // Modifiers without a binding of their own are ignored.
+        let ignoring = |modifiers| Key {
             code: event.code,
             modifiers,
         };
-        bindings()
-            .find(|binding| {
-                binding.keys.contains(&pressed)
-                    && binding
-                        .scopes
-                        .iter()
-                        .any(|scope| scope.contains(view, pane))
-            })
-            .map(|binding| binding.action)
-    };
-    // Modifiers without a binding of their own are ignored.
-    find(event.modifiers)
-        .or_else(|| find(event.modifiers & KeyModifiers::SHIFT))
-        .or_else(|| find(KeyModifiers::NONE))
-}
+        find(Key::pressed(event))
+            .or_else(|| find(ignoring(event.modifiers & KeyModifiers::SHIFT)))
+            .or_else(|| find(ignoring(KeyModifiers::NONE)))
+    }
 
-impl Binding {
-    fn label(&self) -> String {
-        self.keys
+    fn bound(&self, action: Action) -> &Bound {
+        self.bound
             .iter()
-            .map(|key| key.to_string())
-            .collect::<Vec<_>>()
-            .join("/")
+            .find(|bound| bound.binding.action == action)
+            .expect("every action has a binding")
     }
-}
 
-/// The main key of an action.
-pub fn label(action: Action) -> String {
-    bindings()
-        .find(|binding| binding.action == action)
-        .and_then(|binding| binding.keys.first())
-        .map_or_else(String::new, |key| key.to_string())
-}
-
-pub fn help_text(view: HelpView, pane: HelpPane) -> String {
-    let describe = |help: &'static [(Scope, &'static str)]| {
-        help.iter()
-            .find(|(scope, _)| scope.contains(view, pane))
-            .map(|(_, text)| *text)
-    };
-    let describe_keys = |binding: &'static Binding| {
-        let text = describe(binding.help)?;
-        Some(format!("  {:<18}{text}", binding.label()))
-    };
-    // The menu of the selected row's actions comes last among them.
-    let items = item_actions::of((view, pane));
-    let mut selected: Vec<_> = items.iter().map(|item| item.action).collect();
-    if !items.is_empty() {
-        selected.push(Action::Menu);
-    }
-    let mut lines = Vec::new();
-    for row in ROWS {
-        match row {
-            Row::Selected if selected.is_empty() => {}
-            Row::Selected => {
-                lines.push("Selected row".to_owned());
-                lines.extend(selected.iter().filter_map(|action| {
-                    describe_keys(bindings().find(|binding| binding.action == *action)?)
-                }));
-                lines.push(String::new());
-            }
-            Row::Text(scope, text) if scope.contains(view, pane) => lines.push((*text).to_owned()),
-            Row::Text(..) => {}
-            Row::Other(input, help) => {
-                lines.extend(describe(help).map(|text| format!("  {input:<18}{text}")));
-            }
-            Row::Keys(binding) if selected.contains(&binding.action) => {}
-            Row::Keys(binding) => lines.extend(describe_keys(binding)),
+    /// The label of a button that an action's key presses too.
+    pub fn button(&self, action: Action, text: &str) -> String {
+        match self.hint(&[action]).as_str() {
+            "" => format!("[{text}] "),
+            key => format!("[{key} {text}] "),
         }
     }
-    lines.join("\n")
+
+    /// An action's key in brackets, following a label for what it acts on.
+    pub fn tag(&self, action: Action) -> String {
+        match self.hint(&[action]).as_str() {
+            "" => String::new(),
+            key => format!(" [{key}]"),
+        }
+    }
+
+    /// How to cancel what is loading, following text that says so.
+    pub fn cancels(&self) -> String {
+        match self.hint(&[Action::Cancel]).as_str() {
+            "" => String::new(),
+            key => format!(" {key} cancels"),
+        }
+    }
+
+    /// Advice to press an action's key, following other text, or nothing
+    /// if it has none.
+    pub fn advice(&self, action: Action, purpose: &str) -> String {
+        match self.label(action).as_str() {
+            "" => String::new(),
+            keys => format!(" Press {keys} to {purpose}."),
+        }
+    }
+
+    /// All of an action's keys.
+    pub fn label(&self, action: Action) -> String {
+        join(self.bound(action).keys.iter().copied())
+    }
+
+    /// The main keys of actions described together, for a one-line hint.
+    pub fn hint(&self, actions: &[Action]) -> String {
+        let labels: Vec<_> = actions
+            .iter()
+            .filter_map(|&action| {
+                let keys = &self.bound(action).keys;
+                // The paging keys go without saying beside another key.
+                let main = keys.iter().filter(|key| !key.pages());
+                let first = main.clone().next().or(keys.first())?;
+                // Both ways to move are worth a mention.
+                let other = main
+                    .filter(|key| first.is_arrow() && !key.is_arrow())
+                    .take(1);
+                Some(join([first].into_iter().chain(other).copied()))
+            })
+            .collect();
+        if labels.iter().any(|label| label.contains('/')) {
+            return labels.join(" ");
+        }
+        // Name a modifier that all share only once.
+        let shift = "Shift-";
+        if labels.len() > 1 && labels.iter().all(|label| label.starts_with(shift)) {
+            return format!("{shift}{}", labels.join("/").replace(shift, ""));
+        }
+        labels.join("/")
+    }
+
+    pub fn help_text(&self, view: HelpView, pane: HelpPane) -> String {
+        let describe = |help: &'static [(Scope, &'static str)]| {
+            help.iter()
+                .find(|(scope, _)| scope.contains(view, pane))
+                .map(|(_, text)| *text)
+        };
+        let describe_keys = |binding: &'static Binding| {
+            let text = describe(binding.help)?;
+            Some(format!("  {:<18}{text}", self.label(binding.action)))
+        };
+        // The menu of the selected row's actions comes last among them.
+        let items = item_actions::of((view, pane));
+        let mut selected: Vec<_> = items.iter().map(|item| item.action).collect();
+        if !items.is_empty() {
+            selected.push(Action::Menu);
+        }
+        let mut lines = Vec::new();
+        for row in ROWS {
+            match row {
+                Row::Selected if selected.is_empty() => {}
+                Row::Selected => {
+                    lines.push("Selected row".to_owned());
+                    let selected = selected.iter().map(|&action| self.bound(action).binding);
+                    lines.extend(selected.filter_map(describe_keys));
+                    lines.push(String::new());
+                }
+                Row::Text(scope, text) => {
+                    lines.extend(scope.contains(view, pane).then(|| (*text).to_owned()));
+                }
+                Row::Other(input, help) => {
+                    lines.extend(describe(help).map(|text| format!("  {input:<18}{text}")));
+                }
+                Row::Keys(binding) if selected.contains(&binding.action) => {}
+                Row::Keys(binding) => lines.extend(describe_keys(binding)),
+            }
+        }
+        lines.join("\n")
+    }
+}
+
+fn join(keys: impl IntoIterator<Item = Key>) -> String {
+    keys.into_iter()
+        .map(|key| key.to_string())
+        .collect::<Vec<_>>()
+        .join("/")
 }

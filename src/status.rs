@@ -1,4 +1,7 @@
-use crate::git::raw_path;
+use crate::{
+    git::raw_path,
+    keys::{Action, Keymap},
+};
 use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
@@ -1875,7 +1878,12 @@ impl StatusView {
 
     #[cfg(test)]
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
-        self.draw_with_images(frame, area, &mut crate::images::Images::default());
+        self.draw_with_images(
+            frame,
+            area,
+            &mut crate::images::Images::default(),
+            &Keymap::default(),
+        );
     }
 
     /// Whether the status snapshot offers a bisect graph.
@@ -1888,7 +1896,7 @@ impl StatusView {
     }
 
     /// The branch, upstream, and operations, with an optional action's span range.
-    fn heading(&self) -> (Vec<Span<'static>>, Option<std::ops::Range<usize>>) {
+    fn heading(&self, keys: &Keymap) -> (Vec<Span<'static>>, Option<std::ops::Range<usize>>) {
         if self.unloaded {
             return (vec![Span::raw("Working tree status unavailable")], None);
         }
@@ -1919,9 +1927,11 @@ impl StatusView {
         }
         let mut bisect = None;
         if self.counting_code() {
-            heading.push(Span::raw(" · Code stats… [C]"));
+            let key = keys.tag(Action::CodeStats);
+            heading.push(Span::raw(format!(" · Code stats…{key}")));
         } else if self.code_stats {
-            heading.push(Span::raw(" · Code stats [C]"));
+            let key = keys.tag(Action::CodeStats);
+            heading.push(Span::raw(format!(" · Code stats{key}")));
         }
         if self.stat_unit != crate::diff_stats::Unit::Lines {
             let unit = self.stat_unit.label();
@@ -1930,14 +1940,15 @@ impl StatusView {
             } else {
                 ""
             };
-            heading.push(Span::raw(format!(" · {unit}{progress} [U]")));
+            let key = keys.tag(Action::StatUnit);
+            heading.push(Span::raw(format!(" · {unit}{progress}{key}")));
         }
         for operation in &snapshot.state.operations {
             heading.push(Span::raw(" · "));
             let start = heading.len();
             heading.extend(operation.spans());
             if operation.action == Some(crate::operation::Action::Bisect) {
-                heading.push(Span::raw(" [B]"));
+                heading.push(Span::raw(keys.tag(Action::Bisect)));
                 for span in &mut heading[start..] {
                     span.style = span.style.add_modifier(Modifier::UNDERLINED);
                 }
@@ -1955,8 +1966,9 @@ impl StatusView {
         frame: &mut Frame,
         area: Rect,
         images: &mut crate::images::Images,
+        keys: &Keymap,
     ) {
-        let (heading, bisect) = self.heading();
+        let (heading, bisect) = self.heading(keys);
         let heading = crate::ansi::display_spans(heading);
         self.bisect_button = bisect.and_then(|range| {
             let start: usize = heading[..range.start].iter().map(Span::width).sum();

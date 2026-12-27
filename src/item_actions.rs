@@ -351,18 +351,26 @@ fn range_diff_label(branch: &Branch) -> Option<String> {
     Some(format!("Range-diff with {}", branch.remote_name()?))
 }
 
-const NOTHING: &str = "Nothing to do with this row; press h for all keys";
+fn report_nothing_to_do(app: &mut App) {
+    app.status = Some(format!(
+        "Nothing to do with this row.{}",
+        app.keys.advice(Action::Help, "list all keys")
+    ));
+}
 
 /// Open the menu of the selected row's actions, if it has any.
 pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
     app.cancel_editor_diagnosis();
     app.cancel_message_link();
     if of(keys::focus(app)).is_empty() {
-        app.status = Some("No menu in this view; press h for its keys".into());
+        app.status = Some(format!(
+            "No menu in this view.{}",
+            app.keys.advice(Action::Help, "list its keys")
+        ));
         return;
     }
     let Some(mut item) = Item::selected(app) else {
-        app.status = Some(NOTHING.into());
+        report_nothing_to_do(app);
         return;
     };
     if app.mode == Mode::Log && app.history == History::Log {
@@ -429,7 +437,7 @@ pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
         entries.append(&mut copies);
     }
     if entries.is_empty() {
-        app.status = Some(NOTHING.into());
+        report_nothing_to_do(app);
         return;
     }
     app.item_menu = Some(Menu {
