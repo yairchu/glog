@@ -513,7 +513,7 @@ fn apply(event: Event, app: &mut App) {
                 Mode::Grep if app.history == History::Grep => app
                     .grep_view
                     .as_mut()
-                    .is_some_and(|view| view.select_at(mouse.row)),
+                    .is_some_and(|view| view.select_at(mouse.column, mouse.row)),
                 Mode::Status => app
                     .status_view
                     .as_mut()

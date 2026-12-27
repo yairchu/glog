@@ -1917,8 +1917,27 @@ impl View {
         self.cursor = index;
     }
 
-    /// Select the row at a screen position, without acting on it.
-    pub(crate) fn select_at(&mut self, row: u16) -> bool {
+    /// The foldable part of a row's path at a screen position.
+    fn fold_button_at(&self, column: u16, row: u16) -> Option<usize> {
+        self.fold_buttons
+            .iter()
+            .find(|(rect, _)| rect.contains((column, row).into()))
+            .map(|(_, node)| *node)
+    }
+
+    /// Choose a part of the selected row's path.
+    fn choose_in_path(&mut self, node: usize) {
+        if let Some(path) = (self.rows.get(self.cursor)).and_then(|row| self.path_node(*row)) {
+            let components = self.fold_components(path);
+            if let Some(component) = components.iter().position(|candidate| *candidate == node) {
+                self.path_cursor.select(component, components.len());
+            }
+        }
+    }
+
+    /// Select the row at a screen position, and the folder there in its path,
+    /// without acting on it.
+    pub(crate) fn select_at(&mut self, column: u16, row: u16) -> bool {
         let Some(line) = row.checked_sub(self.origin).map(usize::from) else {
             return false;
         };
@@ -1928,6 +1947,11 @@ impl View {
         }
         self.cursor = index;
         self.path_cursor = crate::path_groups::Cursor::default();
+        if let Some(node) = self.fold_button_at(column, row) {
+            self.choose_in_path(node);
+            // Keep the path in place under the pointer.
+            self.reveal_path = false;
+        }
         true
     }
 
@@ -1943,22 +1967,11 @@ impl View {
             self.action(action);
             return false;
         }
-        if let Some((_, node)) = self
-            .fold_buttons
-            .iter()
-            .find(|(rect, _)| rect.contains((column, row).into()))
-        {
-            let node = *node;
+        if let Some(node) = self.fold_button_at(column, row) {
             let index = self.offset + usize::from(row - self.origin);
             let already_focused = self.cursor == index && self.focused_path_node() == Some(node);
             self.cursor = index;
-            if let Some(path) = self.rows.get(index).and_then(|row| self.path_node(*row)) {
-                let components = self.fold_components(path);
-                if let Some(component) = components.iter().position(|candidate| *candidate == node)
-                {
-                    self.path_cursor.select(component, components.len());
-                }
-            }
+            self.choose_in_path(node);
             self.reveal_path = false;
             if already_focused {
                 self.toggle_fold(node);
@@ -3460,6 +3473,31 @@ mod tests {
             2,
             "restoring sibling findings splits the targets again"
         );
+    }
+
+    #[test]
+    fn right_clicking_a_folder_in_a_path_selects_it() {
+        let directory = TestDirectory::new();
+        let mut view = View::parse(
+            git::Repository::checked_out(directory.path().to_owned()),
+            vec![Source::Worktree],
+            b"src/deep/a.rs\0\x31\0needle\nsrc/deep/b.rs\0\x31\0needle\nsrc/c.rs\0\x31\0needle\n",
+        )
+        .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        terminal
+            .draw(|frame| view.draw(frame, frame.area(), None, None))
+            .unwrap();
+        let (button, _) = *(view.fold_buttons.iter())
+            .find(|(_, node)| {
+                matches!(&view.nodes[*node].kind, Kind::Directory(path) if path == "src/deep")
+            })
+            .unwrap();
+        assert!(view.select_at(button.x, button.y));
+        assert_eq!(view.item().unwrap().title, "src/deep/");
+        // Elsewhere on the row, the match itself is selected.
+        assert!(view.select_at(79, button.y));
+        assert_eq!(view.item().unwrap().title, "src/deep/a.rs:1");
     }
 
     #[test]
