@@ -590,7 +590,8 @@ fn page(command: Command, topic: Option<&str>) -> Page {
             options: &[WATCH],
             patch_options: false,
             operands: Operands { pattern: false, kinds: &[Kind::Path], pathspecs: true },
-            sections: &[("Tracked files", "Press Enter to open a file, B for blame, H for history, or e to edit.
+            sections: &[("Tracked files", "Press Enter to open a file, B for blame, or e to edit.
+Press H for the history of a file or folder.
 Use / or ? to search paths, and z or Z to fold directories.")],
         },
         (Grep, _) => Page {

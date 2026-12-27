@@ -1772,18 +1772,26 @@ impl View {
         })
     }
 
-    pub(crate) fn file_history(&self) -> Result<App, String> {
-        let row = self.rows.get(self.cursor).ok_or("Select a file")?;
-        let Kind::File(file) = self.nodes[row.node].kind else {
-            return Err("Select a file".into());
+    /// The history of the selected file or folder.
+    pub(crate) fn path_history(&self) -> Result<App, String> {
+        const SELECT: &str = "Select a file or folder";
+        let node = self.rows.get(self.cursor).ok_or(SELECT)?.node;
+        let path = match self.nodes[node].kind {
+            Kind::File(file) => &self.files[file].path,
+            // The node's own path is quoted for display.
+            Kind::Directory(_) => self
+                .directories
+                .iter()
+                .find_map(|((_, path), &directory)| (directory == node).then_some(path))
+                .ok_or(SELECT)?,
+            _ => return Err(SELECT.into()),
         };
         let repository = self.repository.as_ref().ok_or("No local repository")?;
-        let path = std::str::from_utf8(&self.files[file].path)
-            .map_err(|_| "File history requires a UTF-8 path")?;
+        let path = std::str::from_utf8(path).map_err(|_| "History requires a UTF-8 path")?;
         let args = ["--".into(), format!(":(top,literal){path}")];
         let loaded = git::load_log_at(&args, Some(repository))?;
         if loaded.commits.is_empty() {
-            return Err("No commits matched this file".into());
+            return Err("No commits matched this path".into());
         }
         let mut app = App::new(loaded);
         app.set_repository(Some(repository.clone()));

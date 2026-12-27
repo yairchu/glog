@@ -4618,9 +4618,9 @@ impl App {
         self.grep_view.as_ref().is_some_and(|view| view.file_list)
     }
 
-    pub(crate) fn open_file_history(&mut self) {
+    pub(crate) fn open_path_history(&mut self) {
         if let Some(view) = &self.grep_view {
-            self.enter_followed(view.file_history(), None);
+            self.enter_followed(view.path_history(), None);
         }
     }
 

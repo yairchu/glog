@@ -254,7 +254,7 @@ fn apply(event: Event, app: &mut App) {
                 // Rows other than matches fold instead.
                 KeyCode::Enter | KeyCode::Tab => app.open_grep_match(),
                 KeyCode::Char('B') if app.history == History::Grep => app.blame_grep_match(),
-                KeyCode::Char('H') if app.is_file_list() => app.open_file_history(),
+                KeyCode::Char('H') if app.is_file_list() => app.open_path_history(),
                 KeyCode::Char('W') if app.is_file_list() => app.toggle_watch(),
                 KeyCode::Char('e') => app.request_editor(),
                 KeyCode::Char('z') => app.grep_action(crate::grep::Action::Fold),

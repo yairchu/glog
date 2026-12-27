@@ -933,7 +933,10 @@ const HELP_ROWS: &[HelpRow] = &[
             ),
         ],
     ),
-    ("H", &[(list(FILES), "show selected file history")]),
+    (
+        "H",
+        &[(list(FILES), "show selected file or folder history")],
+    ),
     (
         "B",
         &[
