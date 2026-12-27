@@ -1,7 +1,7 @@
 //! Structured text matches, grouped by source, folder, and file.
 use crate::{
     ansi,
-    app::{App, History, Mode},
+    app::{App, History, Mode, WatchSource},
     git,
     github_search::Location,
     pager::PagerView,
@@ -14,7 +14,8 @@ use ratatui::{
     Frame,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet, HashMap, HashSet},
+    hash::{Hash, Hasher},
     sync::mpsc,
 };
 
@@ -697,14 +698,31 @@ impl Parser {
 }
 
 pub(crate) fn load_files(args: &[String], cancel: &git::Cancel) -> Result<App, String> {
-    let paths = if let Some(paths) = args.strip_prefix(&["--".into()]) {
-        paths
-    } else if args.iter().any(|arg| arg.starts_with('-')) {
-        return Err("usage: glog ls-files [-- pathspec...]".into());
-    } else {
-        args
+    let (mut paths, rest) = match args.iter().position(|arg| arg == "--") {
+        Some(separator) => (args[..separator].to_vec(), &args[separator + 1..]),
+        None => (args.to_vec(), &[][..]),
     };
+    let before = paths.len();
+    paths.retain(|arg| arg != "--watch");
+    let watch = paths.len() != before;
+    if paths.iter().any(|arg| arg.starts_with('-')) {
+        return Err("usage: glog ls-files [--watch] [-- pathspec...]".into());
+    }
+    paths.extend_from_slice(rest);
     let repository = git::Repository::main()?;
+    let source = WatchSource::Files(paths.clone());
+    let snapshot = watch.then(|| source.snapshot(None));
+    let mut view = View::from_files(Some(repository), vec![Source::Worktree], Vec::new());
+    view.file_list = true;
+    view.extend(tracked_files(&paths, cancel)?);
+    let mut app = grep_app(view, None);
+    app.watch = watch;
+    app.set_watch_source(source, snapshot);
+    Ok(app)
+}
+
+/// Git's NUL-separated list of the tracked files matching the pathspecs.
+fn list_tracked(paths: &[String], cancel: &git::Cancel) -> Result<Vec<u8>, String> {
     let mut command = git::read_command();
     command
         .args(["ls-files", "--full-name", "-z", "--deduplicate", "--"])
@@ -714,8 +732,19 @@ pub(crate) fn load_files(args: &[String], cancel: &git::Cancel) -> Result<App, S
     if !output.status.success() {
         return Err(git::stderr_message("git ls-files failed", &output.stderr));
     }
-    let files = output
-        .stdout
+    Ok(output.stdout)
+}
+
+/// Changes only with the list itself, unlike the index, which staging edits
+/// to listed files also rewrites.
+pub(crate) fn tracked_files_fingerprint(paths: &[String]) -> Result<u64, String> {
+    let mut fingerprint = DefaultHasher::new();
+    list_tracked(paths, &git::Cancel::default())?.hash(&mut fingerprint);
+    Ok(fingerprint.finish())
+}
+
+fn tracked_files(paths: &[String], cancel: &git::Cancel) -> Result<Vec<File>, String> {
+    Ok(list_tracked(paths, cancel)?
         .split(|&byte| byte == 0)
         .filter(|path| !path.is_empty())
         .map(|path| File {
@@ -726,11 +755,7 @@ pub(crate) fn load_files(args: &[String], cancel: &git::Cancel) -> Result<App, S
             hits: Vec::new(),
             number_width: 0,
         })
-        .collect();
-    let mut view = View::from_files(Some(repository), vec![Source::Worktree], Vec::new());
-    view.file_list = true;
-    view.extend(files);
-    Ok(grep_app(view, None))
+        .collect())
 }
 
 fn grep_app(view: View, query: Option<crate::search::Query>) -> App {
@@ -1270,27 +1295,96 @@ impl View {
             };
         }
         self.rows = self.visible_rows(false);
-        let mut selected = selected;
-        while let Some(node) = selected {
-            if let Some(cursor) = self.rows.iter().position(|row| row.node == node) {
-                self.cursor = cursor;
-                return;
+        self.cursor = selected
+            .and_then(|node| self.row_showing(node))
+            .unwrap_or(self.cursor.min(self.rows.len().saturating_sub(1)));
+    }
+    /// The row of a node or, when it has none, of what stands in for it.
+    fn row_showing(&self, node: usize) -> Option<usize> {
+        let mut shown = Some(node);
+        while let Some(node) = shown {
+            if let Some(row) = self.rows.iter().position(|row| row.node == node) {
+                return Some(row);
             }
             // Expanded headers disappear; keep the cursor on the first
             // visible descendant, including any still-collapsed subgroup.
             if matches!(self.nodes[node].kind, Kind::File(_) | Kind::Directory(_)) {
-                if let Some(cursor) = self
+                if let Some(row) = self
                     .rows
                     .iter()
                     .position(|row| row.node != node && self.within(row.node, node))
                 {
-                    self.cursor = cursor;
-                    return;
+                    return Some(row);
                 }
             }
-            selected = self.nodes[node].parent;
+            shown = self.nodes[node].parent;
         }
-        self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+        None
+    }
+    /// List the tracked files afresh, keeping folds, filters, and the
+    /// selection, or its nearest remaining neighbor. Returns whether the
+    /// selection remains.
+    pub(crate) fn reload_tracked(&mut self, paths: &[String]) -> Result<bool, String> {
+        let files = tracked_files(paths, &git::Cancel::default())?;
+        let mut fresh = Self::from_files(self.repository.clone(), self.sources.clone(), Vec::new());
+        fresh.file_list = true;
+        fresh.hidden = self.hidden.clone();
+        fresh.extend(files);
+
+        let directories: HashMap<_, _> = self
+            .directories
+            .iter()
+            .map(|(directory, &node)| (node, directory))
+            .collect();
+        let remaining = |node: usize| match self.nodes[node].kind {
+            Kind::Directory(_) => fresh.directories.get(directories[&node]).copied(),
+            Kind::File(file) => {
+                let file = &self.files[file];
+                let key = (file.source, file.path.clone());
+                fresh.file_nodes.get(&key).map(|&(_, header)| header)
+            }
+            Kind::Source(_) | Kind::Match { .. } => None,
+        };
+        let mut collapsed: HashSet<_> = self
+            .collapsed
+            .iter()
+            .filter_map(|&node| remaining(node))
+            .collect();
+        if self.fold_all {
+            // Fold new groups, but not those expanded since folding all.
+            let known: HashSet<_> = (0..self.nodes.len())
+                .filter(|&node| self.foldable(node))
+                .filter_map(remaining)
+                .collect();
+            collapsed.extend(
+                (0..fresh.nodes.len())
+                    .filter(|node| fresh.foldable(*node) && !known.contains(node)),
+            );
+        }
+        let (before, after) = self.rows.split_at(self.cursor.min(self.rows.len()));
+        let kept = after
+            .first()
+            .is_some_and(|row| remaining(row.node).is_some());
+        let selected = after
+            .iter()
+            .chain(before.iter().rev())
+            .find_map(|row| remaining(row.node));
+
+        fresh.collapsed = collapsed;
+        fresh.fold_all = self.fold_all;
+        fresh.rebuild();
+        fresh.cursor = selected
+            .and_then(|node| fresh.row_showing(node))
+            .unwrap_or(0);
+        // Keep the selection at the same height on screen.
+        fresh.offset = (fresh.cursor + self.offset).saturating_sub(self.cursor);
+        fresh.height = self.height;
+        fresh.origin = self.origin;
+        fresh.horizontal = self.horizontal;
+        fresh.path_pan = self.path_pan;
+        fresh.reveal_path = self.reveal_path;
+        *self = fresh;
+        Ok(kept)
     }
     /// Whether `node` is `ancestor` or lies beneath it.
     fn within(&self, node: usize, ancestor: usize) -> bool {
@@ -1924,7 +2018,13 @@ impl PagerView for View {
         );
         if self.rows.is_empty() {
             frame.render_widget(
-                Paragraph::new("All matches hidden. Press T to clear extension filters."),
+                Paragraph::new(if !self.file_list {
+                    "All matches hidden. Press T to clear extension filters."
+                } else if self.files.is_empty() {
+                    "No tracked files."
+                } else {
+                    "All files hidden. Press T to clear extension filters."
+                }),
                 rows_area,
             );
             return;

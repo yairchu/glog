@@ -197,6 +197,8 @@ pub enum WatchSource {
     Bisect(Vec<String>),
     Stashes(Vec<String>),
     Reflog(Vec<String>),
+    /// The tracked files matching these pathspecs.
+    Files(Vec<String>),
     /// A branch's Log opened from a picker with these arguments.
     BranchLog {
         picker: Vec<String>,
@@ -264,6 +266,7 @@ impl WatchSource {
             }
             Self::Bisect(_) => crate::bisect::fingerprint(),
             Self::Stashes(_) | Self::Reflog(_) => git::reflog_fingerprint(),
+            Self::Files(paths) => crate::grep::tracked_files_fingerprint(paths),
             _ => git::refs_fingerprint_at(repository),
         }
     }
@@ -308,6 +311,7 @@ impl WatchSource {
             Self::Bisect(args) => crate::bisect::load_app(args)?.commits.into(),
             Self::Stashes(args) => crate::stash::load_app(args)?.commits.into(),
             Self::Reflog(args) => git::load_reflog(args)?.into(),
+            Self::Files(_) => return Err("Files have no commits to load".into()),
             Self::BranchLog { picker, branch } => {
                 let rows = crate::branches::load_graph(picker)?;
                 let args = crate::branches::followed_log_args(&rows, branch)?;
@@ -2006,6 +2010,14 @@ impl App {
         };
         if self.watch_snapshot == Some(snapshot) {
             return Ok(false);
+        }
+        if let (WatchSource::Files(paths), Some(view)) = (source, &mut self.grep_view) {
+            let matched = self.search_match == Some((Mode::Grep, view.cursor));
+            let kept = view.reload_tracked(paths)?;
+            self.search_match = (matched && kept).then_some((Mode::Grep, view.cursor));
+            self.status = None;
+            self.watch_snapshot = Some(snapshot);
+            return Ok(true);
         }
         let commits = if let WatchSource::Bisect(args) = source {
             let mut fresh = crate::bisect::load_app(args)?;

@@ -278,6 +278,7 @@ search with `/` or `?`. Git's other range-diff forms and options work too.
 Run `glog ls-files` or type `:ls-files` to browse tracked files. Add a pathspec,
 such as `glog ls-files -- src/`, to narrow the list. Search paths with `/`,
 open a file with Enter, or press `B` for Blame, `H` for history, or `e` to edit.
+Add `--watch`, or press `W`, to update the list as files are added and removed.
 
 ### Searching files
 

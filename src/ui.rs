@@ -916,7 +916,7 @@ const HELP_ROWS: &[HelpRow] = &[
                 on(LOG | REFLOG | BISECT | STASH, LIST | SHOW),
                 "toggle watch",
             ),
-            (list(BRANCHES), "toggle watch"),
+            (list(BRANCHES | FILES), "toggle watch"),
         ],
     ),
     // Stashes and working tree changes have no GitHub commit page.

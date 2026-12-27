@@ -5,6 +5,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ## Unreleased
 
+### Added
+
+- `glog ls-files --watch`, or `W` in Files, updates the list as files are added
+  and removed, keeping the selection, folds, and extension filters.
+
 ## 1.8.0 - 2026-12-23
 
 ### Changed

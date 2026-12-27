@@ -586,8 +586,8 @@ fn page(command: Command, topic: Option<&str>) -> Page {
             sections: &[("Comparing series", RANGE_DIFF), ("Branch comparison", BRANCH_RANGE_DIFF)],
         },
         (LsFiles, _) => Page {
-            usage: "glog ls-files [-- pathspec...]",
-            options: &[],
+            usage: "glog ls-files [--watch] [-- pathspec...]",
+            options: &[WATCH],
             patch_options: false,
             operands: Operands { pattern: false, kinds: &[Kind::Path], pathspecs: true },
             sections: &[("Tracked files", "Press Enter to open a file, B for blame, H for history, or e to edit.
@@ -712,7 +712,7 @@ On quitting, leave the branch graph in the terminal for reference and copying.";
 
 const LOG: &str = "Log shows committed history, loaded once unless --watch or W enables refresh.
 Watching preserves revision/path arguments; Logs that name no revision or path
-also include a Working tree item. W toggles watching in Log, Branches, Stashes, Reflog, and Bisect.
+also include a Working tree item. W toggles watching in Log, Branches, Stashes, Reflog, Files, and Bisect.
 Use glog log show (or glog log diff) to browse a branch named after a command.
 Log arguments are passed through to git log.
 Paths after -- filter both Show patches and the Log history.
