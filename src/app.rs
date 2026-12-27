@@ -546,6 +546,7 @@ pub struct App {
     pub(crate) views: crate::views::Session,
     pub view_menu: Option<usize>,
     pub(crate) show_link_menu: Option<ShowLinkMenu>,
+    pub(crate) item_menu: Option<crate::item_actions::Menu>,
     pub images: crate::images::Images,
     pub status_view: Option<crate::status::StatusView>,
     pub grep_view: Option<crate::grep::View>,
@@ -725,6 +726,7 @@ impl App {
             views: crate::views::Session::default(),
             view_menu: None,
             show_link_menu: None,
+            item_menu: None,
             images: crate::images::Images::default(),
             status_view: None,
             grep_view: None,
@@ -3044,6 +3046,132 @@ impl App {
         self.show_scroll = Some(ShowScroll::Cursor);
     }
 
+    /// Move the cursor to a screen row and a component of its path.
+    fn focus_summary_path(
+        &mut self,
+        row: usize,
+        target: &crate::summary_paths::Target,
+        screen: usize,
+    ) {
+        self.set_show_cursor_screen(screen);
+        if let Some(path) = self.show_rows.get(row).and_then(|row| row.path.as_ref()) {
+            if let Some(component) = path
+                .components
+                .iter()
+                .position(|(_, candidate)| candidate == target)
+            {
+                self.summary_cursor.select(component, path.components.len());
+            }
+        }
+        self.show_scroll = None;
+    }
+
+    /// Select the row at a screen position, without acting on it.
+    pub(crate) fn select_show_row_at(&mut self, position: ratatui::layout::Position) -> bool {
+        let Some(line) = position.y.checked_sub(self.show_row_origin) else {
+            return false;
+        };
+        let line = usize::from(line);
+        let screen = self.show_offset.saturating_add(line);
+        let total = self.show_row_starts.last();
+        if line >= self.visible_show_rows || total.is_some_and(|&total| screen >= total) {
+            return false;
+        }
+        let path = self
+            .visible_show_paths
+            .iter()
+            .find(|(rect, _, _)| rect.contains(position))
+            .cloned();
+        if let Some((_, row, target)) = path {
+            self.focus_summary_path(row, &target, screen);
+        } else {
+            self.set_show_cursor_screen(screen);
+            self.summary_cursor = crate::path_groups::Cursor::default();
+        }
+        true
+    }
+
+    /// The path beneath `cursor`, resolved inside expanded submodules, and
+    /// whether it is a submodule's own entry.
+    fn show_path(&self, cursor: usize) -> Option<(Vec<u8>, bool)> {
+        match self.cursor_file(cursor)? {
+            CursorFile::Own { file, .. } => {
+                Some((file.path_bytes.clone(), file.submodule.is_some()))
+            }
+            CursorFile::Submodule { gitlink, view, row } => {
+                let (path, submodule) = view.show_path(row)?;
+                let path = crate::path_groups::join(&gitlink.path_bytes, &path);
+                Some((path, submodule))
+            }
+        }
+    }
+
+    /// The selected row of Show, for its menu.
+    pub(crate) fn show_item(&mut self) -> Option<crate::item_actions::Item> {
+        use crate::{
+            item_actions::{Item, Kind},
+            summary_paths::Target,
+        };
+        self.ensure_show_rows();
+        let github = self.github_commit_url().is_ok();
+        let cursor = self.show_cursor;
+        let row = self.show_rows.get(cursor)?;
+        let folder = match row
+            .path
+            .as_ref()
+            .and_then(|path| path.focused(&self.summary_cursor))
+        {
+            Some(Target::Directory(path)) => Some(path),
+            _ => None,
+        };
+        let mut item = if let Some(path) = folder {
+            let mut item = Item::new(crate::diff::display_path(path), Kind::Folder);
+            item.history = true;
+            item
+        } else if let Some((path, submodule)) = self.show_path(cursor) {
+            let title = crate::diff::display_path(&path);
+            if submodule {
+                let mut item = Item::new(title, Kind::Other);
+                item.history = true;
+                item
+            } else {
+                let mut item = Item::new(title, Kind::File);
+                if let Ok(selected) = self.show_file(cursor) {
+                    let sides = selected.app.patch_sides(selected.file).ok();
+                    item.history = sides
+                        .as_ref()
+                        .and_then(|sides| sides.side(None).ok())
+                        .is_some_and(|version| version != git::Version::Untracked);
+                    let version =
+                        crate::blame::patch_position(&selected.patch, selected.source_line())
+                            .and_then(|(parent, _)| sides?.side(parent).ok());
+                    item.blamable = version.is_some();
+                    item.committed = matches!(version, Some(git::Version::Revision(_)));
+                }
+                item
+            }
+        } else {
+            let commit = self.commits.get(self.selected)?;
+            Item::new(
+                if commit.kind == CommitKind::Revision {
+                    format!("Commit {}", commit.short_hash)
+                } else {
+                    commit.subject.clone()
+                },
+                Kind::Other,
+            )
+        };
+        item.foldable = folder.is_some() || row.file.is_some();
+        item.category = self
+            .selected_file_category(cursor)
+            .map(|category| category.label());
+        item.link = row
+            .message_entry(&self.show_links)
+            .is_some_and(|links| !links.is_empty());
+        item.github = github;
+        Some(item)
+    }
+
     pub fn click_summary_path(
         &mut self,
         row: usize,
@@ -3057,17 +3185,7 @@ impl App {
                 .and_then(|row| row.path.as_ref())
                 .and_then(|path| path.focused(&self.summary_cursor))
                 == Some(&target);
-        self.set_show_cursor_screen(screen);
-        if let Some(path) = self.show_rows.get(row).and_then(|row| row.path.as_ref()) {
-            if let Some(component) = path
-                .components
-                .iter()
-                .position(|(_, candidate)| *candidate == target)
-            {
-                self.summary_cursor.select(component, path.components.len());
-            }
-        }
-        self.show_scroll = None;
+        self.focus_summary_path(row, &target, screen);
         if already_focused {
             self.activate_summary_path(row, target);
         }
@@ -5843,6 +5961,7 @@ impl App {
             || self.help.is_some()
             || self.view_menu.is_some()
             || self.show_link_menu.is_some()
+            || self.item_menu.is_some()
     }
 
     /// Enter a loaded command, once no overlay is open: replacing the view

@@ -1,4 +1,7 @@
-use crate::app::{App, History, LogAction, Mode};
+use crate::{
+    app::{App, History, LogAction, Mode},
+    item_actions,
+};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use tui_input::{backend::crossterm::to_input_request, Input, InputRequest};
 use unicode_segmentation::UnicodeSegmentation;
@@ -207,6 +210,23 @@ fn apply(event: Event, app: &mut App) {
             }
             return;
         }
+        if let Some(menu) = &mut app.item_menu {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q' | '.') => app.item_menu = None,
+                KeyCode::Up | KeyCode::Char('k') => menu.move_by(-1),
+                KeyCode::Down | KeyCode::Char('j') => menu.move_by(1),
+                KeyCode::Enter => {
+                    let selected = menu.selected;
+                    item_actions::choose(app, selected);
+                }
+                key => {
+                    if let Some(entry) = menu.entry_for(key) {
+                        item_actions::choose(app, entry);
+                    }
+                }
+            }
+            return;
+        }
         if let Some(index) = &mut app.view_menu {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q' | 'V') => app.view_menu = None,
@@ -248,7 +268,11 @@ fn apply(event: Event, app: &mut App) {
             app.escape();
             return;
         }
-        if let Some(action) = crate::item_actions::of(app)
+        if key.code == KeyCode::Char('.') {
+            item_actions::open_menu(app, None);
+            return;
+        }
+        if let Some(action) = item_actions::of(app)
             .iter()
             .find(|action| action.key == key.code)
         {
@@ -489,6 +513,21 @@ fn apply(event: Event, app: &mut App) {
         if app.view_menu.is_some() || app.show_link_menu.is_some() || app.command_input.is_some() {
             return;
         }
+        let position = ratatui::layout::Position::new(mouse.column, mouse.row);
+        if let Some(menu) = &app.item_menu {
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => match menu.entry_at(position) {
+                    Some(entry) => item_actions::choose(app, entry),
+                    None => app.item_menu = None,
+                },
+                // Reopen the menu on another row.
+                MouseEventKind::Down(MouseButton::Right) => app.item_menu = None,
+                _ => {}
+            }
+            if app.item_menu.is_some() || mouse.kind != MouseEventKind::Down(MouseButton::Right) {
+                return;
+            }
+        }
         // The views behind the help overlay and search prompt ignore the
         // mouse. The header stays visible, so its tabs still close help.
         let tab_click = mouse.kind == MouseEventKind::Down(MouseButton::Left)
@@ -504,6 +543,21 @@ fn apply(event: Event, app: &mut App) {
             return;
         }
         if app.search_input.is_some() {
+            return;
+        }
+        if mouse.kind == MouseEventKind::Down(MouseButton::Right) {
+            let selected = match app.mode {
+                Mode::Show => app.select_show_row_at(position),
+                Mode::Grep if app.is_file_list() => app
+                    .grep_view
+                    .as_mut()
+                    .is_some_and(|view| view.select_at(mouse.row)),
+                _ => false,
+            };
+            if selected {
+                app.search_match = None;
+                item_actions::open_menu(app, Some(position));
+            }
             return;
         }
         if let Some(view) = app.pager_view() {

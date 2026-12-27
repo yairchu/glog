@@ -279,7 +279,7 @@ search with `/` or `?`. Git's other range-diff forms and options work too.
 Run `glog ls-files` or type `:ls-files` to browse tracked files. Add a pathspec,
 such as `glog ls-files -- src/`, to narrow the list. Search paths with `/`,
 open a file with Enter, or press `B` for Blame or `e` to edit. Press `H` for the
-history of a file or folder.
+history of a file or folder, or `.` or right-click for a menu of these actions.
 Add `--watch`, or press `W`, to update the list as files are added and removed.
 
 ### Searching files
@@ -558,6 +558,7 @@ so graph edges may span them.
 | `b` | move up by page | scroll up by page |
 | `B` | — | blame the selected line; deleted lines use the parent version |
 | `F` | — | open the committed file at the selected line without blame columns |
+| `.` / right-click | — | open a menu of the selected row's actions |
 | `H` | — | history of the selected file or folder, up to the shown commit |
 | `Backspace` | return to the previous view | return to the previous view |
 | `a`, `d`, `r`, `x`, `s` | toggle author/date/refs/hash/subject | — |

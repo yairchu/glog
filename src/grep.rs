@@ -1833,6 +1833,38 @@ impl View {
         };
         Some((version, &file.path, line))
     }
+    /// The selected row of the file list, for its menu.
+    pub(crate) fn item(&self) -> Option<crate::item_actions::Item> {
+        use crate::item_actions::{Item, Kind as ItemKind};
+        let node = self.rows.get(self.cursor).filter(|_| self.file_list)?.node;
+        let mut item = match &self.nodes[node].kind {
+            Kind::File(file) => {
+                let mut item = Item::new(self.filename(*file), ItemKind::File);
+                item.category = Some(extension_label(&self.files[*file].extension));
+                item
+            }
+            Kind::Directory(path) => Item::new(format!("{path}/"), ItemKind::Folder),
+            _ => return None,
+        };
+        item.foldable = std::iter::successors(Some(node), |&node| self.nodes[node].parent)
+            .any(|node| self.foldable(node));
+        Some(item)
+    }
+
+    /// Select the row at a screen position, without acting on it.
+    pub(crate) fn select_at(&mut self, row: u16) -> bool {
+        let Some(line) = row.checked_sub(self.origin).map(usize::from) else {
+            return false;
+        };
+        let index = self.offset + line;
+        if line >= self.height || index >= self.rows.len() {
+            return false;
+        }
+        self.cursor = index;
+        self.path_cursor = crate::path_groups::Cursor::default();
+        true
+    }
+
     /// Click a path or row to focus it; click it again to fold or open it.
     pub fn click(&mut self, column: u16, row: u16) -> bool {
         self.reveal_path = self.path_pan == 0;

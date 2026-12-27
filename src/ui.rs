@@ -303,7 +303,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else if app.mode == Mode::Grep && app.history == History::GithubSearch {
         "←/→ path/pan  Enter file/fold  e GitHub  z fold  Z fold all  t hide extension  T reset  / ? search".to_owned()
     } else if app.mode == Mode::Grep && app.is_file_list() {
-        "←/→ pan  Enter open/fold  B blame  H history  e edit  z fold  / ? search".to_owned()
+        "←/→ pan  Enter open/fold  . actions  B blame  H history  e edit  z fold  / ? search"
+            .to_owned()
     } else if app.mode == Mode::Grep {
         "←/→ path/pan  Enter open/fold  B blame  z fold  Z fold all  t hide extension  T reset  / ? search"
             .to_owned()
@@ -334,17 +335,19 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         // s subject); the help screen lists every key.
         "↑/k ↓/j  Shift-←/→ commit  Enter show  t hide type  z fold merge  Z fold all  a author  d date  r refs  / ? search".to_owned()
     } else if !has_log {
-        "↑/k ↓/j  ←/→ pan  S wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
+        "↑/k ↓/j  ←/→ pan  S wrap  [/ ] file  . actions  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
             .to_owned()
     } else if app.history == History::Stash {
-        "↑/k ↓/j  Shift-←/→ stash  ←/→ pan  S wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  Tab Stash  / ? search"
+        "↑/k ↓/j  Shift-←/→ stash  ←/→ pan  S wrap  [/ ] file  . actions  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  Tab Stash  / ? search"
             .to_owned()
     } else {
-        "↑/k ↓/j  Shift-←/→ commit  ←/→ pan  S wrap  [/ ] file  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
+        "↑/k ↓/j  Shift-←/→ commit  ←/→ pan  S wrap  [/ ] file  . actions  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
             .to_owned()
     };
     if app.show_link_menu.is_some() {
         help = "↑/k ↓/j choose  Enter open  Esc cancel".into();
+    } else if app.item_menu.is_some() {
+        help = "↑/k ↓/j choose  Enter or the listed key acts  Esc cancel".into();
     } else if app.view_menu.is_some() {
         help = "↑/k ↓/j choose  Enter switch  Esc cancel".into();
     } else if app.help.is_some() {
@@ -434,6 +437,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             .collect();
         let width = items.iter().map(ListItem::width).max().unwrap_or(0) + 4;
         draw_choice_menu(frame, " Open link ", items, width.max(16), menu.selected);
+    } else if let Some(menu) = &mut app.item_menu {
+        draw_item_menu(frame, menu);
     } else if let Some(selected) = app.view_menu {
         draw_view_menu(frame, app, selected);
     }
@@ -655,6 +660,56 @@ fn fit_trail(trail: &[&str], width: usize) -> String {
     crate::log_format::truncate(&shortened, width)
 }
 
+fn draw_item_menu(frame: &mut Frame, menu: &mut crate::item_actions::Menu) {
+    // Borders, the highlight symbol, and a trailing space.
+    const CHROME: usize = 5;
+    let label_width = menu
+        .entries
+        .iter()
+        .map(|(_, label)| Span::raw(label).width())
+        .max()
+        .unwrap_or(0);
+    let items: Vec<_> = menu
+        .entries
+        .iter()
+        .map(|(action, label)| {
+            let padding = label_width - Span::raw(label).width() + 2;
+            let key = format!("{:>5}", action.key_label());
+            ListItem::new(Line::from(vec![
+                Span::raw(label.clone()),
+                Span::raw(" ".repeat(padding)),
+                Span::styled(key, Style::default().add_modifier(Modifier::DIM)),
+            ]))
+        })
+        .collect();
+    let content = items.iter().map(ListItem::width).max().unwrap_or(0) + CHROME;
+    let title = Span::raw(menu.title()).width() + 4;
+    let width = content.max(title).min(usize::from(frame.area().width));
+    // The end of a path says more than its start.
+    let title = truncate_start(menu.title(), width.saturating_sub(4));
+    let drawn = draw_choice_menu_at(
+        frame,
+        &format!(" {title} "),
+        items,
+        width,
+        menu.selected,
+        menu.anchor,
+    );
+    menu.drawn = Some(drawn);
+}
+
+fn truncate_start(text: &str, width: usize) -> String {
+    if Span::raw(text).width() <= width {
+        return text.to_owned();
+    }
+    let kept = text
+        .char_indices()
+        .map(|(index, _)| &text[index..])
+        .find(|rest| Span::raw(*rest).width() < width)
+        .unwrap_or_default();
+    format!("…{kept}")
+}
+
 fn draw_choice_menu(
     frame: &mut Frame,
     title: &str,
@@ -662,25 +717,42 @@ fn draw_choice_menu(
     width: usize,
     selected: usize,
 ) {
+    draw_choice_menu_at(frame, title, items, width, selected, None);
+}
+
+/// Draw a menu beside `anchor`, or centered. Returns where its items are and
+/// the first one shown.
+fn draw_choice_menu_at(
+    frame: &mut Frame,
+    title: &str,
+    items: Vec<ListItem<'_>>,
+    width: usize,
+    selected: usize,
+    anchor: Option<ratatui::layout::Position>,
+) -> (Rect, usize) {
     let screen = frame.area();
     let width = usize::from(screen.width).min(width) as u16;
     let height = usize::from(screen.height).min(items.len() + 2) as u16;
-    let area = Rect::new(
-        screen.x + screen.width.saturating_sub(width) / 2,
-        screen.y + screen.height.saturating_sub(height) / 2,
-        width,
-        height,
-    );
+    let (left, top) = (screen.width - width, screen.height - height);
+    let (x, y) = match anchor {
+        Some(anchor) => (anchor.x.min(left), (anchor.y + 1).min(top)),
+        None => (left / 2, top / 2),
+    };
+    let area = Rect::new(screen.x + x, screen.y + y, width, height);
+    let block = Block::bordered().title(title);
+    let inner = block.inner(area);
+    let mut state = ListState::default().with_selected(Some(selected));
     frame.render_widget(Clear, area);
     frame.render_stateful_widget(
         List::new(items)
-            .block(Block::bordered().title(title))
+            .block(block)
             .style(Style::default().fg(Color::White).bg(Color::Black))
             .highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan))
             .highlight_symbol("› "),
         area,
-        &mut ListState::default().with_selected(Some(selected)),
+        &mut state,
     );
+    (inner, state.offset())
 }
 
 /// The help shown over the current view.
@@ -1285,6 +1357,10 @@ fn item_help(view: HelpView, pane: HelpPane) -> Vec<String> {
             .iter()
             .filter_map(|action| Some(help_row(&action.key_label(), (action.help)(stash)?))),
     );
+    lines.push(help_row(
+        ".",
+        "open a menu of these actions (also right-click)",
+    ));
     lines.push(String::new());
     lines
 }

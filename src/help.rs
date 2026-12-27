@@ -845,6 +845,7 @@ Type a glog command after : (e.g. :grep 'two words' or :log --author=Alex).
 Enter opens it. Esc cancels input or goes back one level. q quits glog.
 Type restart after : to reopen the view in a newly installed glog.
 Type a file's path, or path:LINE, after : to read the file; B there shows blame.
+Press . or right-click in Show or Files for a menu of the selected row's actions.
 Press V to switch between Status and Log, Branches, Stashes, Reflog, and Files,
 keeping your place.
 The last three commands typed at : are listed there too, until Esc closes them.
