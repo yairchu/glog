@@ -3327,6 +3327,7 @@ impl App {
                 position(selected.source_line()).and_then(|(parent, _)| sides?.side(parent).ok());
             item.blamable = version.is_some();
             item.committed = matches!(version, Some(git::Version::Revision(_)));
+            item.within_file = !row.summary && selected.line > 0;
             // Deleted lines have no number in the version shown.
             item.line =
                 position(selected.line).and_then(|(parent, line)| parent.is_none().then_some(line));
@@ -3345,6 +3346,7 @@ impl App {
         let mut item = Item::of_path(line.path().to_vec(), Kind::File);
         item.title = format!("{}:{}", item.title, line.number);
         item.line = Some(line.number);
+        item.within_file = true;
         item.opens = line.is_symlink();
         item.history = true;
         item.github = github;
@@ -5079,6 +5081,10 @@ impl App {
         // The commit opened meanwhile must not be replaced.
         if self.mode != Mode::Log {
             return self.cancel_branch_diff();
+        }
+        // As in `poll_command`.
+        if self.overlay_open() {
+            return false;
         }
         let Some(pending) = &self.pending_branch_diff else {
             return false;

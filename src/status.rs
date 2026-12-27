@@ -751,6 +751,7 @@ impl StatusView {
         item.blamable = !submodule;
         item.history = key.group != Group::Untracked;
         if !submodule {
+            item.within_file = source.is_some();
             // Deleted lines have no number in the version shown.
             item.line = source
                 .and_then(|source| crate::blame::patch_position(self.patches.get(key)?, source))

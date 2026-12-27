@@ -1558,6 +1558,20 @@ impl View {
         let components = self.fold_components(node);
         Some(components[self.path_cursor.index(components.len())?])
     }
+
+    /// What the row's actions act on: its own node, unless Left or a click
+    /// chose a folder in its path. The innermost fold is highlighted without
+    /// being chosen, and can be a folder even on a match.
+    fn action_node(&self) -> Option<usize> {
+        let row = *self.rows.get(self.cursor)?;
+        let chosen = self.path_node(row).and_then(|node| {
+            let components = self.fold_components(node);
+            let index = self.path_cursor.index(components.len())?;
+            (index + 1 < components.len()).then(|| components[index])
+        });
+        Some(chosen.unwrap_or(row.node))
+    }
+
     pub fn move_horizontal(&mut self, right: bool) {
         if !right && self.path_pan > 0 {
             let step = self.path_pan.min(4);
@@ -1790,7 +1804,7 @@ impl View {
     /// the searched revision, if any.
     pub(crate) fn path_history(&self) -> Result<App, String> {
         const SELECT: &str = "Select a file or folder";
-        let node = self.rows.get(self.cursor).ok_or(SELECT)?.node;
+        let node = self.action_node().ok_or(SELECT)?;
         let path = self.node_path(node).ok_or(SELECT)?;
         let repository = self.repository.as_ref().ok_or("No local repository")?;
         let source =
@@ -1854,7 +1868,7 @@ impl View {
     /// The selected row, for its menu.
     pub(crate) fn item(&self) -> Option<crate::item_actions::Item> {
         use crate::item_actions::{Item, Kind as ItemKind};
-        let node = self.rows.get(self.cursor)?.node;
+        let node = self.action_node()?;
         let mut item = match &self.nodes[node].kind {
             Kind::File(file) => Item::new(self.filename(*file), ItemKind::File),
             Kind::Match { file, hit } => {
@@ -1864,6 +1878,7 @@ impl View {
                     item.title = format!("{}:{line}", item.title);
                 }
                 item.opens = item.line.is_some();
+                item.within_file = true;
                 item
             }
             Kind::Directory(path) => Item::new(format!("{path}/"), ItemKind::Folder),
@@ -1873,7 +1888,9 @@ impl View {
         };
         item.path = self.node_path(node).cloned();
         item.history = item.path.is_some();
-        item.category = self.selected_extension().as_deref().map(extension_label);
+        item.category = (self.selected_extension().as_deref())
+            .filter(|_| item.file())
+            .map(extension_label);
         item.fold = if self.file_list && item.file() {
             std::iter::successors(Some(node), |&node| self.nodes[node].parent)
                 .any(|node| self.foldable(node))
@@ -3266,6 +3283,44 @@ mod tests {
             view.focused_path_node().is_none(),
             "single-finding ancestors need no cursor"
         );
+    }
+
+    #[test]
+    fn row_actions_use_a_folder_only_once_it_is_chosen() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        std::fs::create_dir_all("src/deep").unwrap();
+        for (file, subject) in [
+            ("src/deep/a.rs", "first file"),
+            ("src/deep/b.rs", "second file"),
+            ("src/c.rs", "third file"),
+        ] {
+            std::fs::write(file, "needle\n").unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-qm", subject]);
+        }
+        let mut view = View::parse(
+            git::Repository::checked_out(std::env::current_dir().unwrap()),
+            vec![Source::Worktree],
+            b"src/deep/a.rs\0\x31\0needle\nsrc/deep/b.rs\0\x31\0needle\nsrc/c.rs\0\x31\0needle\n",
+        )
+        .unwrap();
+        let commits = |view: &View| view.path_history().unwrap().commits.len();
+        // The folder is highlighted for folding, but the match is selected.
+        assert!(view.focused_path_node().is_some());
+        let item = view.item().unwrap();
+        assert_eq!(item.title, "src/deep/a.rs:1");
+        assert_eq!(item.path.as_deref(), Some(&b"src/deep/a.rs"[..]));
+        assert_eq!(commits(&view), 1);
+        view.move_horizontal(false);
+        let item = view.item().unwrap();
+        assert_eq!(item.title, "src/");
+        assert_eq!(item.path.as_deref(), Some(&b"src"[..]));
+        assert_eq!(item.line, None);
+        assert_eq!(commits(&view), 3);
     }
 
     #[test]
