@@ -796,8 +796,15 @@ impl StatusView {
             .iter()
             .find(|entry| entry.key == *key)
             .ok_or("Select a file")?;
+        // Changes on top of a staged rename are of a file with no commits yet.
+        let original = entry.raw_original.as_ref().or_else(|| {
+            (self.snapshot.entries.iter())
+                .find(|other| other.key.group == Group::Staged && other.raw_path == entry.raw_path)?
+                .raw_original
+                .as_ref()
+        });
         let versions: Vec<_> = std::iter::once(&entry.raw_path)
-            .chain(&entry.raw_original)
+            .chain(original)
             .map(|path| {
                 let path = crate::git::path_bytes(path).into_owned();
                 (crate::git::Version::Worktree, path)
@@ -4169,6 +4176,26 @@ mod tests {
         assert_eq!(app.commits[app.selected].hash, stopped);
         input::handle(key(KeyCode::Backspace), &mut app);
         assert_eq!(app.mode, Mode::Status);
+    }
+    #[test]
+    fn history_of_changes_over_a_staged_rename_uses_the_old_name() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("old.txt", "one\ntwo\nthree\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add the file"]);
+        git(&["mv", "old.txt", "new.txt"]);
+        std::fs::write("new.txt", "one\ntwo\nthree\nfour\n").unwrap();
+        let view = StatusView::load().unwrap();
+        for group in [Group::Staged, Group::Unstaged] {
+            let key = Key {
+                group,
+                path: "new.txt".into(),
+            };
+            let history = view.row_history(&RowKey::File(key)).unwrap();
+            assert_eq!(history.commits.len(), 1);
+        }
     }
     #[test]
     fn commits_of_a_submodule_show_their_labels_and_copy_their_hashes() {
