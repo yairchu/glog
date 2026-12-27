@@ -98,6 +98,9 @@ pub fn handle(event: Event, app: &mut App) -> bool {
         _ => false,
     };
     if !ignored {
+        if matches!(event, Event::Key(_) | Event::Mouse(_)) {
+            app.notice = None;
+        }
         if matches!(event, Event::Key(_)) {
             app.keyboard_layout_hint = None;
         }
@@ -925,6 +928,18 @@ mod tests {
             assert_eq!(app.status.as_deref(), Some("Existing error"));
             assert!(app.keyboard_layout_hint.is_none());
         }
+    }
+
+    #[test]
+    fn notices_last_until_the_next_key_but_other_messages_stay() {
+        let mut app = App::new(vec![crate::git::working_tree_commit(&Default::default())]);
+        app.status = Some("Watch refresh failed".into());
+        handle(key(KeyCode::Char('y')), &mut app);
+        assert_eq!(app.message(), Some("These changes have no commit hash"));
+        handle(Event::Resize(80, 24), &mut app);
+        assert_eq!(app.message(), Some("These changes have no commit hash"));
+        handle(key(KeyCode::Char('j')), &mut app);
+        assert_eq!(app.message(), Some("Watch refresh failed"));
     }
 
     #[test]

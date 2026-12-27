@@ -283,9 +283,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     let status_error = (app.mode == Mode::Status)
         .then(|| {
-            app.status_view
-                .as_ref()
-                .and_then(|view| view.error.clone())
+            app.notice
+                .clone()
+                .or_else(|| app.status_view.as_ref()?.error.clone())
                 .or_else(|| app.status.clone())
         })
         .flatten();

@@ -679,6 +679,8 @@ pub struct App {
     pub(crate) hide_blame_line_numbers: bool,
     pub show_scroll: Option<ShowScroll>,
     pub status: Option<String>,
+    /// What the last key or click came to, shown until the next one.
+    pub notice: Option<String>,
     pub(crate) keyboard_layout_hint: Option<KeyboardLayoutHint>,
     /// Whether the terminal last reported having focus. Terminals that don't
     /// report focus leave this set.
@@ -851,6 +853,7 @@ impl App {
             hide_blame_line_numbers: false,
             show_scroll: None,
             status: None,
+            notice: None,
             keyboard_layout_hint: None,
             focused: true,
             search: None,
@@ -2361,10 +2364,13 @@ impl App {
 
     /// The footer's message, if any.
     pub fn message(&self) -> Option<&str> {
-        self.status.as_deref().or_else(|| {
-            (self.mode == Mode::Log && self.log_folds.reading())
-                .then_some(crate::log_folds::READING)
-        })
+        self.notice
+            .as_deref()
+            .or(self.status.as_deref())
+            .or_else(|| {
+                (self.mode == Mode::Log && self.log_folds.reading())
+                    .then_some(crate::log_folds::READING)
+            })
     }
 
     pub fn top(&mut self) {
@@ -3184,7 +3190,7 @@ impl App {
             Some(commit) if commit.kind == CommitKind::Revision => {
                 self.pending_copy = Some(commit.hash.clone());
             }
-            _ => self.status = Some("These changes have no commit hash".into()),
+            _ => self.notice = Some("These changes have no commit hash".into()),
         }
     }
 
@@ -4984,7 +4990,7 @@ impl App {
             .and_then(|node| node.branches.iter().find(|other| other.same_ref(branch)))
             .cloned()
         else {
-            self.status = Some(format!("{} is no longer selected", branch.name));
+            self.notice = Some(format!("{} is no longer selected", branch.name));
             return;
         };
         let repository = self
@@ -5012,7 +5018,7 @@ impl App {
     fn range_diff_pair(&mut self) -> Option<crate::range_diff::Pair> {
         let pair = (self.range_diff_view.as_ref()).and_then(|view| view.selected_pair());
         if pair.is_none() {
-            self.status = Some("Select a commit".into());
+            self.notice = Some("Select a commit".into());
         }
         pair
     }
@@ -5038,7 +5044,7 @@ impl App {
         let mut folded = false;
         self.range_diff_action(|view| folded = view.toggle_fold());
         if !folded {
-            self.status = Some("No changes to fold".into());
+            self.notice = Some("No changes to fold".into());
         }
     }
 
@@ -5848,6 +5854,7 @@ impl App {
         view.exit_on_esc = self.exit_on_esc;
         view.keys = std::mem::take(&mut self.keys);
         view.pending_copy = self.pending_copy.take();
+        view.notice = self.notice.take();
         if view.code_stats != self.code_stats || view.stat_unit != self.stat_unit {
             view.code_stats = self.code_stats;
             view.stat_unit = self.stat_unit;

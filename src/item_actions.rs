@@ -352,7 +352,7 @@ fn range_diff_label(branch: &Branch) -> Option<String> {
 }
 
 fn report_nothing_to_do(app: &mut App) {
-    app.status = Some(format!(
+    app.notice = Some(format!(
         "Nothing to do with this row.{}",
         app.keys.advice(Action::Help, "list all keys")
     ));
@@ -363,7 +363,7 @@ pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
     app.cancel_editor_diagnosis();
     app.cancel_message_link();
     if of(keys::focus(app)).is_empty() {
-        app.status = Some(format!(
+        app.notice = Some(format!(
             "No menu in this view.{}",
             app.keys.advice(Action::Help, "list its keys")
         ));
@@ -459,7 +459,7 @@ pub(crate) fn choose(app: &mut App, entry: Entry) {
     // Watching may have replaced the row while the menu was open.
     let current = Item::selected(app).filter(|item| item.title == menu.item.title);
     let Some(current) = current else {
-        app.status = Some(format!("{} is no longer selected", menu.item.title));
+        app.notice = Some(format!("{} is no longer selected", menu.item.title));
         return;
     };
     match entry.run {
@@ -493,9 +493,9 @@ fn copy_path(app: &mut App) {
     match Item::selected(app).and_then(|item| item.path) {
         Some(path) => match crate::app::copied_path(&path) {
             Some(path) => app.pending_copy = Some(path),
-            None => app.status = Some("Copying requires a UTF-8 path".into()),
+            None => app.notice = Some("Copying requires a UTF-8 path".into()),
         },
-        None => app.status = Some("Select a file or folder".into()),
+        None => app.notice = Some("Select a file or folder".into()),
     }
 }
 

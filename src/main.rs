@@ -837,7 +837,7 @@ fn run<B: ratatui::backend::Backend>(
             changed = true;
         }
         if let Some(text) = app.pending_copy.take() {
-            app.status = Some(match clipboard::copy(&text, &mut io::stdout()) {
+            app.notice = Some(match clipboard::copy(&text, &mut io::stdout()) {
                 Ok(()) => format!("Copied {text}"),
                 Err(error) => format!("Could not copy: {error}"),
             });
