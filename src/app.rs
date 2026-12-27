@@ -445,7 +445,7 @@ fn copied_names<'a>(
 }
 
 /// A path for copying, unless it isn't text. Folders may end with a slash.
-fn copied_path(path: &[u8]) -> Option<String> {
+pub(crate) fn copied_path(path: &[u8]) -> Option<String> {
     let path = std::str::from_utf8(path).ok()?;
     Some(path.strip_suffix('/').unwrap_or(path).to_owned())
 }
@@ -2704,6 +2704,23 @@ impl App {
         self.enter_source_view(loaded);
     }
 
+    /// Open the selected commit of Status, or fold another row.
+    pub(crate) fn open_status_row(&mut self) {
+        let commit = (self.status_view.as_ref())
+            .and_then(|view| view.selected_commit())
+            .map(str::to_owned);
+        match commit {
+            Some(commit) => self.follow_reference(&commit),
+            None => self.toggle_status_row(),
+        }
+    }
+
+    pub(crate) fn toggle_status_row(&mut self) {
+        if let Some(view) = &mut self.status_view {
+            view.toggle();
+        }
+    }
+
     pub fn blame_status_line(&mut self) {
         let loaded = self
             .status_view
@@ -2713,14 +2730,20 @@ impl App {
         self.enter_source_view(loaded);
     }
 
-    /// Open the history of the file or folder selected in Show or Status, up
-    /// to the version shown.
+    /// Open the history of the file or folder selected in Show or Status, or
+    /// shown in Blame, up to the version shown.
     pub fn open_selected_history(&mut self) {
         let loaded = if self.mode == Mode::Status {
             self.status_view
                 .as_ref()
                 .ok_or_else(|| "Select a file".to_owned())
                 .and_then(|view| view.history())
+        } else if self.mode == Mode::Log && self.history == History::Blame {
+            self.commits
+                .get(self.selected)
+                .and_then(Commit::blame)
+                .ok_or_else(|| "No file selected".to_owned())
+                .and_then(|line| line.history())
         } else {
             self.ensure_show_rows();
             self.show_history(self.show_cursor, &self.summary_cursor)
@@ -3157,20 +3180,6 @@ impl App {
         }
     }
 
-    pub(crate) fn copy_listed_path(&mut self) {
-        let Some(path) = self
-            .grep_view
-            .as_ref()
-            .and_then(|view| view.selected_path())
-        else {
-            return;
-        };
-        match copied_path(path) {
-            Some(path) => self.pending_copy = Some(path),
-            None => self.status = Some("Copying requires a UTF-8 path".into()),
-        }
-    }
-
     pub(crate) fn copy_branch(&mut self) {
         let node = self.commits.get(self.selected).and_then(Commit::branch);
         match node.and_then(|node| node.by_preference().next()) {
@@ -3182,7 +3191,7 @@ impl App {
     /// The node selected in Branches, for its menu.
     pub(crate) fn branch_item(&mut self) -> Option<crate::item_actions::Item> {
         use crate::item_actions::{Item, Kind};
-        let github = self.github_commit_url().is_ok();
+        let github = self.github_commit_url().ok();
         let commit = self.commits.get(self.selected)?;
         let node = commit.branch()?;
         let names: Vec<_> = node
@@ -3197,7 +3206,7 @@ impl App {
         let mut item = Item::new(title, Kind::Other);
         item.github = github;
         item.commit = true;
-        item.pull_request = crate::branches::pull_requests::selected_url(commit).is_some();
+        item.pull_request = crate::branches::pull_requests::selected_url(commit);
         if crate::branches::single_base(commit, &self.commits) {
             item.diverged = node
                 .by_preference()
@@ -3222,7 +3231,7 @@ impl App {
         if self.history != History::Log || !self.log_folds.visible(self.selected) {
             return None;
         }
-        let github = self.github_commit_url().is_ok();
+        let github = self.github_commit_url().ok();
         let commit = self.commits.get(self.selected)?;
         let mut item = Item::new(commit_title(commit), Kind::Other);
         item.fold = match self.log_folds.marker(self.selected) {
@@ -3267,71 +3276,96 @@ impl App {
         crate::branches::remote_diff::diverged(&commit.hash, &forks, self.repository.as_ref())
     }
 
-    /// Select the commit at a screen position in Log, without acting on it.
+    /// Select the row at a screen position in Log or Blame, without acting on it.
     pub(crate) fn select_log_row_at(&mut self, row: u16) -> bool {
         let selected = row
             .checked_sub(self.log_row_origin)
             .and_then(|row| self.visible_log_rows.get(usize::from(row)).copied()?);
         if let Some(selected) = selected {
-            self.selected = selected;
+            if self.history == History::Blame && self.blame_wrap.enabled {
+                let row = usize::from(row - self.log_row_origin);
+                crate::ui::focus_wrapped_blame(self, row, selected);
+            } else {
+                self.selected = selected;
+            }
         }
         selected.is_some()
     }
 
-    /// The selected row of Show, for its menu.
-    pub(crate) fn show_item(&mut self) -> Option<crate::item_actions::Item> {
+    /// The file at `cursor` in Show, or the folder that `focus` picks from its
+    /// path, for its menu.
+    pub(crate) fn show_path_item(
+        &self,
+        cursor: usize,
+        focus: &crate::path_groups::Cursor,
+    ) -> Option<crate::item_actions::Item> {
         use crate::{
             item_actions::{Item, Kind},
             summary_paths::Target,
         };
-        self.ensure_show_rows();
-        let github = self.github_commit_url().is_ok();
-        let cursor = self.show_cursor;
         let row = self.show_rows.get(cursor)?;
-        let folder = match row
-            .path
-            .as_ref()
-            .and_then(|path| path.focused(&self.summary_cursor))
-        {
-            Some(Target::Directory(path)) => Some(path),
-            _ => None,
-        };
-        let mut item = if let Some(path) = folder {
-            let mut item = Item::new(crate::diff::display_path(path), Kind::Folder);
+        let focused = row.path.as_ref().and_then(|path| path.focused(focus));
+        let mut item = if let Some(Target::Directory(path)) = focused {
+            let mut item = Item::of_path(path.clone(), Kind::Folder);
             item.history = true;
-            item.texts
-                .extend(copied_path(path).map(|path| ("path".into(), path)));
-            item
-        } else if let Some((path, submodule)) = self.show_path(cursor) {
-            let title = crate::diff::display_path(&path);
-            let copied = copied_path(&path).map(|path| ("path".into(), path));
-            let mut item = if submodule {
-                let mut item = Item::new(title, Kind::Other);
-                item.history = true;
-                item
-            } else {
-                let mut item = Item::new(title, Kind::File);
-                if let Ok(selected) = self.show_file(cursor) {
-                    let sides = selected.app.patch_sides(selected.file).ok();
-                    item.history = sides
-                        .as_ref()
-                        .and_then(|sides| sides.side(None).ok())
-                        .is_some_and(|version| version != git::Version::Untracked);
-                    let version =
-                        crate::blame::patch_position(&selected.patch, selected.source_line())
-                            .and_then(|(parent, _)| sides?.side(parent).ok());
-                    item.blamable = version.is_some();
-                    item.committed = matches!(version, Some(git::Version::Revision(_)));
-                }
-                item
-            };
-            item.texts.extend(copied);
-            item
+            item.fold = Some("Fold / expand");
+            return Some(item);
         } else {
-            let commit = self.commits.get(self.selected)?;
-            Item::new(commit_title(commit), Kind::Other)
+            let (path, submodule) = self.show_path(cursor)?;
+            Item::of_path(path, if submodule { Kind::Other } else { Kind::File })
         };
-        item.fold = (folder.is_some() || row.file.is_some()).then_some("Fold / expand");
+        if !item.file() {
+            item.history = true;
+        } else if let Ok(selected) = self.show_file(cursor) {
+            let sides = selected.app.patch_sides(selected.file).ok();
+            item.history = sides
+                .as_ref()
+                .and_then(|sides| sides.side(None).ok())
+                .is_some_and(|version| version != git::Version::Untracked);
+            let position = |line| crate::blame::patch_position(&selected.patch, line);
+            let version =
+                position(selected.source_line()).and_then(|(parent, _)| sides?.side(parent).ok());
+            item.blamable = version.is_some();
+            item.committed = matches!(version, Some(git::Version::Revision(_)));
+            // Deleted lines have no number in the version shown.
+            item.line =
+                position(selected.line).and_then(|(parent, line)| parent.is_none().then_some(line));
+        }
+        item.fold = row.file.is_some().then_some("Fold / expand");
+        Some(item)
+    }
+
+    /// The line selected in Blame or File, for its menu.
+    pub(crate) fn blame_item(&mut self) -> Option<crate::item_actions::Item> {
+        use crate::item_actions::{Item, Kind};
+        let github = self.github_commit_url().ok();
+        let file_view = self.file_view();
+        let commit = self.commits.get(self.selected)?;
+        let line = commit.blame()?;
+        let mut item = Item::of_path(line.path().to_vec(), Kind::File);
+        item.title = format!("{}:{}", item.title, line.number);
+        item.line = Some(line.number);
+        item.opens = line.is_symlink();
+        item.history = true;
+        item.github = github;
+        let committed = commit.kind == CommitKind::Revision;
+        // The file view doesn't show which commit each line is from.
+        item.commit = committed && !file_view;
+        item.parent = line.previous.is_some() || committed && !commit.parents.is_empty();
+        Some(item)
+    }
+
+    /// The selected row of Show, for its menu.
+    pub(crate) fn show_item(&mut self) -> Option<crate::item_actions::Item> {
+        use crate::item_actions::{Item, Kind};
+        self.ensure_show_rows();
+        let github = self.github_commit_url().ok();
+        let cursor = self.show_cursor;
+        let mut item = match self.show_path_item(cursor, &self.summary_cursor) {
+            Some(item) => item,
+            None => Item::new(commit_title(self.commits.get(self.selected)?), Kind::Other),
+        };
+        let row = self.show_rows.get(cursor)?;
         item.category = self
             .selected_file_category(cursor)
             .map(|category| category.label());

@@ -752,7 +752,7 @@ including saved untracked files.";
 const BLAME: &str = "Blame shows which commit last changed each line; Enter opens it, p blames
 the file before that commit (at HEAD for uncommitted lines), and Backspace returns.
 Use -L LINE to start at a line, or file:LINE if that exact path is absent.
-Press B to toggle blame columns and L to toggle line numbers in Blame or File.
+Press H for the file's history, B to toggle blame columns, and L to toggle line numbers in Blame or File.
 Use -- to request only the literal path. In Blame or File, press : and enter a source line number.";
 
 const GITHUB: &str =
@@ -768,7 +768,7 @@ const GREP: &str = "Grep searches tracked text files, --cached searches the inde
 also searches untracked files. Accept matching options such as -i, -w, -F, -E,
 -e and -f, compound expressions, and commit revisions. Binary files are skipped.
 Results group by folder and file: Enter opens the file at a match or toggles a
-group, and B opens a match in Blame. z folds the current group or a match's
+group, B opens a match in Blame, and H shows a file or folder's history. z folds the current group or a match's
 file, and Z folds/expands all.
 t hides the selected file extension; T clears filters. Click extension buttons
 to toggle filters. Left/right pan; / and ? search within results and reveal folds.
@@ -850,10 +850,11 @@ Type a glog command after : (e.g. :grep 'two words' or :log --author=Alex).
 Enter opens it. Esc cancels input or goes back one level. q quits glog.
 Type restart after : to reopen the view in a newly installed glog.
 Type a file's path, or path:LINE, after : to read the file; B there shows blame.
-Press . or right-click in Log, Branches, Range-diff, Show, or Files for a menu
-of the selected row's actions. Press y to copy the hash of a commit, the name of a
-branch in Branches, or the path in Files. The menu also copies branch and tag
-names, and paths in Show. Over SSH, copying takes a terminal that supports OSC 52.
+Press . or right-click in Log, Branches, Range-diff, Show, Status, Blame, Files,
+or Grep for a menu of the selected row's actions. Press y to copy the hash of a
+commit, the name of a branch in Branches, or the path in Status, Files, and Grep.
+The menu also copies branch and tag names, paths with line numbers, and GitHub
+links. Over SSH, copying takes a terminal that supports OSC 52.
 Press V to switch between Status and Log, Branches, Stashes, Reflog, and Files,
 keeping your place.
 The last three commands typed at : are listed there too, until Esc closes them.

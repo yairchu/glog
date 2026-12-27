@@ -286,7 +286,6 @@ fn apply(event: Event, app: &mut App) {
                 KeyCode::Backspace if app.has_reference_back() => app.reference_back(),
                 // Rows other than matches fold instead.
                 KeyCode::Enter | KeyCode::Tab => app.open_grep_match(),
-                KeyCode::Char('B') if app.history == History::Grep => app.blame_grep_match(),
                 KeyCode::Char('W') if app.is_file_list() => app.toggle_watch(),
                 KeyCode::Char('e') => app.request_editor(),
                 KeyCode::Char('z') => app.grep_action(crate::grep::Action::Fold),
@@ -348,19 +347,13 @@ fn apply(event: Event, app: &mut App) {
             app.reference_back();
             return;
         }
-        if key.code == KeyCode::Char('e')
-            && (app.mode == Mode::Status
-                || app.mode == Mode::Log
-                    && matches!(app.history, History::Blame | History::Branches))
-        {
-            app.request_editor();
-            return;
-        }
         if key.code == KeyCode::Char('U') && matches!(app.mode, Mode::Show | Mode::Status) {
             app.cycle_stat_unit();
             return;
         }
         if app.mode == Mode::Status {
+            // Don't let a message hide the key hints for good.
+            app.status = None;
             if key.code == KeyCode::Char('C') {
                 app.toggle_code_stats();
                 return;
@@ -369,22 +362,7 @@ fn apply(event: Event, app: &mut App) {
                 app.open_bisect();
                 return;
             }
-            // Commit rows open the commit; other rows fold below.
-            let commit = (key.code == KeyCode::Enter)
-                .then(|| {
-                    app.status_view
-                        .as_ref()?
-                        .selected_commit()
-                        .map(str::to_owned)
-                })
-                .flatten();
-            if let Some(commit) = commit {
-                app.follow_reference(&commit);
-                return;
-            }
             match key.code {
-                KeyCode::Char('A') => app.blame_status_line(),
-                KeyCode::Char('H') => app.open_selected_history(),
                 KeyCode::Tab => app.switch_mode(),
                 KeyCode::Char('h') => app.open_help(),
                 KeyCode::Left if key.modifiers.contains(KeyModifiers::SHIFT) => {
@@ -407,7 +385,6 @@ fn apply(event: Event, app: &mut App) {
                             KeyCode::Left | KeyCode::Right => view.pan(key.code == KeyCode::Right),
                             KeyCode::Home | KeyCode::Char('g' | '<') => view.cursor = 0,
                             KeyCode::End | KeyCode::Char('G' | '>') => view.bottom(),
-                            KeyCode::Enter | KeyCode::Char('z') => view.toggle(),
                             KeyCode::Char('s') => {
                                 view.toggle_stat();
                                 app.show_stat = view.show_stat;
@@ -472,9 +449,6 @@ fn apply(event: Event, app: &mut App) {
         match key.code {
             KeyCode::Tab => app.switch_mode(),
             KeyCode::Enter if app.mode == Mode::Log => app.open_log_row(),
-            KeyCode::Char('p') if app.mode == Mode::Log && app.history == History::Blame => {
-                app.blame_parent()
-            }
             KeyCode::Backspace if app.mode == Mode::Log && app.history == History::Blame => {
                 app.blame_back()
             }
@@ -554,11 +528,20 @@ fn apply(event: Event, app: &mut App) {
         if mouse.kind == MouseEventKind::Down(MouseButton::Right) {
             let selected = match app.mode {
                 Mode::Show => app.select_show_row_at(position),
-                Mode::Grep if app.is_file_list() => app
+                Mode::Grep if app.history == History::Grep => app
                     .grep_view
                     .as_mut()
                     .is_some_and(|view| view.select_at(mouse.row)),
-                Mode::Log if matches!(app.history, History::Log | History::Branches) => {
+                Mode::Status => app
+                    .status_view
+                    .as_mut()
+                    .is_some_and(|view| view.select_at(mouse.row)),
+                Mode::Log
+                    if matches!(
+                        app.history,
+                        History::Log | History::Branches | History::Blame
+                    ) =>
+                {
                     app.select_log_row_at(mouse.row)
                 }
                 Mode::RangeDiff => app
@@ -654,6 +637,7 @@ fn apply(event: Event, app: &mut App) {
                 app.open_bisect();
                 return;
             }
+            app.status = None;
             if let Some(view) = &mut app.status_view {
                 match mouse.kind {
                     MouseEventKind::ScrollUp => view.move_by(-3),

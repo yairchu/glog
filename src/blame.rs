@@ -952,6 +952,27 @@ impl BlameLine {
         ])
     }
 
+    pub(crate) fn path(&self) -> &[u8] {
+        &self.file.path
+    }
+
+    /// The history of the file, up to the version shown.
+    pub(crate) fn history(&self) -> Result<crate::app::App, String> {
+        let path = self.file.path.as_slice();
+        let versions = match &self.file.editor_source {
+            crate::editor::Source::Revision(revision) => {
+                vec![(Version::Revision(revision.clone()), path.to_vec())]
+            }
+            // Renames that aren't committed yet fall back to the old name.
+            _ => [path, &self.source_path]
+                .into_iter()
+                .chain(self.previous.as_ref().map(|(_, path)| path.as_slice()))
+                .map(|path| (Version::Worktree, path.to_vec()))
+                .collect(),
+        };
+        load_path_history(&versions, Some(&self.file.repository))
+    }
+
     pub fn is_symlink(&self) -> bool {
         self.file.symlink.is_some()
     }

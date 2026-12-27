@@ -695,6 +695,70 @@ impl StatusView {
         blame::load_version_at_line(version, false, 1, &path, repository, date)
     }
 
+    /// The selected row, for its menu.
+    pub(crate) fn item(&self) -> Option<crate::item_actions::Item> {
+        let mut item = self.row_item(self.selected_row_key()?)?;
+        // Commits of submodules only have their hash to copy.
+        if self.selected_commit().is_some() {
+            item.texts.clear();
+            item.commit = true;
+            item.opens = true;
+        }
+        Some(item)
+    }
+
+    fn row_item(&self, row: &RowKey) -> Option<crate::item_actions::Item> {
+        use crate::{
+            git::path_bytes,
+            item_actions::{Item, Kind},
+        };
+        const FOLD: Option<&str> = Some("Fold / expand");
+        let (key, source) = match row {
+            RowKey::Nested(key, row) => {
+                let item = self.submodules.get(key)?.row_item(row)?;
+                return Some(item.inside(&path_bytes(&key.path)));
+            }
+            RowKey::Recorded(key, row) => {
+                let view = self.recorded_submodules.get(key)?.view.as_ref().ok()?;
+                let item = view.show_path_item(*row, &crate::path_groups::Cursor::default())?;
+                return Some(item.inside(&path_bytes(&key.path)));
+            }
+            RowKey::Commits => {
+                let mut item = Item::new("Commits".into(), Kind::Other);
+                item.fold = FOLD;
+                return Some(item);
+            }
+            RowKey::Commit(commit) => {
+                let mut item = Item::new(commit.label.to_string(), Kind::Other);
+                item.texts.push(("hash".into(), commit.hash.clone()));
+                return Some(item);
+            }
+            RowKey::Group(group) => {
+                let mut item = Item::new(group.title().into(), Kind::Other);
+                let mut entries = self.snapshot.entries.iter();
+                item.fold = FOLD.filter(|_| entries.any(|entry| entry.key.group == *group));
+                return Some(item);
+            }
+            RowKey::File(key) => (key, None),
+            RowKey::Patch(key, source) => (key, Some(*source)),
+        };
+        let mut entries = self.snapshot.entries.iter();
+        let entry = entries.find(|entry| entry.key == *key)?;
+        let submodule = entry.submodule_state().is_some();
+        let kind = if submodule { Kind::Other } else { Kind::File };
+        let mut item = Item::of_path(path_bytes(&entry.raw_path).into_owned(), kind);
+        item.fold = FOLD;
+        item.blamable = !submodule;
+        item.history = key.group != Group::Untracked;
+        if !submodule {
+            // Deleted lines have no number in the version shown.
+            item.line = source
+                .and_then(|source| crate::blame::patch_position(self.patches.get(key)?, source))
+                .and_then(|(parent, line)| parent.is_none().then_some(line));
+        }
+        Some(item)
+    }
+
     /// The history of the selected file.
     pub(crate) fn history(&self) -> Result<crate::app::App, String> {
         self.row_history(self.selected_row_key().ok_or("Select a file")?)
@@ -1746,16 +1810,21 @@ impl StatusView {
     /// Select the clicked row, expanding it if folded. Commits open only
     /// with Enter, so a click never leaves Status.
     pub fn click(&mut self, y: u16) {
-        let Some(relative) = y.checked_sub(self.origin) else {
-            return;
-        };
-        let index = self.offset + usize::from(relative);
-        if index < self.rows.len() && usize::from(relative) < self.height {
-            self.cursor = index;
-            if self.folded(&self.rows[index].key) {
-                self.toggle();
-            }
+        if self.select_at(y) && self.folded(&self.rows[self.cursor].key) {
+            self.toggle();
         }
+    }
+    /// Select the row at a screen position, without acting on it.
+    pub(crate) fn select_at(&mut self, y: u16) -> bool {
+        let Some(relative) = y.checked_sub(self.origin).map(usize::from) else {
+            return false;
+        };
+        let index = self.offset + relative;
+        let shown = index < self.rows.len() && relative < self.height;
+        if shown {
+            self.cursor = index;
+        }
+        shown
     }
     /// Whether a row is a collapsed section or file that a click expands.
     fn folded(&self, key: &RowKey) -> bool {

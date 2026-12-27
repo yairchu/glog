@@ -305,8 +305,9 @@ glog grep -F needle HEAD -- src/
 Click a path to focus it, then click it again or press `z` to fold the file or
 folder. Use `Z` to fold or expand all; Left/Right choose which folder in the
 path to fold. Enter opens the file at a match, `B` opens it in [Blame](#blame),
-and Backspace returns to the results. Press `t` to hide the
-selected file's extension, `T` to clear filters, or click the extension
+and Backspace returns to the results. Press `H` for the history of a file or
+folder, or `.` or right-click for a menu of the row's actions, including copying
+its path with the line number. Press `t` to hide the selected file's extension, `T` to clear filters, or click the extension
 buttons. `/` and `?` search within the results, including inside folds.
 
 Search GitHub with `glog gh search code needle --repo owner/repo`, using your
@@ -379,6 +380,8 @@ Press `p` to blame the file as it was just before the selected line's commit,
 following renames. The parent's version of the line stays at the same height
 on screen; for a line the commit added, the line before it is selected.
 `Backspace` returns to the previous blame, as many steps back as you went.
+Press `H` for the file's history, or `.` or right-click a line for a menu of
+these actions.
 Git's `blame.ignoreRevsFile` configuration applies.
 
 ## Stashes
@@ -424,6 +427,8 @@ the reading position where possible. File statistics always show additions in
 green and deletions in red. Press `s` to switch between patches and collapsed
 summaries; Enter/z expands a summary, and toggling back restores the reading
 line. Summary mode carries between Status and Show.
+Press `A` to blame a file or patch line, `H` for a file's history, or `.` or
+right-click for a menu of the row's actions. Press `y` to copy its path.
 Everything remains read-only: staging, unstaging, and conflict resolution happen
 outside glog. Status currently accepts no command-line options.
 

@@ -1772,10 +1772,11 @@ impl View {
         })
     }
 
-    /// The path of a file or folder, relative to its repository.
+    /// The path of a file, a match's file, or a folder, relative to its
+    /// repository.
     fn node_path(&self, node: usize) -> Option<&Vec<u8>> {
         match self.nodes[node].kind {
-            Kind::File(file) => Some(&self.files[file].path),
+            Kind::File(file) | Kind::Match { file, .. } => Some(&self.files[file].path),
             // The node's own path is quoted for display.
             Kind::Directory(_) => self
                 .directories
@@ -1785,18 +1786,25 @@ impl View {
         }
     }
 
-    pub(crate) fn selected_path(&self) -> Option<&[u8]> {
-        self.node_path(self.rows.get(self.cursor)?.node)
-            .map(Vec::as_slice)
-    }
-
-    /// The history of the selected file or folder.
+    /// The history of the selected file or folder, or of a match's file, up to
+    /// the searched revision, if any.
     pub(crate) fn path_history(&self) -> Result<App, String> {
         const SELECT: &str = "Select a file or folder";
         let node = self.rows.get(self.cursor).ok_or(SELECT)?.node;
         let path = self.node_path(node).ok_or(SELECT)?;
         let repository = self.repository.as_ref().ok_or("No local repository")?;
-        crate::blame::load_path_history(&[(git::Version::Worktree, path.clone())], Some(repository))
+        let source =
+            std::iter::successors(Some(node), |&node| self.nodes[node].parent).find_map(|node| {
+                match self.nodes[node].kind {
+                    Kind::Source(source) => Some(&self.sources[source]),
+                    _ => None,
+                }
+            });
+        let version = match source {
+            Some(Source::Revision { hash, .. }) => git::Version::Revision(hash.clone()),
+            _ => git::Version::Worktree,
+        };
+        crate::blame::load_path_history(&[(version, path.clone())], Some(repository))
     }
 
     /// Open the selected local file at its selected line.
@@ -1842,26 +1850,38 @@ impl View {
         };
         Some((version, &file.path, line))
     }
-    /// The selected row of the file list, for its menu.
+
+    /// The selected row, for its menu.
     pub(crate) fn item(&self) -> Option<crate::item_actions::Item> {
         use crate::item_actions::{Item, Kind as ItemKind};
-        let node = self.rows.get(self.cursor).filter(|_| self.file_list)?.node;
+        let node = self.rows.get(self.cursor)?.node;
         let mut item = match &self.nodes[node].kind {
-            Kind::File(file) => {
+            Kind::File(file) => Item::new(self.filename(*file), ItemKind::File),
+            Kind::Match { file, hit } => {
                 let mut item = Item::new(self.filename(*file), ItemKind::File);
-                item.category = Some(extension_label(&self.files[*file].extension));
+                item.line = self.files[*file].hits[*hit].location.line();
+                if let Some(line) = item.line {
+                    item.title = format!("{}:{line}", item.title);
+                }
+                item.opens = item.line.is_some();
                 item
             }
             Kind::Directory(path) => Item::new(format!("{path}/"), ItemKind::Folder),
-            _ => return None,
+            Kind::Source(source) => {
+                Item::new(self.sources[*source].label().to_owned(), ItemKind::Other)
+            }
         };
-        let foldable = std::iter::successors(Some(node), |&node| self.nodes[node].parent)
-            .any(|node| self.foldable(node));
-        item.fold = foldable.then_some(if item.file() {
-            "Fold enclosing folder"
+        item.path = self.node_path(node).cloned();
+        item.history = item.path.is_some();
+        item.category = self.selected_extension().as_deref().map(extension_label);
+        item.fold = if self.file_list && item.file() {
+            std::iter::successors(Some(node), |&node| self.nodes[node].parent)
+                .any(|node| self.foldable(node))
+                .then_some("Fold enclosing folder")
         } else {
-            "Fold / expand"
-        });
+            self.foldable(self.focused_path_node().unwrap_or(node))
+                .then_some("Fold / expand")
+        };
         Some(item)
     }
 

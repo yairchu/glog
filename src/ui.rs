@@ -294,7 +294,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             } else {
                 "Tab/Esc Log"
             };
-            format!("↑/k ↓/j  e edit  Enter show/fold  s summary  U stats unit  C code stats  Shift-←/→ commit{pan}  {log}  Ctrl-L redraw · WATCH")
+            format!("↑/k ↓/j  . actions  e edit  Enter show/fold  s summary  U stats unit  C code stats  Shift-←/→ commit{pan}  {log}  Ctrl-L redraw · WATCH")
         })
     } else if let Some(message) = app.message() {
         message.to_owned()
@@ -306,7 +306,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         "←/→ pan  Enter open/fold  . actions  B blame  H history  e edit  z fold  / ? search"
             .to_owned()
     } else if app.mode == Mode::Grep {
-        "←/→ path/pan  Enter open/fold  B blame  z fold  Z fold all  t hide extension  T reset  / ? search"
+        "←/→ path/pan  Enter open/fold  . actions  B blame  z fold  Z fold all  t hide extension  T reset  / ? search"
             .to_owned()
     } else if app.mode == Mode::RangeDiff {
         "↑/k ↓/j  Shift-←/→ commit  Enter/click show  . actions  z fold  Z fold all  / ? search"
@@ -326,10 +326,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else if app.mode == Mode::Log && app.history == History::Stash {
         "↑/k ↓/j  Shift-←/→ stash  Enter show  a author  d date  / ? search".to_owned()
     } else if app.mode == Mode::Log && file_view {
-        "↑/k ↓/j  ←/→ pan  S wrap  L numbers  :number line  B blame  a author  d date  x hash  / ? search"
+        "↑/k ↓/j  ←/→ pan  S wrap  L numbers  :number line  . actions  B blame  a author  d date  x hash  / ? search"
             .to_owned()
     } else if app.mode == Mode::Log && app.history == History::Blame {
-        "↑/k ↓/j  ←/→ pan  S wrap  L numbers  :number line  Shift-←/→ chunk  Enter show  p blame parent  a author  d date  x hash  / ? search"
+        "↑/k ↓/j  ←/→ pan  S wrap  L numbers  :number line  Shift-←/→ chunk  Enter show  . actions  p blame parent  a author  d date  x hash  / ? search"
             .to_owned()
     } else if app.mode == Mode::Log {
         // Keep the hint short by omitting the row format toggles (x hash,
@@ -1003,32 +1003,23 @@ const VIEW_HELP_ROWS: &[HelpRow] = &[
     (
         "O",
         &[(
-            list(DETAILED & !(LOG | STASH) | FILE),
+            list(DETAILED & !(LOG | STASH | BLAME)),
             "open commit on GitHub",
         )],
     ),
-    ("H", &[(status(DETAILED), "show selected file history")]),
     (
         "B",
         &[
-            (list(GREP), "open match in Blame"),
-            (list(FILE), "show blame columns"),
             (list(BLAME), "hide blame columns"),
             (status(DETAILED), "open bisect graph, when bisecting"),
         ],
     ),
     (
-        "A",
-        &[(status(DETAILED), "blame selected file or patch line")],
-    ),
-    (
         "Enter",
         &[
-            (list(REFLOG | BLAME), "open commit"),
+            (list(REFLOG), "open commit"),
             (list(BISECT), "open commit / expand focused gap"),
             (list(STASH), "open stash"),
-            (status(DETAILED), "open commit / toggle section or file"),
-            (list(GREP), "open file at match / fold group"),
             (list(GITHUB_SEARCH), "open remote file / fold group"),
         ],
     ),
@@ -1041,10 +1032,9 @@ const VIEW_HELP_ROWS: &[HelpRow] = &[
             ),
             (list(BISECT), "expand / collapse a commit gap"),
             (
-                list(GREP | GITHUB_SEARCH),
+                list(GITHUB_SEARCH),
                 "fold file or folder highlighted by the path cursor",
             ),
-            (status(DETAILED), "toggle section or file"),
         ],
     ),
     (
@@ -1065,7 +1055,7 @@ const VIEW_HELP_ROWS: &[HelpRow] = &[
     (
         "t / T",
         &[(
-            list(GREP | GITHUB_SEARCH),
+            list(GITHUB_SEARCH),
             "hide selected extension / clear filters",
         )],
     ),
@@ -1074,7 +1064,7 @@ const VIEW_HELP_ROWS: &[HelpRow] = &[
         &[
             (list(LOG), "clear commit type filters"),
             (show(DETAILED), "clear file filters"),
-            (list(FILES), "clear extension filters"),
+            (list(FILES | GREP), "clear extension filters"),
         ],
     ),
     (
@@ -1099,7 +1089,6 @@ const VIEW_HELP_ROWS: &[HelpRow] = &[
         )],
     ),
     ("M", &[(list(LOG), "hide / show merge commits")]),
-    ("p", &[(list(BLAME), "blame the file before this commit")]),
     ("L", &[(list(BLAME | FILE), "toggle line numbers")]),
     (
         "Backspace",
@@ -1128,14 +1117,8 @@ const VIEW_HELP_ROWS: &[HelpRow] = &[
     (
         "e",
         &[
-            (list(GREP), "open working file at matching line in editor"),
             (list(GITHUB_SEARCH), "open selected result on GitHub"),
             (list(GITHUB_FILE), "open selected line on GitHub"),
-            (
-                list(BLAME | FILE),
-                "open working file at selected line in editor",
-            ),
-            (status(DETAILED), "open working file at cursor in editor"),
         ],
     ),
     (
@@ -1337,6 +1320,10 @@ fn help_row(key: &str, text: &str) -> String {
 fn item_help(view: HelpView, pane: HelpPane) -> Vec<String> {
     let actions = match (view, pane) {
         _ if show(DETAILED).contains(view, pane) => crate::item_actions::SHOW,
+        _ if status(DETAILED).contains(view, pane) => crate::item_actions::STATUS,
+        (HelpView::Blame, HelpPane::List) => crate::item_actions::BLAME,
+        (HelpView::File, HelpPane::List) => crate::item_actions::FILE,
+        (HelpView::Grep, HelpPane::List) => crate::item_actions::GREP,
         (HelpView::Files, HelpPane::List) => crate::item_actions::FILES,
         (HelpView::Log, HelpPane::List) => crate::item_actions::LOG,
         (HelpView::Branches, HelpPane::List) => crate::item_actions::BRANCHES,
