@@ -13,10 +13,10 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   move between commits with `Shift-←/→`.
 - Press `.` or right-click a row in Log, Branches, Range-diff, Show, Status,
   Blame, Files, or Grep for a menu of what you can do with it, such as blaming a
-  file or browsing its history. At a commit that other branches leave from, it offers each branch's
-  own log.
-  Branches that diverged from where they are pushed, such as after a rebase,
-  also offer a range-diff, in both Log and Branches.
+  file or browsing its history. At a commit that other branches leave from, it
+  offers each branch's own log. Branches that diverged from where they are
+  pushed, such as after a rebase, also offer a range-diff, in both Log and
+  Branches.
 - Press `y` to copy the selected commit's full hash, the branch name in
   Branches, or the path in Status, Files, and Grep. The `.` menu also copies
   branch and tag names, paths with line numbers, and GitHub links to commits and

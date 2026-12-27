@@ -307,8 +307,9 @@ folder. Use `Z` to fold or expand all; Left/Right choose which folder in the
 path to fold. Enter opens the file at a match, `B` opens it in [Blame](#blame),
 and Backspace returns to the results. Press `H` for the history of a file or
 folder, or `.` or right-click for a menu of the row's actions, including copying
-its path with the line number. Press `t` to hide the selected file's extension, `T` to clear filters, or click the extension
-buttons. `/` and `?` search within the results, including inside folds.
+its path with the line number. Press `t` to hide the selected file's extension,
+`T` to clear filters, or click the extension buttons. `/` and `?` search within
+the results, including inside folds.
 
 Search GitHub with `glog gh search code needle --repo owner/repo`, using your
 GitHub CLI authentication. Results group by repository, folder, and file.
