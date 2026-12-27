@@ -1,12 +1,15 @@
 use crate::{
     ansi,
     app::{App, History, LogAction, Mode, ShowScroll, Title},
+    key_help::KeyHelp,
+    keys::{self, Action, HelpPane, HelpRow, HelpView, Keymap, Mark},
+    log_format::Field,
 };
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap},
+    widgets::{Block, Clear, List, ListItem, ListState, Padding, Paragraph, Tabs, Wrap},
     Frame,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -197,7 +200,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     match app.mode {
         Mode::Status => {
             if let Some(view) = &mut app.status_view {
-                view.draw_with_images(frame, chunks[1], &mut app.images);
+                view.draw_with_images(frame, chunks[1], &mut app.images, &app.keys);
             }
         }
         Mode::Grep | Mode::RangeDiff | Mode::GithubFile => {
@@ -206,6 +209,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 .filter(|(mode, _)| *mode == app.mode)
                 .map(|(_, index)| index);
             let search = app.search.clone();
+            if let Some(view) = &mut app.grep_view {
+                view.clear_button = app.keys.button(Action::ClearFilters, "all");
+            }
             if let Some(view) = app.pager_view() {
                 view.draw(frame, chunks[1], search.as_ref(), current);
             }
@@ -282,110 +288,62 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 .or_else(|| app.status.clone())
         })
         .flatten();
-    let mut help = if app.mode == Mode::Status {
-        status_error.clone().unwrap_or_else(|| {
-            let pan = if app.status_view.as_ref().is_some_and(|view| view.can_pan()) {
-                "  ←/→ pan"
-            } else {
-                ""
-            };
-            let log = if app.status_escape_goes_back() {
-                "Tab Log"
-            } else {
-                "Tab/Esc Log"
-            };
-            format!("↑/k ↓/j  . actions  e edit  Enter show/fold  s summary  U stats unit  C code stats  Shift-←/→ commit{pan}  {log}  Ctrl-L redraw · WATCH")
-        })
-    } else if let Some(message) = app.message() {
-        message.to_owned()
-    } else if app.mode == Mode::GithubFile {
-        "↑/k ↓/j  e GitHub  :number line  / ? search".to_owned()
-    } else if app.mode == Mode::Grep && app.history == History::GithubSearch {
-        "←/→ path/pan  Enter file/fold  e GitHub  z fold  Z fold all  t hide extension  T reset  / ? search".to_owned()
-    } else if app.mode == Mode::Grep && app.is_file_list() {
-        "←/→ pan  Enter open/fold  . actions  B blame  H history  e edit  z fold  / ? search"
-            .to_owned()
-    } else if app.mode == Mode::Grep {
-        "←/→ path/pan  Enter open/fold  . actions  B blame  z fold  Z fold all  t hide extension  T reset  / ? search"
-            .to_owned()
-    } else if app.mode == Mode::RangeDiff {
-        "↑/k ↓/j  Shift-←/→ commit  Enter/click show  . actions  z fold  Z fold all  / ? search"
-            .to_owned()
-    } else if app.history == History::Branches {
-        let remote = if app.selected_branch_for_diff().is_ok() {
-            "  r remote range-diff"
-        } else {
-            ""
-        };
-        format!("↑/k ↓/j  Enter/click branch log{remote}  . actions  e PR  d date  / ? search")
-    } else if app.mode == Mode::Log && app.history == History::Bisect {
-        "↑/k ↓/j select  ←/→ gap  Shift-←/→ commit  Enter show/expand  z expand/fold  / ? search"
-            .to_owned()
-    } else if app.mode == Mode::Log && app.history == History::Reflog {
-        "↑/k ↓/j  Shift-←/→ entry  Enter show  z fold  / ? search".to_owned()
-    } else if app.mode == Mode::Log && app.history == History::Stash {
-        "↑/k ↓/j  Shift-←/→ stash  Enter show  a author  d date  / ? search".to_owned()
-    } else if app.mode == Mode::Log && file_view {
-        "↑/k ↓/j  ←/→ pan  S wrap  L numbers  :number line  . actions  B blame  a author  d date  x hash  / ? search"
-            .to_owned()
-    } else if app.mode == Mode::Log && app.history == History::Blame {
-        "↑/k ↓/j  ←/→ pan  S wrap  L numbers  :number line  Shift-←/→ chunk  Enter show  . actions  p blame parent  a author  d date  x hash  / ? search"
-            .to_owned()
-    } else if app.mode == Mode::Log {
-        // Keep the hint short by omitting the row format toggles (x hash,
-        // s subject); the help screen lists every key.
-        "↑/k ↓/j  Shift-←/→ commit  Enter show  . actions  t hide type  z fold merge  Z fold all  a author  d date  r refs  / ? search".to_owned()
-    } else if !has_log {
-        "↑/k ↓/j  ←/→ pan  S wrap  [/ ] file  . actions  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
-            .to_owned()
-    } else if app.history == History::Stash {
-        "↑/k ↓/j  Shift-←/→ stash  ←/→ pan  S wrap  [/ ] file  . actions  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  Tab Stash  / ? search"
-            .to_owned()
+    let busy = if app.mode == Mode::Status {
+        status_error
     } else {
-        "↑/k ↓/j  Shift-←/→ commit  ←/→ pan  S wrap  [/ ] file  . actions  B blame  e edit  Enter/z fold  t hide type  T reset  s summary  / ? search"
-            .to_owned()
+        app.message().map(str::to_owned)
     };
-    if app.show_link_menu.is_some() {
-        help = "↑/k ↓/j choose  Enter open  Esc cancel".into();
+    let mut help = if app.show_link_menu.is_some() {
+        hints(
+            app,
+            &[
+                (MOVE, "choose"),
+                (&[], "Enter open"),
+                (&[Action::Cancel], "cancel"),
+            ],
+        )
     } else if app.item_menu.is_some() {
-        help = "↑/k ↓/j choose  Enter or the listed key acts  Esc cancel".into();
+        hints(
+            app,
+            &[
+                (MOVE, "choose"),
+                (&[], "Enter or the listed key acts"),
+                (&[Action::Cancel], "cancel"),
+            ],
+        )
     } else if app.view_menu.is_some() {
-        help = "↑/k ↓/j choose  Enter switch  Esc cancel".into();
-    } else if app.help.is_some() {
-        help = "Help: ↑/k ↓/j scroll  Space/b page  Home/End  wheel scroll  Esc/h/q close".into();
-    } else if status_error.is_none() && app.message().is_none() {
-        if app.mode == Mode::Show
-            && app
-                .show_rows
-                .get(app.show_cursor)
-                .is_some_and(|row| row.message_entry(&app.show_links).is_some())
-        {
-            help = format!("Enter open link  {help}");
+        hints(
+            app,
+            &[
+                (MOVE, "choose"),
+                (&[], "Enter switch"),
+                (&[Action::Cancel], "cancel"),
+            ],
+        )
+    } else if let Some(help) = &app.help {
+        let closing: Hint = (&[Action::Cancel, Action::Help, Action::Quit], "close");
+        match help {
+            Help::Keys(keys) => match &keys.message {
+                Some(message) => message.clone(),
+                None if keys.details => hints(app, &[(MOVE, "other actions"), closing]),
+                None => {
+                    let edit: Hint = (
+                        &[],
+                        "? explain  ←/→ key  Enter change  + add  Del/- remove  Backspace default",
+                    );
+                    hints(app, &[(MOVE, "select"), edit, (PAGE, "page"), closing])
+                }
+            },
+            Help::Command(_) => {
+                let ends: Hint = (&[], "Home/End  wheel scroll");
+                hints(app, &[(MOVE, "scroll"), (PAGE, "page"), ends, closing])
+            }
         }
-        let back = if app.mode == Mode::Show && app.has_log_view() && !app.has_show_reference_back()
-        {
-            if app.has_reference_back() {
-                "  Esc back  Backspace return"
-            } else {
-                "  Esc back"
-            }
-        } else if app.mode == Mode::Status && app.has_reference_back() {
-            if app.status_escape_goes_back() {
-                "  Esc/Backspace back"
-            } else {
-                "  Backspace back"
-            }
-        } else if app.has_reference_back()
-            || (app.history == History::Blame && app.has_blame_back())
-        {
-            "  Esc/Backspace back"
-        } else if app.views.in_command() && app.mode != Mode::Status {
-            "  Esc back"
-        } else {
-            ""
-        };
-        help = format!("V views  h help  q quit{back}  : command  {help}");
-    }
+    } else if let Some(message) = busy {
+        message
+    } else {
+        view_hints(app, has_log, file_view)
+    };
     if let Some(hint) = app.keyboard_layout_hint {
         help = format!(
             "Unrecognized key ‘{}’ — check your keyboard layout",
@@ -396,28 +354,19 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Paragraph::new(help).style(Style::default().fg(Color::Gray)),
         chunks[2],
     );
-    let help_view = match app.history {
-        History::RangeDiff => HelpView::RangeDiff,
-        History::Grep if app.is_file_list() => HelpView::Files,
-        History::Grep => HelpView::Grep,
-        History::GithubSearch if app.mode == Mode::GithubFile => HelpView::GithubFile,
-        History::GithubSearch => HelpView::GithubSearch,
-        _ if !has_log => HelpView::Detail,
-        History::Log => HelpView::Log,
-        History::Bisect => HelpView::Bisect,
-        History::Reflog => HelpView::Reflog,
-        History::Blame if file_view => HelpView::File,
-        History::Blame => HelpView::Blame,
-        History::Stash => HelpView::Stash,
-        History::Branches => HelpView::Branches,
-    };
-    match &app.help {
-        Some(Help::Keys) => draw_help(
-            frame,
-            &help_text(help_view, HelpPane::of(app.mode)),
-            &mut app.help_scroll,
-        ),
-        Some(Help::Command(text)) => draw_help(frame, text, &mut app.help_scroll),
+    let focus = keys::focus(app);
+    match &mut app.help {
+        Some(Help::Keys(help)) => {
+            let rows = app.keys.help_rows(focus.0, focus.1);
+            draw_key_help(frame, &app.keys, rows, focus, help, &mut app.help_scroll);
+        }
+        Some(Help::Command(text)) => {
+            let lines: Vec<_> = text.lines().map(Line::raw).collect();
+            let width = help_width(frame, lines.iter().cloned(), 0);
+            let height = wrapped_height(&lines, usize::from(width.saturating_sub(2)));
+            let area = help_area(frame, width, height, &mut app.help_scroll);
+            draw_help(frame, area, lines, height, &app.help_scroll);
+        }
         None => {}
     }
     if let Some(menu) = &app.show_link_menu {
@@ -439,7 +388,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         let width = items.iter().map(ListItem::width).max().unwrap_or(0) + 4;
         draw_choice_menu(frame, " Open link ", items, width.max(16), menu.selected);
     } else if let Some(menu) = &mut app.item_menu {
-        draw_item_menu(frame, menu);
+        draw_item_menu(frame, menu, &app.keys);
     } else if let Some(selected) = app.view_menu {
         draw_view_menu(frame, app, selected);
     }
@@ -661,7 +610,7 @@ fn fit_trail(trail: &[&str], width: usize) -> String {
     crate::log_format::truncate(&shortened, width)
 }
 
-fn draw_item_menu(frame: &mut Frame, menu: &mut crate::item_actions::Menu) {
+fn draw_item_menu(frame: &mut Frame, menu: &mut crate::item_actions::Menu, keys: &Keymap) {
     // Borders, the highlight symbol, and a trailing space.
     const CHROME: usize = 5;
     let label_width = menu
@@ -676,7 +625,7 @@ fn draw_item_menu(frame: &mut Frame, menu: &mut crate::item_actions::Menu) {
         .map(|entry| {
             let label = &entry.label;
             let padding = label_width - Span::raw(label).width() + 2;
-            let key = entry.action().map(|action| action.key_label());
+            let key = entry.action().map(|item| keys.hint(&[item.action]));
             let key = format!("{:>5}", key.unwrap_or_default());
             ListItem::new(Line::from(vec![
                 Span::raw(label.clone()),
@@ -758,595 +707,250 @@ fn draw_choice_menu_at(
     (inner, state.offset())
 }
 
-/// The help shown over the current view.
-pub enum Help {
-    Keys,
-    /// Command-line help requested from the colon prompt.
-    Command(String),
-}
-
-/// The session a help screen describes.
-#[derive(Clone, Copy)]
-enum HelpView {
-    Log,
-    Reflog,
-    Bisect,
-    Blame,
-    Stash,
-    /// Show, Diff, or Status without a Log to return to.
-    Detail,
-    File,
-    Branches,
-    RangeDiff,
-    Grep,
-    Files,
-    GithubSearch,
-    GithubFile,
-}
-
-/// The focused part of a session. Sessions without Show or Status are
-/// always on their List.
-#[derive(Clone, Copy)]
-enum HelpPane {
-    /// The session's own view, such as a Log, a Blame, or search results.
-    List,
-    Show,
-    Status,
-}
-
-impl HelpPane {
-    fn of(mode: Mode) -> Self {
-        match mode {
-            Mode::Show => Self::Show,
-            Mode::Status => Self::Status,
-            Mode::Log | Mode::Grep | Mode::GithubFile | Mode::RangeDiff => Self::List,
+fn fold_label(app: &App, index: usize) -> String {
+    let mut label = app.log_folds.label(index);
+    if let Some(next) = app.log_folds.next_fold(index) {
+        let key = app.keys.hint(&[Action::Fold]);
+        if !key.is_empty() {
+            label.push_str(&format!(" · {key}: {next}"));
         }
     }
+    label
 }
 
-/// The sessions and panes a key description applies to.
-#[derive(Clone, Copy)]
-struct Scope {
-    views: u16,
-    panes: u8,
+/// Actions and what to say of their keys, or without actions, the hint itself.
+type Hint = (&'static [Action], &'static str);
+
+const MOVE: &[Action] = &[Action::Up, Action::Down];
+const PAGE: &[Action] = &[Action::PageDown, Action::PageUp];
+const SIDEWAYS: &[Action] = &[Action::Left, Action::Right];
+const ENTRIES: &[Action] = &[Action::PreviousEntry, Action::NextEntry];
+const FILES: &[Action] = &[Action::PreviousFile, Action::NextFile];
+const AUTHOR: Hint = (&[Action::Toggle(Field::Author)], "author");
+const DATE: Hint = (&[Action::Toggle(Field::Date)], "date");
+const HASH: Hint = (&[Action::Toggle(Field::Hash)], "hash");
+const SEARCH: Hint = (&[Action::Search, Action::SearchBackward], "search");
+const LINE_NUMBER: Hint = (&[Action::Command], "line number");
+const ACTIONS: Hint = (&[Action::Menu], "actions");
+const CLEAR_FILTERS: Hint = (&[Action::ClearFilters], "reset");
+
+fn hints(app: &App, hints: &[Hint]) -> String {
+    hints
+        .iter()
+        .filter_map(|&(actions, text)| {
+            if actions.is_empty() {
+                return Some(text.to_owned());
+            }
+            // Actions can be left without keys.
+            let keys = app.keys.hint(actions);
+            (!keys.is_empty()).then(|| format!("{keys} {text}").trim_end().to_owned())
+        })
+        .collect::<Vec<_>>()
+        .join("  ")
 }
 
-impl Scope {
-    fn contains(self, view: HelpView, pane: HelpPane) -> bool {
-        self.views & view_bit(view) != 0 && self.panes & pane_bit(pane) != 0
-    }
-}
-
-const fn view_bit(view: HelpView) -> u16 {
-    1 << view as u16
-}
-
-const fn pane_bit(pane: HelpPane) -> u8 {
-    1 << pane as u8
-}
-
-const LOG: u16 = view_bit(HelpView::Log);
-const REFLOG: u16 = view_bit(HelpView::Reflog);
-const BISECT: u16 = view_bit(HelpView::Bisect);
-const BLAME: u16 = view_bit(HelpView::Blame);
-const STASH: u16 = view_bit(HelpView::Stash);
-const DETAIL: u16 = view_bit(HelpView::Detail);
-const FILE: u16 = view_bit(HelpView::File);
-const BRANCHES: u16 = view_bit(HelpView::Branches);
-const RANGE_DIFF: u16 = view_bit(HelpView::RangeDiff);
-const GREP: u16 = view_bit(HelpView::Grep);
-const GITHUB_SEARCH: u16 = view_bit(HelpView::GithubSearch);
-const GITHUB_FILE: u16 = view_bit(HelpView::GithubFile);
-const EVERY_VIEW: u16 = u16::MAX;
-/// Sessions with Show and Status panes.
-const DETAILED: u16 = LOG | REFLOG | BISECT | BLAME | STASH | DETAIL;
-const FILES: u16 = view_bit(HelpView::Files);
-/// Views whose results fold by path.
-const SEARCHES: u16 = GREP | GITHUB_SEARCH | FILES;
-/// Plain text pagers.
-const PAGERS: u16 = RANGE_DIFF | GITHUB_FILE;
-
-const LIST: u8 = pane_bit(HelpPane::List);
-const SHOW: u8 = pane_bit(HelpPane::Show);
-const STATUS: u8 = pane_bit(HelpPane::Status);
-const EVERY_PANE: u8 = LIST | SHOW | STATUS;
-
-const fn on(views: u16, panes: u8) -> Scope {
-    Scope { views, panes }
-}
-
-const fn list(views: u16) -> Scope {
-    on(views, LIST)
-}
-
-const fn show(views: u16) -> Scope {
-    on(views, SHOW)
-}
-
-const fn status(views: u16) -> Scope {
-    on(views, STATUS)
-}
-
-const fn anywhere(views: u16) -> Scope {
-    on(views, EVERY_PANE)
-}
-
-/// A key and its descriptions; the first scope containing the help screen's
-/// session and pane applies, and a row without one is omitted there. Rows
-/// without a key are shown verbatim.
-type HelpRow = (&'static str, &'static [(Scope, &'static str)]);
-
-const AUTHOR_BADGES: &str =
-    "  Author badges: +꩜ Codex  +❋ Claude Code  +✦ Gemini  +N other coauthors";
-
-const HELP_ROWS: &[HelpRow] = &[
-    ("", &[(anywhere(EVERY_VIEW), "Navigation")]),
-    (
-        "↑/k, ↓/j",
-        &[
-            (list(LOG | REFLOG | BLAME | STASH), "previous / next"),
-            (list(BISECT), "select a commit or range"),
-            (on(DETAILED, SHOW | STATUS), "move cursor"),
-            (list(FILE), "previous / next line"),
-            (list(BRANCHES), "select a branch or shared ancestor"),
-            (list(PAGERS), "move cursor"),
-            (list(SEARCHES), "previous / next result or group"),
-        ],
-    ),
-    (
-        "Mouse wheel",
-        &[
-            (list(PAGERS), "scroll up / down"),
-            (
-                list(SEARCHES),
-                "scroll; click to focus, click focused item again to act",
-            ),
-        ],
-    ),
-    ("Page Up/b", &[(anywhere(EVERY_VIEW), "page up")]),
-    ("Page Down/Space/f", &[(anywhere(EVERY_VIEW), "page down")]),
-    (
-        ":number",
-        &[(list(BLAME | FILE | GITHUB_FILE), "jump to a source line")],
-    ),
-    (
-        "←/→",
-        &[
-            (list(BISECT), "focus a commit gap"),
-            (list(BLAME | FILE), "pan source text"),
-            (list(FILES), "pan path"),
-            (
-                list(GREP | GITHUB_SEARCH),
-                "select fold target; at last target, → pans and ← pans back",
-            ),
-            (
-                show(DETAILED),
-                "pan; choose folder or file on summary paths",
-            ),
-            (status(DETAILED), "pan"),
-        ],
-    ),
-    (
-        "S",
-        &[
-            (list(BLAME | FILE), "toggle line wrapping"),
-            (show(DETAILED), "toggle line wrapping"),
-        ],
-    ),
-    (
-        "Shift-←/→",
-        &[
-            (anywhere(LOG | BISECT), "previous / next commit"),
-            (list(RANGE_DIFF), "previous / next commit"),
-            (anywhere(REFLOG), "previous / next reflog entry"),
-            (anywhere(BLAME), "previous / next commit chunk"),
-            (anywhere(STASH), "previous / next stash"),
-        ],
-    ),
-    ("[, ]", &[(show(DETAILED), "previous / next changed file")]),
-    ("+, -", &[(show(DETAILED), "more / fewer context lines")]),
-    // Show links nothing in stash messages.
-    (
-        "Click link",
-        &[(show(DETAILED & !STASH), "follow a commit or open a link")],
-    ),
-    (
-        "g/<, G/>",
-        &[(anywhere(EVERY_VIEW), "top / bottom (also Home/End)")],
-    ),
-    ("", &[(anywhere(EVERY_VIEW), "")]),
-    (
-        "a/d/r/x/s",
-        &[(list(LOG | BISECT), "toggle author/date/refs/hash/subject")],
-    ),
-    (
-        "a/d/x",
-        &[
-            (list(BLAME), "toggle author/date/hash"),
-            (list(FILE), "show author/date/hash; enable line history"),
-        ],
-    ),
-    ("d", &[(list(BRANCHES), "show / hide dates")]),
-    (
-        "",
-        &[(
-            list(BISECT),
-            "  HEAD checked out   ! culprit   ? possible culprit",
-        )],
-    ),
-    ("a/d", &[(list(STASH), "toggle author/date")]),
-    ("", &[(list(LOG | BLAME), AUTHOR_BADGES)]),
-];
-
-/// Keys listed after those acting on the selected row.
-const VIEW_HELP_ROWS: &[HelpRow] = &[
-    ("", &[(anywhere(EVERY_VIEW), "Views and search")]),
-    (
-        ":command",
-        &[(
-            anywhere(EVERY_VIEW),
-            "open a glog command (e.g. :grep TODO; :help lists them); Esc returns",
-        )],
-    ),
-    ("V", &[(anywhere(EVERY_VIEW), "open the view menu")]),
-    (
-        "W",
-        &[
-            (
-                on(LOG | REFLOG | BISECT | STASH, LIST | SHOW),
-                "toggle watch",
-            ),
-            (list(BRANCHES | FILES), "toggle watch"),
-        ],
-    ),
-    // Stashes and working tree changes have no GitHub commit page.
-    (
-        "O",
-        &[(
-            list(DETAILED & !(LOG | STASH | BLAME)),
-            "open commit on GitHub",
-        )],
-    ),
-    (
-        "B",
-        &[
-            (list(BLAME), "hide blame columns"),
-            (status(DETAILED), "open bisect graph, when bisecting"),
-        ],
-    ),
-    (
-        "Enter",
-        &[
-            (list(REFLOG), "open commit"),
-            (list(BISECT), "open commit / expand focused gap"),
-            (list(STASH), "open stash"),
-            (list(GITHUB_SEARCH), "open remote file / fold group"),
-        ],
-    ),
-    (
-        "z",
-        &[
-            (
-                list(REFLOG),
-                "fold rebase, rebase chain, amend chain, or visits",
-            ),
-            (list(BISECT), "expand / collapse a commit gap"),
-            (
-                list(GITHUB_SEARCH),
-                "fold file or folder highlighted by the path cursor",
-            ),
-        ],
-    ),
-    (
-        "",
-        &[(
-            list(REFLOG),
-            "At a chain head: rebases / latest steps / folded chain",
-        )],
-    ),
-    (
-        "Z",
-        &[
-            (list(LOG), "expand / fold all merges"),
-            (list(RANGE_DIFF), "expand / fold all changes"),
-            (list(SEARCHES), "expand / fold all files and folders"),
-        ],
-    ),
-    (
-        "t / T",
-        &[(
-            list(GITHUB_SEARCH),
-            "hide selected extension / clear filters",
-        )],
-    ),
-    (
-        "T",
-        &[
-            (list(LOG), "clear commit type filters"),
-            (show(DETAILED), "clear file filters"),
-            (list(FILES | GREP), "clear extension filters"),
-        ],
-    ),
-    (
-        "click gap",
-        &[(
-            list(BISECT),
-            "focus a commit count; click again or Enter/z expands / collapses",
-        )],
-    ),
-    (
-        "click path",
-        &[(
-            show(DETAILED),
-            "focus folder or file on summaries; click again to fold",
-        )],
-    ),
-    (
-        "click filter",
-        &[(
-            show(DETAILED),
-            "toggle file category; summary totals follow visible files",
-        )],
-    ),
-    ("M", &[(list(LOG), "hide / show merge commits")]),
-    ("L", &[(list(BLAME | FILE), "toggle line numbers")]),
-    (
-        "Backspace",
-        &[
-            // A followed reference opens as a Log, whatever it was followed from.
-            (
-                anywhere(LOG),
-                "return after following a link or opening blame",
-            ),
-            (anywhere(REFLOG | DETAIL), "return after opening blame"),
-            (show(BISECT), "return to Bisect"),
-            (anywhere(BISECT), "return to the previous view"),
-            (anywhere(BLAME), "return to the previous blame or review"),
-            (list(FILE), "return to the previous blame, if any"),
-            (
-                list(GITHUB_FILE),
-                "return to GitHub search results, if opened from search (also Esc)",
-            ),
-            (
-                list(RANGE_DIFF),
-                "return to the previous view, if any (also Esc)",
-            ),
-            (list(BRANCHES), "return here from a branch Log"),
-        ],
-    ),
-    (
-        "e",
-        &[
-            (list(GITHUB_SEARCH), "open selected result on GitHub"),
-            (list(GITHUB_FILE), "open selected line on GitHub"),
-        ],
-    ),
-    (
-        "C",
-        &[(
-            on(DETAILED, SHOW | STATUS),
-            "toggle code / all-line statistics in summaries",
-        )],
-    ),
-    (
-        "U",
-        &[(
-            on(DETAILED, SHOW | STATUS),
-            "cycle line, Unicode word, and character statistics",
-        )],
-    ),
-    (
-        "s",
-        &[(on(DETAILED, SHOW | STATUS), "toggle file summary / patch")],
-    ),
-    (
-        "Escape",
-        &[
-            (list(LOG), "return after following a commit link / cancel"),
-            (
-                show(LOG),
-                "return after following a commit link / return to Log / cancel",
-            ),
-            (status(LOG), "return to Log / cancel"),
-            (on(REFLOG, SHOW | STATUS), "return to Reflog / cancel"),
-            (on(BISECT, SHOW | STATUS), "return to Bisect / cancel"),
-            (list(BISECT), "return to Status / cancel"),
-            (show(BLAME), "return to Blame / cancel"),
-            (
-                list(BLAME),
-                "return to the previous blame or review / cancel",
-            ),
-            (show(STASH), "return to Stash / cancel"),
-            (list(REFLOG | STASH), "cancel"),
-            (list(FILE | GREP), "close help / cancel search"),
-            (
-                list(RANGE_DIFF),
-                "return to previous view / close help / cancel search",
-            ),
-            (
-                list(GITHUB_SEARCH),
-                "cancel file loading / close help / cancel search",
-            ),
-            (
-                list(GITHUB_FILE),
-                "return to search results / close help / cancel search",
-            ),
-            (
-                list(BRANCHES),
-                "cancel range-diff loading / return here from a branch Log / cancel",
-            ),
-        ],
-    ),
-    (
-        "Tab",
-        &[
-            (list(LOG | BLAME), "switch to detail"),
-            (list(REFLOG | BISECT | STASH), "switch to Show"),
-            (on(LOG, SHOW | STATUS), "switch to Log"),
-            (on(REFLOG, SHOW | STATUS), "switch to Reflog"),
-            (on(BISECT, SHOW | STATUS), "switch to Bisect"),
-            (on(BLAME, SHOW | STATUS), "switch to Blame"),
-            (on(STASH, SHOW | STATUS), "switch to Stash"),
-            (list(GREP), "open file at match / fold group"),
-            (list(FILES), "open file / fold group"),
-            (list(GITHUB_SEARCH), "open remote file / fold group"),
-        ],
-    ),
-    // Status has no search.
-    (
-        "/, ?",
-        &[(
-            on(EVERY_VIEW, LIST | SHOW),
-            "search forward / backward (Ctrl-R toggles regex in prompt)",
-        )],
-    ),
-    (
-        "n, N",
-        &[(on(EVERY_VIEW, LIST | SHOW), "repeat / reverse search")],
-    ),
-    ("Ctrl-L", &[(anywhere(EVERY_VIEW), "redraw the screen")]),
-    ("", &[(anywhere(EVERY_VIEW), "")]),
-    ("h", &[(anywhere(EVERY_VIEW), "close help")]),
-    ("q", &[(anywhere(EVERY_VIEW), "quit glog (or close help)")]),
-    ("", &[(list(BRANCHES), "")]),
-    (
-        "",
-        &[(list(BRANCHES), "  Refs use the same decorations as Log.")],
-    ),
-    (
-        "",
-        &[(
-            list(BRANCHES),
-            "  Branches at the same commit share a node.",
-        )],
-    ),
-    (
-        "",
-        &[(
-            list(BRANCHES),
-            "  Remote ranges replace the local branch in branching-point resolution.",
-        )],
-    ),
-    (
-        "",
-        &[(
-            list(BRANCHES),
-            "  Patch summaries count distinct equivalent patches on shown branches.",
-        )],
-    ),
-    (
-        "",
-        &[(
-            list(BRANCHES),
-            "  Shared commits, merges, and empty commits do not count.",
-        )],
-    ),
-    (
-        "",
-        &[(
-            list(BRANCHES),
-            "  PR badges load using gh authentication; click a badge or e to open.",
-        )],
-    ),
-    (
-        "",
-        &[(
-            list(BRANCHES),
-            "  Badges match the remote branch that git push targets.",
-        )],
-    ),
-    (
-        "",
-        &[(
-            list(BRANCHES),
-            "  Dates show the latest ref update, or the commit date.",
-        )],
-    ),
-    (
-        "",
-        &[(
-            list(BRANCHES),
-            "  The remote default tip is labelled, e.g. origin/main.",
-        )],
-    ),
-    (
-        "",
-        &[(
-            list(BRANCHES),
-            "  ◆ current branch   ● local branch   ○ remote tip",
-        )],
-    ),
-    (
-        "",
-        &[(list(BRANCHES), "  ● shared ancestor (where histories meet)")],
-    ),
-    (
-        "",
-        &[(list(BRANCHES), "  Merged branches open their full history.")],
-    ),
-    (
-        "",
-        &[(
-            list(BRANCHES),
-            "  Merged tips alone do not cut off other Logs.",
-        )],
-    ),
-];
-
-fn help_text(view: HelpView, pane: HelpPane) -> String {
-    let rows = |rows: &[HelpRow]| -> Vec<String> {
-        rows.iter()
-            .filter_map(|(key, texts)| {
-                let (_, text) = texts.iter().find(|(scope, _)| scope.contains(view, pane))?;
-                Some(help_row(key, text))
-            })
-            .collect()
-    };
-    let mut lines = rows(HELP_ROWS);
-    lines.extend(item_help(view, pane));
-    lines.extend(rows(VIEW_HELP_ROWS));
-    lines.join("\n")
-}
-
-fn help_row(key: &str, text: &str) -> String {
-    if key.is_empty() {
-        text.to_owned()
-    } else {
-        format!("  {key:<18}{text}")
-    }
-}
-
-/// The keys acting on the selected row, where rows have such actions.
-fn item_help(view: HelpView, pane: HelpPane) -> Vec<String> {
-    let actions = match (view, pane) {
-        _ if show(DETAILED).contains(view, pane) => crate::item_actions::SHOW,
-        _ if status(DETAILED).contains(view, pane) => crate::item_actions::STATUS,
-        (HelpView::Blame, HelpPane::List) => crate::item_actions::BLAME,
-        (HelpView::File, HelpPane::List) => crate::item_actions::FILE,
-        (HelpView::Grep, HelpPane::List) => crate::item_actions::GREP,
-        (HelpView::Files, HelpPane::List) => crate::item_actions::FILES,
-        (HelpView::Log, HelpPane::List) => crate::item_actions::LOG,
-        (HelpView::Branches, HelpPane::List) => crate::item_actions::BRANCHES,
-        (HelpView::RangeDiff, HelpPane::List) => crate::item_actions::RANGE_DIFF_PAIRS,
-        _ => return Vec::new(),
-    };
-    let stash = matches!(view, HelpView::Stash);
-    let mut lines = vec!["Selected row".to_owned()];
-    lines.extend(
-        actions
-            .iter()
-            .filter_map(|action| Some(help_row(&action.key_label(), (action.help)(stash)?))),
-    );
-    lines.push(help_row(
-        ".",
-        if matches!((view, pane), (HelpView::Log, HelpPane::List)) {
-            "open a menu of these and of branches leaving here (also right-click)"
+/// The keys to remember in the current view, most important first, as narrow
+/// terminals cut the line short. The help screen lists every key.
+fn view_hints(app: &App, has_log: bool, file_view: bool) -> String {
+    let mut line: Vec<Hint> = vec![
+        (&[Action::ViewMenu], "views"),
+        (&[Action::Help], "help"),
+        (&[Action::Quit], "quit"),
+    ];
+    const BOTH: Hint = (&[Action::Cancel, Action::Back], "back");
+    const ESCAPE: Hint = (&[Action::Cancel], "back");
+    if app.mode == Mode::Show && app.has_log_view() && !app.has_show_reference_back() {
+        line.push(ESCAPE);
+        if app.has_reference_back() {
+            line.push((&[Action::Back], "return"));
+        }
+    } else if app.mode == Mode::Status && app.has_reference_back() {
+        line.push(if app.status_escape_goes_back() {
+            BOTH
         } else {
-            "open a menu of these actions (also right-click)"
-        },
-    ));
-    lines.push(String::new());
-    lines
+            (&[Action::Back], "back")
+        });
+    } else if app.has_reference_back() || (app.history == History::Blame && app.has_blame_back()) {
+        line.push(BOTH);
+    } else if app.views.in_command() && app.mode != Mode::Status {
+        line.push(ESCAPE);
+    }
+    line.push((&[Action::Command], "command"));
+    if app.mode == Mode::Show
+        && app
+            .show_rows
+            .get(app.show_cursor)
+            .is_some_and(|row| row.message_entry(&app.show_links).is_some())
+    {
+        line.push((&[Action::Open], "open link"));
+    }
+    match app.mode {
+        Mode::Status => {
+            line.extend_from_slice(&[
+                (MOVE, ""),
+                ACTIONS,
+                (&[Action::Edit], "edit"),
+                (&[Action::Open], "show/fold"),
+                (&[Action::Summary], "summary"),
+                (&[Action::StatUnit], "stats unit"),
+                (&[Action::CodeStats], "code stats"),
+                (ENTRIES, "commit"),
+            ]);
+            if app.status_view.as_ref().is_some_and(|view| view.can_pan()) {
+                line.push((SIDEWAYS, "pan"));
+            }
+            line.push(if app.status_escape_goes_back() {
+                (&[Action::Switch], "Log")
+            } else {
+                (&[Action::Switch, Action::Cancel], "Log")
+            });
+            line.push((&[Action::Redraw], "redraw"));
+            line.push((&[], "· WATCH"));
+        }
+        Mode::GithubFile => {
+            line.extend_from_slice(&[(MOVE, ""), (&[Action::Edit], "GitHub"), LINE_NUMBER, SEARCH])
+        }
+        Mode::Grep if app.history == History::GithubSearch => line.extend_from_slice(&[
+            (SIDEWAYS, "path/pan"),
+            (&[Action::Open], "file/fold"),
+            (&[Action::Edit], "GitHub"),
+            (&[Action::Fold], "fold"),
+            (&[Action::FoldAll], "fold all"),
+            (&[Action::Hide], "hide extension"),
+            CLEAR_FILTERS,
+            SEARCH,
+        ]),
+        Mode::Grep if app.is_file_list() => line.extend_from_slice(&[
+            (SIDEWAYS, "pan"),
+            (&[Action::Open], "open/fold"),
+            ACTIONS,
+            (&[Action::Blame], "blame"),
+            (&[Action::FileHistory], "history"),
+            (&[Action::Edit], "edit"),
+            (&[Action::Fold], "fold"),
+            SEARCH,
+        ]),
+        Mode::Grep => line.extend_from_slice(&[
+            (SIDEWAYS, "path/pan"),
+            (&[Action::Open], "open/fold"),
+            ACTIONS,
+            (&[Action::Blame], "blame"),
+            (&[Action::Fold], "fold"),
+            (&[Action::FoldAll], "fold all"),
+            (&[Action::Hide], "hide extension"),
+            CLEAR_FILTERS,
+            SEARCH,
+        ]),
+        Mode::RangeDiff => line.extend_from_slice(&[
+            (MOVE, ""),
+            (ENTRIES, "commit"),
+            (&[Action::Open], "or click show"),
+            ACTIONS,
+            (&[Action::Fold], "fold"),
+            (&[Action::FoldAll], "fold all"),
+            SEARCH,
+        ]),
+        Mode::Log | Mode::Show if app.history == History::Branches => {
+            line.extend_from_slice(&[(MOVE, ""), (&[Action::Open], "or click branch log")]);
+            if app.selected_branch_for_diff().is_ok() {
+                line.push((&[Action::RemoteDiff], "remote range-diff"));
+            }
+            line.extend_from_slice(&[ACTIONS, (&[Action::Edit], "PR"), DATE, SEARCH]);
+        }
+        Mode::Log => {
+            line.push((
+                MOVE,
+                if app.history == History::Bisect {
+                    "select"
+                } else {
+                    ""
+                },
+            ));
+            match app.history {
+                History::Bisect => line.extend_from_slice(&[
+                    (SIDEWAYS, "gap"),
+                    (ENTRIES, "commit"),
+                    (&[Action::Open], "show/expand"),
+                    (&[Action::Fold], "expand/fold"),
+                ]),
+                History::Reflog => line.extend_from_slice(&[
+                    (ENTRIES, "entry"),
+                    (&[Action::Open], "show"),
+                    (&[Action::Fold], "fold"),
+                ]),
+                History::Stash => line.extend_from_slice(&[
+                    (ENTRIES, "stash"),
+                    (&[Action::Open], "show"),
+                    AUTHOR,
+                    DATE,
+                ]),
+                History::Blame => {
+                    line.extend_from_slice(&[
+                        (SIDEWAYS, "pan"),
+                        (&[Action::Wrap], "wrap"),
+                        (&[Action::LineNumbers], "numbers"),
+                        LINE_NUMBER,
+                    ]);
+                    if file_view {
+                        line.extend_from_slice(&[ACTIONS, (&[Action::BlameColumns], "blame")]);
+                    } else {
+                        line.extend_from_slice(&[
+                            (ENTRIES, "chunk"),
+                            (&[Action::Open], "show"),
+                            ACTIONS,
+                            (&[Action::BlameParent], "blame parent"),
+                        ]);
+                    }
+                    line.extend_from_slice(&[AUTHOR, DATE, HASH]);
+                }
+                // Keep the hint short by omitting the hash and subject toggles.
+                _ => line.extend_from_slice(&[
+                    (ENTRIES, "commit"),
+                    (&[Action::Open], "show"),
+                    ACTIONS,
+                    (&[Action::Hide], "hide type"),
+                    (&[Action::Fold], "fold merge"),
+                    (&[Action::FoldAll], "fold all"),
+                    AUTHOR,
+                    DATE,
+                    (&[Action::Toggle(Field::Refs)], "refs"),
+                ]),
+            }
+            line.push(SEARCH);
+        }
+        Mode::Show => {
+            line.push((MOVE, ""));
+            let stash = app.history == History::Stash;
+            if has_log {
+                line.push((ENTRIES, if stash { "stash" } else { "commit" }));
+            }
+            line.extend_from_slice(&[
+                (SIDEWAYS, "pan"),
+                (&[Action::Wrap], "wrap"),
+                (FILES, "file"),
+                ACTIONS,
+                (&[Action::Blame], "blame"),
+                (&[Action::Edit], "edit"),
+                (&[Action::Open, Action::Fold], "fold"),
+                (&[Action::Hide], "hide type"),
+                CLEAR_FILTERS,
+                (&[Action::Summary], "summary"),
+            ]);
+            if stash && has_log {
+                line.push((&[Action::Switch], "Stash"));
+            }
+            line.push(SEARCH);
+        }
+    }
+    hints(app, &line)
+}
+
+/// The help shown over the current view.
+pub enum Help {
+    /// Boxed as it is much larger than the other variant.
+    Keys(Box<KeyHelp>),
+    /// Command-line help requested from the colon prompt.
+    Command(String),
 }
 
 #[derive(Default)]
@@ -1373,6 +977,19 @@ impl HelpScroll {
         self.offset = self.maximum;
     }
 
+    /// The lines in view.
+    pub fn window(&self) -> std::ops::Range<usize> {
+        self.offset..self.offset + self.height
+    }
+
+    /// Scroll as little as needed to show the lines, or at least the first.
+    pub fn reveal(&mut self, lines: std::ops::Range<usize>) {
+        self.offset = self
+            .offset
+            .max(lines.end.saturating_sub(self.height))
+            .min(lines.start);
+    }
+
     fn viewport(&mut self, lines: usize, height: usize) {
         self.height = height;
         self.maximum = lines.saturating_sub(height);
@@ -1380,37 +997,237 @@ impl HelpScroll {
     }
 }
 
-fn draw_help(frame: &mut Frame, text: &str, scroll: &mut HelpScroll) {
+fn draw_key_help(
+    frame: &mut Frame,
+    keys: &Keymap,
+    mut rows: Vec<HelpRow>,
+    focus: (HelpView, HelpPane),
+    help: &mut KeyHelp,
+    scroll: &mut HelpScroll,
+) {
+    // Leave room for what the cursor adds, so that moving it shifts nothing.
+    let column = rows.iter().map(cell_width).max().unwrap_or(0) + 6;
+    let count = help.arrange(&mut rows).unwrap_or(1);
+    let unwrapped = rows
+        .iter()
+        .flat_map(|row| help_lines(row, column, usize::MAX));
+    // Every row leaves room for the mark that follows the selected one.
+    const MARK: &str = "  ?";
+    let width = help_width(frame, unwrapped, MARK.len());
+    let inner = usize::from(width.saturating_sub(2));
+    let text_width = inner.saturating_sub(MARK.len());
+    let mut lines: Vec<_> = rows
+        .iter()
+        .map(|row| help_lines(row, column, text_width))
+        .collect();
+    let heights: Vec<_> = lines
+        .iter()
+        .map(|lines| wrapped_height(lines, inner))
+        .collect();
+    let area = help_area(frame, width, heights.iter().sum(), scroll);
+    let cursor = help.follow(&rows, count, &heights, scroll);
+    if let Some(cursor) = cursor {
+        if let Some(choices) = help.choices(keys) {
+            rows[cursor].cell = Some(choices);
+            lines[cursor] = help_lines(&rows[cursor], column, text_width);
+        }
+        // Remind that the action can be explained.
+        if let Some(line) = lines[cursor].last_mut().filter(|_| help.idle()) {
+            if line.width() + MARK.len() <= inner {
+                line.push_span(Span::styled(MARK, Style::default().fg(Color::Gray)));
+            }
+        }
+        for (index, row) in lines[cursor..cursor + count].iter_mut().enumerate() {
+            // Tie the other actions of a change to the selected one.
+            if index > 0 {
+                row[0].spans[0] = Span::raw("↳ ");
+            }
+            for line in row {
+                line.style = Style::default().fg(Color::White).bg(dark_gray_background());
+                let blank = inner.saturating_sub(line.width());
+                line.push_span(" ".repeat(blank));
+            }
+        }
+    }
+    draw_help(frame, area, lines.concat(), heights.iter().sum(), scroll);
+    if let Some(cursor) = cursor.filter(|_| help.details) {
+        let above = heights[..cursor].iter().sum::<usize>();
+        let row = Rect {
+            y: area.y + 1 + above.saturating_sub(scroll.offset) as u16,
+            height: heights[cursor] as u16,
+            ..area
+        };
+        draw_details(frame, &rows[cursor], focus, row, area);
+    }
+}
+
+/// Explain an action in a window below its row of the help, or above it,
+/// whichever stays within the help's borders. When neither does, it takes
+/// the side with more room, as far as the screen allows.
+fn draw_details(
+    frame: &mut Frame,
+    row: &HelpRow,
+    (view, pane): (HelpView, HelpPane),
+    row_area: Rect,
+    help_area: Rect,
+) {
+    let Some(action) = row.action else {
+        return;
+    };
     let screen = frame.area();
-    let desired_width = text
-        .lines()
-        .map(|line| Span::raw(line).width())
-        .max()
-        .unwrap_or(0)
-        + 2;
-    let width = desired_width.min(usize::from(
+    let text = keys::details(action, view, pane);
+    let width = row_area.width.saturating_sub(6).min(66);
+    if width < 10 {
+        return;
+    }
+    let paragraph = Paragraph::new(text).wrap(Wrap { trim: true });
+    // Borders, and a blank column beside each.
+    let height = paragraph.line_count(width - 4) as u16 + 2;
+    let room_above = row_area.y.saturating_sub(help_area.y + 1);
+    let room_below = (help_area.bottom().saturating_sub(1)).saturating_sub(row_area.bottom());
+    let below = height <= room_below || (height > room_above && room_below >= room_above);
+    let y = if below {
+        row_area
+            .bottom()
+            .min(screen.bottom().saturating_sub(height))
+    } else {
+        row_area.y.saturating_sub(height)
+    };
+    let area =
+        Rect::new(row_area.x + (row_area.width - width) / 2, y, width, height).intersection(screen);
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        paragraph.block(
+            Block::bordered()
+                .border_style(Style::default().fg(Color::Cyan))
+                .title(format!(" {} ", row.text))
+                .padding(Padding::horizontal(1)),
+        ),
+        area,
+    );
+}
+
+fn cell_width(row: &HelpRow) -> usize {
+    let parts = row.cell.iter().flatten();
+    parts.map(|part| Span::raw(&part.text).width()).sum()
+}
+
+/// A row's text, starting at the given column after its keys, and wrapped to
+/// continue there.
+fn help_lines(row: &HelpRow, column: usize, width: usize) -> Vec<Line<'static>> {
+    let Some(cell) = &row.cell else {
+        let text = row.text.trim_start();
+        let indent = row.text.len() - text.len();
+        let mut lines = hang(vec![Span::raw(" ".repeat(indent))], text, indent, width);
+        if row.heading {
+            for line in &mut lines {
+                line.style = Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+            }
+        }
+        return lines;
+    };
+    let mut spans = vec![Span::raw("  ")];
+    for part in cell {
+        let color = match part.mark {
+            Mark::None => {
+                spans.push(Span::raw(part.text.clone()));
+                continue;
+            }
+            Mark::Cursor => Color::Cyan,
+            Mark::Choice => Color::Gray,
+            Mark::Done => Color::Yellow,
+        };
+        // Fonts can draw arrows past their cell, where the next one's
+        // background would cut them off.
+        let room = if part.text.ends_with(['←', '→']) {
+            " "
+        } else {
+            ""
+        };
+        spans.push(Span::styled(
+            format!("{}{room}", part.text),
+            Style::default().fg(Color::Black).bg(color),
+        ));
+    }
+    let used: usize = spans.iter().map(Span::width).sum();
+    spans.push(Span::raw(" ".repeat(column.saturating_sub(used).max(2))));
+    hang(spans, row.text, column, width)
+}
+
+/// Break text following `start` between words, indenting its later lines.
+fn hang(
+    start: Vec<Span<'static>>,
+    text: &'static str,
+    indent: usize,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let used: usize = start.iter().map(Span::width).sum();
+    let mut lines = vec![Line::from(start)];
+    // Too narrow a column would be harder to read than no indentation.
+    if width.saturating_sub(used.max(indent)) < 16 {
+        lines[0].push_span(text);
+        return lines;
+    }
+    let mut used = used;
+    let mut line = String::new();
+    for word in text.split_inclusive(' ') {
+        let word_width = Span::raw(word.trim_end()).width();
+        if !line.is_empty() && used + Span::raw(&line).width() + word_width > width {
+            let full = std::mem::take(&mut line);
+            if let Some(last) = lines.last_mut() {
+                last.push_span(full.trim_end().to_owned());
+            }
+            lines.push(Line::raw(" ".repeat(indent)));
+            used = indent;
+        }
+        line.push_str(word);
+    }
+    if let Some(last) = lines.last_mut() {
+        last.push_span(line);
+    }
+    lines
+}
+
+/// The width of a window that fits the lines, with a margin beside them, as
+/// far as the screen allows.
+fn help_width<'a>(frame: &Frame, lines: impl Iterator<Item = Line<'a>>, margin: usize) -> u16 {
+    let screen = frame.area();
+    let desired_width = lines.map(|line| line.width()).max().unwrap_or(0) + margin + 2;
+    desired_width.min(usize::from(
         screen
             .width
             .saturating_sub(if screen.width >= 20 { 4 } else { 0 }),
-    )) as u16;
-    let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
-    let lines = if width > 2 {
-        paragraph.line_count(width - 2)
-    } else {
-        0
-    };
+    )) as u16
+}
+
+/// How many lines the given ones wrap to.
+fn wrapped_height(lines: &[Line], width: usize) -> usize {
+    if width == 0 {
+        return 0;
+    }
+    Paragraph::new(lines.to_vec())
+        .wrap(Wrap { trim: false })
+        .line_count(width as u16)
+}
+
+/// Where to draw help with the given number of lines.
+fn help_area(frame: &Frame, width: u16, lines: usize, scroll: &mut HelpScroll) -> Rect {
+    let screen = frame.area();
     let height = (lines.saturating_add(2)).min(usize::from(
         screen
             .height
             .saturating_sub(if screen.height >= 6 { 2 } else { 0 }),
     )) as u16;
-    let area = Rect::new(
+    scroll.viewport(lines, usize::from(height.saturating_sub(2)));
+    Rect::new(
         screen.x + screen.width.saturating_sub(width) / 2,
         screen.y + screen.height.saturating_sub(height) / 2,
         width,
         height,
-    );
-    scroll.viewport(lines, usize::from(height.saturating_sub(2)));
+    )
+}
+
+fn draw_help(frame: &mut Frame, area: Rect, text: Vec<Line>, lines: usize, scroll: &HelpScroll) {
     let title = if scroll.maximum > 0 {
         format!(
             " Help {}–{}/{} ",
@@ -1423,7 +1240,8 @@ fn draw_help(frame: &mut Frame, text: &str, scroll: &mut HelpScroll) {
     };
     frame.render_widget(Clear, area);
     frame.render_widget(
-        paragraph
+        Paragraph::new(text)
+            .wrap(Wrap { trim: false })
             .scroll((scroll.offset.min(u16::MAX as usize) as u16, 0))
             .block(Block::bordered().title(title)),
         area,
@@ -1442,14 +1260,18 @@ fn draw_type_controls(frame: &mut Frame, app: &mut App, area: Rect) {
             LogAction::Reset,
             false,
         ));
-        items.push(("[T show all] ".to_owned(), LogAction::Reset, true));
+        items.push((
+            app.keys.button(Action::ClearFilters, "show all"),
+            LogAction::Reset,
+            true,
+        ));
         for kind in &app.log_folds.hidden_types {
             items.push((format!("[{kind} ×] "), LogAction::Type(kind.clone()), true));
         }
     }
     if let Some(kind) = app.selected_hideable_type() {
         items.push((
-            format!("[t hide {kind}] "),
+            app.keys.button(Action::Hide, &format!("hide {kind}")),
             LogAction::Type(kind.into_owned()),
             true,
         ));
@@ -1462,12 +1284,14 @@ fn draw_type_controls(frame: &mut Frame, app: &mut App, area: Rect) {
         })
     {
         items.push((
-            if app.log_folds.hide_merges {
-                "[M show merges] "
-            } else {
-                "[M hide merges] "
-            }
-            .to_owned(),
+            app.keys.button(
+                Action::Merges,
+                if app.log_folds.hide_merges {
+                    "show merges"
+                } else {
+                    "hide merges"
+                },
+            ),
             LogAction::Merges,
             true,
         ));
@@ -1963,7 +1787,10 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     if !(0..app.commits.len()).any(|i| app.log_folds.visible(i)) {
         frame.render_widget(
-            Paragraph::new("All commits hidden. Press T to clear filters."),
+            Paragraph::new(format!(
+                "All commits hidden.{}",
+                app.keys.advice(Action::ClearFilters, "clear filters")
+            )),
             area,
         );
         return;
@@ -2172,7 +1999,7 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
                     line.spans.extend(row.spans);
                     stand_ins = row.stand_ins.shifted(start);
                     line.spans.push(Span::styled(
-                        app.log_folds.label(index),
+                        fold_label(app, index),
                         Style::default().fg(Color::Yellow),
                     ));
                 }
@@ -2238,7 +2065,7 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
             );
             line.spans.extend(metadata.spans);
             line.spans.push(Span::styled(
-                app.log_folds.label(index),
+                fold_label(app, index),
                 Style::default().fg(Color::Yellow),
             ));
             if let Some(query) = &app.search {
@@ -2290,13 +2117,14 @@ fn draw_file_filters(
     counts: std::collections::BTreeMap<crate::file_filters::Category, usize>,
 ) {
     let label = if app.code_stats && app.counting_code() {
-        "[C code stats…] "
+        "code stats…"
     } else if app.code_stats {
-        "[C code stats] "
+        "code stats"
     } else {
-        "[C code] "
+        "code"
     };
-    let width = Span::raw(label).width().min(usize::from(area.width)) as u16;
+    let label = app.keys.button(Action::CodeStats, label);
+    let width = Span::raw(&label).width().min(usize::from(area.width)) as u16;
     let button = Rect::new(area.x, area.y, width, area.height.min(1));
     frame.render_widget(
         Paragraph::new(label).style(Style::default().fg(Color::Cyan).bg(dark_gray_background())),
@@ -2305,7 +2133,8 @@ fn draw_file_filters(
     app.code_stats_button = Some(button);
     let area = Rect::new(area.x + width, area.y, area.width - width, area.height);
     let progress = if app.counting_text() { "…" } else { "" };
-    let label = format!("[U {}{progress}] ", app.stat_unit.label());
+    let label = format!("{}{progress}", app.stat_unit.label());
+    let label = app.keys.button(Action::StatUnit, &label);
     let width = Span::raw(&label).width().min(usize::from(area.width)) as u16;
     let button = Rect::new(area.x, area.y, width, area.height.min(1));
     frame.render_widget(
@@ -2316,10 +2145,11 @@ fn draw_file_filters(
     let area = Rect::new(area.x + width, area.y, area.width - width, area.height);
     let hidden = app.hidden_file_count();
     let label = if hidden == 0 {
-        "Files [T all] ".to_owned()
+        "Files".to_owned()
     } else {
-        format!("Files ({hidden} hidden) [T all] ")
+        format!("Files ({hidden} hidden)")
     };
+    let label = format!("{label} {}", app.keys.button(Action::ClearFilters, "all"));
     let mut items = vec![(label, None, false)];
     items.extend(counts.into_iter().map(|(category, count)| {
         let hidden = app.file_filters.hides_category(&category);
@@ -3162,6 +2992,14 @@ mod tests {
         }
     }
 
+    fn help_text(keys: &keys::Keymap, view: HelpView, pane: HelpPane) -> String {
+        let rows = keys.help_rows(view, pane);
+        rows.iter()
+            .flat_map(|row| help_lines(row, 20, usize::MAX))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
+
     #[test]
     fn every_help_screen_lists_the_command_prompt_and_view_menu() {
         for (name, view) in [
@@ -3183,8 +3021,8 @@ mod tests {
                 ("Show", HelpPane::Show),
                 ("Status", HelpPane::Status),
             ] {
-                let text = help_text(view, pane);
-                for key in [":command", "V"] {
+                let text = help_text(&Keymap::default(), view, pane);
+                for key in [":", "V"] {
                     assert!(
                         text.lines()
                             .any(|line| line.split_whitespace().next() == Some(key)),
@@ -3201,45 +3039,51 @@ mod tests {
         let mut app = App::new(vec![commit("underlying commit", 1)]);
         let press =
             |code, app: &mut App| handle(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)), app);
+        let wheel = |kind, app: &mut App| {
+            let event = MouseEvent {
+                kind,
+                column: 10,
+                row: 5,
+                modifiers: KeyModifiers::NONE,
+            };
+            handle(Event::Mouse(event), app);
+        };
         press(KeyCode::Char('h'), &mut app);
         let mut terminal = Terminal::new(TestBackend::new(74, 18)).unwrap();
         let mut contents = Vec::new();
         loop {
             terminal.draw(|frame| draw(frame, &mut app)).unwrap();
             assert!(app.help_scroll.maximum > 0);
-            let at_end = app.help_scroll.offset == app.help_scroll.maximum;
             // The popup fills 70x16, centered within this 74x18 terminal.
-            // Take the first interior row at each offset, and the remaining
-            // viewport on the last page, so every wrapped line is read once.
-            for y in if at_end { 2..16 } else { 2..3 } {
+            // Take the interior rows that earlier offsets didn't show, so
+            // every wrapped line is read once.
+            for line in contents.len()..app.help_scroll.offset + 14 {
+                let y = (2 + line - app.help_scroll.offset) as u16;
                 contents.push(
                     (3..71)
                         .map(|x| terminal.backend().buffer()[(x, y)].symbol())
                         .collect::<String>(),
                 );
             }
-            if at_end {
+            if app.help_scroll.offset == app.help_scroll.maximum {
                 break;
             }
-            press(KeyCode::Down, &mut app);
+            wheel(MouseEventKind::ScrollDown, &mut app);
         }
         let normalize = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(
             normalize(&contents.join("\n")),
-            normalize(&help_text(HelpView::Log, HelpPane::List))
+            // The cursor's row also offers to add a key, and to explain.
+            normalize(&help_text(&app.keys, HelpView::Log, HelpPane::List)).replacen(
+                "↑/k previous",
+                "↑/k + previous ?",
+                1
+            )
         );
         assert_eq!(app.selected, 0);
         assert_eq!(app.mode, Mode::Log);
         let bottom = app.help_scroll.offset;
-        handle(
-            Event::Mouse(MouseEvent {
-                kind: MouseEventKind::ScrollUp,
-                column: 10,
-                row: 5,
-                modifiers: KeyModifiers::NONE,
-            }),
-            &mut app,
-        );
+        wheel(MouseEventKind::ScrollUp, &mut app);
         assert_eq!(app.help_scroll.offset, bottom.saturating_sub(3));
         press(KeyCode::Home, &mut app);
         assert_eq!(app.help_scroll.offset, 0);
@@ -3291,13 +3135,14 @@ mod tests {
                 .collect::<String>()
         };
         let file_help = render(&mut app, &mut terminal);
-        assert!(file_help.contains("show author/date/hash; enable line history"));
-        assert!(file_help.contains("previous / next line"));
-        assert!(file_help.contains("←/→"));
+        assert!(file_help.contains("show author; enable line history"));
+        assert!(file_help.contains("previous line"));
+        assert!(file_help.contains("pan source text left"));
         assert!(file_help.contains("toggle line wrapping"));
         for unavailable in [
-            "Enter",
-            "Shift-←/→",
+            // As listed, unlike in the footer.
+            "Enter  ",
+            "Shift-←",
             "Tab",
             "before this commit",
             "(Show)",
@@ -3308,7 +3153,7 @@ mod tests {
         for field in Field::ATTRIBUTION {
             app.log_format.toggle(field);
             let blame_help = render(&mut app, &mut terminal);
-            assert!(blame_help.contains("previous / next commit chunk"));
+            assert!(blame_help.contains("previous commit chunk"));
             assert!(blame_help.contains("blame the file before this commit"));
             app.log_format.toggle(field);
             assert_eq!(render(&mut app, &mut terminal), file_help);
@@ -5381,7 +5226,7 @@ mod tests {
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         let screen = (0..30).map(|y| row_text(&terminal, y)).collect::<String>();
         assert!(!screen.contains("Log"));
-        assert!(!screen.contains("previous / next commit"));
+        assert!(!screen.contains("previous commit"));
         assert!(screen.contains("toggle section or file"));
     }
 
@@ -5442,9 +5287,11 @@ mod tests {
         app.context = "log 界 -- a very long path with spaces".into();
         app.watch = true;
         let now = Instant::now();
-        app.activity.poll(&[Task::PullRequests, Task::History], now);
+        app.activity
+            .poll(&[Task::PullRequests, Task::History], "", now);
         app.activity.poll(
             &[Task::PullRequests, Task::History],
+            "",
             now + Duration::from_millis(200),
         );
         for width in 0..=80 {
@@ -5464,7 +5311,7 @@ mod tests {
                 assert!(header.contains("Loading PRs… +1"), "{width}: {header}");
             }
         }
-        app.activity.poll(&[], now + Duration::from_secs(1));
+        app.activity.poll(&[], "", now + Duration::from_secs(1));
         let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         let header: String = (0..80)

@@ -10,6 +10,7 @@ mod commit_links;
 mod compact_graph;
 mod diff;
 mod diff_stats;
+mod dirs;
 mod editor;
 mod file_filters;
 mod fixups;
@@ -24,6 +25,8 @@ mod hunk_scopes;
 mod images;
 mod input;
 mod item_actions;
+mod key_help;
+mod keys;
 mod log_folds;
 mod log_format;
 mod message_format;
@@ -82,6 +85,7 @@ fn main() -> ExitCode {
         }
     };
     app.load_histories();
+    app.load_keys();
     let mut installed = restart::Installed::current();
     let launched = restart_target(&app);
     let mut terminal = match start_terminal() {

@@ -227,6 +227,11 @@ impl LogFolds {
         self.folds.label(self.row(index))
     }
 
+    /// What the fold key does next, where it isn't obvious.
+    pub fn next_fold(&self, index: usize) -> Option<&'static str> {
+        self.folds.reflog.as_ref()?.next_fold(self.row(index))
+    }
+
     pub(crate) fn install_reflog(
         &mut self,
         prepared: PreparedReflog,

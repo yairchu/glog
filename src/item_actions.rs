@@ -1,31 +1,19 @@
 //! What can be done with the selected row of the views whose rows have actions.
 //! Key handling, key help, and the menu of a row's actions all read these
-//! definitions.
+//! definitions. Their keys and help are in `keys`.
 use crate::{
     app::{App, History, LogAction, LogLink, Mode},
     branches::Branch,
     git, grep,
+    keys::{self, Action, HelpPane, HelpView},
 };
-use crossterm::event::KeyCode;
 use ratatui::layout::{Position, Rect};
 
-pub(crate) struct Action {
-    pub key: KeyCode,
+pub(crate) struct ItemAction {
+    pub action: Action,
     /// Its menu entry, if it applies to the row.
     label: fn(&Item) -> Option<String>,
-    /// Its key help, if it applies, given whether the view shows a stash.
-    pub help: fn(stash: bool) -> Option<&'static str>,
     pub run: fn(&mut App),
-}
-
-impl Action {
-    pub fn key_label(&self) -> String {
-        match self.key {
-            // Shown as Return on macOS otherwise, unlike elsewhere in glog.
-            KeyCode::Enter => "Enter".into(),
-            key => key.to_string(),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,7 +178,7 @@ impl Item {
 
 #[derive(Clone)]
 enum Run {
-    Action(&'static Action),
+    Action(&'static ItemAction),
     /// Open the log of a branch.
     Fork(git::Fork),
     /// Go to the commit the selected fixup is for.
@@ -212,8 +200,8 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    /// The key that also does this outside the menu, if any.
-    pub fn action(&self) -> Option<&'static Action> {
+    /// The action with a key that also does this outside the menu, if any.
+    pub fn action(&self) -> Option<&'static ItemAction> {
         match self.run {
             Run::Action(action) => Some(action),
             Run::Fork(_)
@@ -264,18 +252,18 @@ impl Menu {
         self.entries.get(self.selected).cloned()
     }
 
-    /// The entry with this key, here or in a submenu.
-    pub fn entry_for(&self, key: KeyCode) -> Option<Entry> {
-        fn find(entries: &[Entry], key: KeyCode) -> Option<&Entry> {
+    /// The entry for this action, here or in a submenu.
+    pub fn entry_for(&self, action: Action) -> Option<Entry> {
+        fn find(entries: &[Entry], action: Action) -> Option<&Entry> {
             entries.iter().find_map(|entry| match &entry.run {
-                Run::Submenu { entries, .. } => find(entries, key),
+                Run::Submenu { entries, .. } => find(entries, action),
                 _ => entry
                     .action()
-                    .is_some_and(|action| action.key == key)
+                    .is_some_and(|item| item.action == action)
                     .then_some(entry),
             })
         }
-        find(&self.entries, key).cloned()
+        find(&self.entries, action).cloned()
     }
 
     /// Go back to the menu this one was opened from, if any.
@@ -363,24 +351,32 @@ fn range_diff_label(branch: &Branch) -> Option<String> {
     Some(format!("Range-diff with {}", branch.remote_name()?))
 }
 
-const NOTHING: &str = "Nothing to do with this row; press h for all keys";
+fn report_nothing_to_do(app: &mut App) {
+    app.status = Some(format!(
+        "Nothing to do with this row.{}",
+        app.keys.advice(Action::Help, "list all keys")
+    ));
+}
 
 /// Open the menu of the selected row's actions, if it has any.
 pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
     app.cancel_editor_diagnosis();
     app.cancel_message_link();
-    if of(app).is_empty() {
-        app.status = Some("No menu in this view; press h for its keys".into());
+    if of(keys::focus(app)).is_empty() {
+        app.status = Some(format!(
+            "No menu in this view.{}",
+            app.keys.advice(Action::Help, "list its keys")
+        ));
         return;
     }
     let Some(mut item) = Item::selected(app) else {
-        app.status = Some(NOTHING.into());
+        report_nothing_to_do(app);
         return;
     };
     if app.mode == Mode::Log && app.history == History::Log {
         item.diverged = app.log_diverged();
     }
-    let mut entries: Vec<_> = of(app)
+    let mut entries: Vec<_> = of(keys::focus(app))
         .iter()
         .filter_map(|action| {
             Some(Entry {
@@ -393,7 +389,7 @@ pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
     if let Some(position) = entries.iter().position(|entry| {
         entry
             .action()
-            .is_some_and(|action| action.key == RANGE_DIFF)
+            .is_some_and(|item| item.action == Action::RemoteDiff)
     }) {
         let others = item.diverged.iter().skip(1).filter_map(|branch| {
             Some(Entry {
@@ -419,9 +415,11 @@ pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
     entries.splice(position..position, links);
     // Keep the menu short by gathering what can be copied, if there is a
     // choice.
-    let (mut copies, mut entries): (Vec<_>, Vec<_>) = entries
-        .into_iter()
-        .partition(|entry| entry.action().is_some_and(|action| action.key == COPY));
+    let (mut copies, mut entries): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| {
+        entry
+            .action()
+            .is_some_and(|item| item.action == Action::Copy)
+    });
     let others = item.copied(!copies.is_empty());
     copies.extend(others.into_iter().map(|(name, text)| Entry {
         label: format!("Copy {name}"),
@@ -439,7 +437,7 @@ pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
         entries.append(&mut copies);
     }
     if entries.is_empty() {
-        app.status = Some(NOTHING.into());
+        report_nothing_to_do(app);
         return;
     }
     app.item_menu = Some(Menu {
@@ -490,9 +488,6 @@ pub(crate) fn choose(app: &mut App, entry: Entry) {
     }
 }
 
-const COPY: KeyCode = KeyCode::Char('y');
-const RANGE_DIFF: KeyCode = KeyCode::Char('r');
-
 /// Copy the path of the selected row.
 fn copy_path(app: &mut App) {
     match Item::selected(app).and_then(|item| item.path) {
@@ -513,51 +508,45 @@ fn copy_status_row(app: &mut App) {
     }
 }
 
-const COPY_PATH: Action = Action {
-    key: COPY,
+const COPY_PATH: ItemAction = ItemAction {
+    action: Action::Copy,
     label: Item::copy_path_label,
-    help: |_| Some("copy path"),
     run: copy_path,
 };
 
-const COPY_HASH: Action = Action {
-    key: COPY,
+const COPY_HASH: ItemAction = ItemAction {
+    action: Action::Copy,
     label: Item::copy_label,
-    help: |_| Some("copy commit hash"),
     run: App::copy_hash,
 };
 
-pub(crate) const LOG: &[Action] = &[
-    Action {
-        key: KeyCode::Enter,
+pub(crate) const LOG: &[ItemAction] = &[
+    ItemAction {
+        action: Action::Open,
         label: |_| Some("Show".into()),
-        help: |_| Some("open commit"),
         run: App::open_log_row,
     },
-    Action {
-        key: KeyCode::Char('z'),
+    ItemAction {
+        action: Action::Fold,
         label: Item::fold_label,
-        help: |_| Some("toggle merge or fold enclosing merged branch"),
         run: |app| app.apply_log_action(LogAction::Fold),
     },
-    Action {
-        key: KeyCode::Char('t'),
+    ItemAction {
+        action: Action::Hide,
         label: Item::hide_label,
-        help: |_| Some("hide commits of this type"),
         run: |app| app.apply_log_action(LogAction::HideSelectedType),
     },
-    Action {
-        key: KeyCode::Char('O'),
+    ItemAction {
+        action: Action::Github,
         label: |item| item.github.is_some().then(|| "Open on GitHub".into()),
-        help: |_| Some("open commit on GitHub"),
         run: App::open_github_commit,
     },
     COPY_HASH,
 ];
 
-pub(crate) const RANGE_DIFF_PAIRS: &[Action] = &[
-    Action {
-        key: KeyCode::Enter,
+pub(crate) const RANGE_DIFF_PAIRS: &[ItemAction] = &[
+    ItemAction {
+        action: Action::Open,
         label: |item| {
             Some(if item.old_version.is_some() {
                 "Show new version".into()
@@ -565,207 +554,173 @@ pub(crate) const RANGE_DIFF_PAIRS: &[Action] = &[
                 "Show".into()
             })
         },
-        help: |_| Some("open commit, in its new version if it has one"),
         run: App::open_range_diff_commit,
     },
-    Action {
-        key: KeyCode::Char('z'),
+    ItemAction {
+        action: Action::Fold,
         label: Item::fold_label,
-        help: |_| Some("fold / expand the commit's changes"),
         run: App::fold_range_diff_changes,
     },
-    Action {
-        key: COPY,
+    ItemAction {
+        action: Action::Copy,
         label: Item::copy_label,
-        help: |_| Some("copy commit hash"),
         run: App::copy_range_diff_hash,
     },
 ];
 
-pub(crate) const BRANCHES: &[Action] = &[
-    Action {
-        key: KeyCode::Enter,
+pub(crate) const BRANCHES: &[ItemAction] = &[
+    ItemAction {
+        action: Action::Open,
         label: |_| Some("Log".into()),
-        help: |_| Some("open its Log up to the next shared node"),
         run: App::open_branch,
     },
-    Action {
-        key: RANGE_DIFF,
+    ItemAction {
+        action: Action::RemoteDiff,
         label: |item| range_diff_label(item.diverged.first()?),
-        help: |_| {
-            Some(
-                "range-diff with the stored remote counterpart (current branch first at shared tips)",
-            )
-        },
         run: App::request_branch_diff,
     },
-    Action {
-        key: KeyCode::Char('e'),
+    ItemAction {
+        action: Action::Edit,
         label: |item| item.pull_request.is_some().then(|| "Open PR".into()),
-        help: |_| Some("open branch PR on GitHub (current branch first for shared tips)"),
         run: App::request_editor,
     },
     OPEN_COMMIT_ON_GITHUB,
-    Action {
-        key: COPY,
+    ItemAction {
+        action: Action::Copy,
         label: Item::copy_label,
-        help: |_| Some("copy branch name, or a shared ancestor's hash"),
         run: App::copy_branch,
     },
 ];
 
-pub(crate) const FILES: &[Action] = &[
-    Action {
-        key: KeyCode::Enter,
+pub(crate) const FILES: &[ItemAction] = &[
+    ItemAction {
+        action: Action::Open,
         label: |item| item.file().then(|| "Open file".into()),
-        help: |_| Some("open file / fold group"),
         run: App::open_grep_match,
     },
-    Action {
-        key: KeyCode::Char('B'),
+    ItemAction {
+        action: Action::Blame,
         label: |item| item.file().then(|| "Blame".into()),
-        help: |_| Some("open file in Blame"),
         run: App::blame_grep_match,
     },
-    Action {
-        key: KeyCode::Char('H'),
+    ItemAction {
+        action: Action::FileHistory,
         label: |_| Some("History".into()),
-        help: |_| Some("show file or folder history"),
         run: App::open_path_history,
     },
-    Action {
-        key: KeyCode::Char('e'),
+    ItemAction {
+        action: Action::Edit,
         label: |item| item.file().then(|| "Edit".into()),
-        help: |_| Some("open working file in editor"),
         run: App::request_editor,
     },
-    Action {
-        key: KeyCode::Char('z'),
+    ItemAction {
+        action: Action::Fold,
         label: Item::fold_label,
-        help: |_| Some("toggle folder or fold enclosing folder"),
         run: |app| app.grep_action(grep::Action::Fold),
     },
-    Action {
-        key: KeyCode::Char('t'),
+    ItemAction {
+        action: Action::Hide,
         label: Item::hide_label,
-        help: |_| Some("hide files with this extension"),
         run: |app| app.grep_action(grep::Action::HideExtension),
     },
     COPY_PATH,
 ];
 
-pub(crate) const GREP: &[Action] = &[
-    Action {
-        key: KeyCode::Enter,
+pub(crate) const GREP: &[ItemAction] = &[
+    ItemAction {
+        action: Action::Open,
         label: |item| item.opens.then(|| "Open file".into()),
-        help: |_| Some("open file at match / fold group"),
         run: App::open_grep_match,
     },
-    Action {
-        key: KeyCode::Char('B'),
+    ItemAction {
+        action: Action::Blame,
         label: |item| item.opens.then(|| "Blame".into()),
-        help: |_| Some("open match in Blame"),
         run: App::blame_grep_match,
     },
-    Action {
-        key: KeyCode::Char('H'),
+    ItemAction {
+        action: Action::FileHistory,
         label: Item::history_label,
-        help: |_| Some("show file or folder history, up to a searched revision"),
         run: App::open_path_history,
     },
-    Action {
-        key: KeyCode::Char('e'),
+    ItemAction {
+        action: Action::Edit,
         label: |item| item.file().then(|| "Edit".into()),
-        help: |_| Some("open working file at matching line in editor"),
         run: App::request_editor,
     },
-    Action {
-        key: KeyCode::Char('z'),
+    ItemAction {
+        action: Action::Fold,
         label: Item::fold_label,
-        help: |_| Some("fold file or folder highlighted by the path cursor"),
         run: |app| app.grep_action(grep::Action::Fold),
     },
-    Action {
-        key: KeyCode::Char('t'),
+    ItemAction {
+        action: Action::Hide,
         label: Item::hide_label,
-        help: |_| Some("hide files with this extension"),
         run: |app| app.grep_action(grep::Action::HideExtension),
     },
     COPY_PATH,
 ];
 
-pub(crate) const STATUS: &[Action] = &[
-    Action {
-        key: KeyCode::Enter,
+pub(crate) const STATUS: &[ItemAction] = &[
+    ItemAction {
+        action: Action::Open,
         label: |item| item.opens.then(|| "Show".into()),
-        help: |_| Some("open commit / toggle section or file"),
         run: App::open_status_row,
     },
-    Action {
-        key: KeyCode::Char('A'),
+    ItemAction {
+        action: Action::BlameStatus,
         label: |item| item.blamable.then(|| "Blame".into()),
-        help: |_| Some("blame selected file or patch line"),
         run: App::blame_status_line,
     },
-    Action {
-        key: KeyCode::Char('H'),
+    ItemAction {
+        action: Action::FileHistory,
         label: Item::history_label,
-        help: |_| Some("show file history"),
         run: App::open_selected_history,
     },
-    Action {
-        key: KeyCode::Char('e'),
+    ItemAction {
+        action: Action::Edit,
         label: |item| item.file().then(|| "Edit".into()),
-        help: |_| Some("open working file at cursor in editor"),
         run: App::request_editor,
     },
-    Action {
-        key: KeyCode::Char('z'),
+    ItemAction {
+        action: Action::Fold,
         label: Item::fold_label,
-        help: |_| Some("toggle section or file"),
         run: App::toggle_status_row,
     },
-    Action {
-        key: COPY,
+    ItemAction {
+        action: Action::Copy,
         label: |item| item.copy_label().or_else(|| item.copy_path_label()),
-        help: |_| Some("copy path, or a commit's hash"),
         run: copy_status_row,
     },
 ];
 
-const EDIT_LINE: Action = Action {
-    key: KeyCode::Char('e'),
+const EDIT_LINE: ItemAction = ItemAction {
+    action: Action::Edit,
     label: |item| item.file().then(|| "Edit".into()),
-    help: |_| Some("open working file at selected line in editor"),
     run: App::request_editor,
 };
 
-const FILE_HISTORY: Action = Action {
-    key: KeyCode::Char('H'),
+const FILE_HISTORY: ItemAction = ItemAction {
+    action: Action::FileHistory,
     label: Item::history_label,
-    help: |_| Some("show file history, up to the version shown"),
     run: App::open_selected_history,
 };
 
-const OPEN_COMMIT_ON_GITHUB: Action = Action {
-    key: KeyCode::Char('O'),
+const OPEN_COMMIT_ON_GITHUB: ItemAction = ItemAction {
+    action: Action::Github,
     label: |item| (item.github.is_some()).then(|| "Open commit on GitHub".into()),
-    help: |_| Some("open commit on GitHub"),
     run: App::open_github_commit,
 };
 
-pub(crate) const BLAME: &[Action] = &[
-    Action {
-        key: KeyCode::Enter,
+pub(crate) const BLAME: &[ItemAction] = &[
+    ItemAction {
+        action: Action::Open,
         // Lines that aren't committed yet open Status.
         label: |item| Some(if item.commit { "Show" } else { "Open Status" }.into()),
-        help: |_| Some("open commit"),
         run: App::open_log_row,
     },
-    Action {
-        key: KeyCode::Char('p'),
+    ItemAction {
+        action: Action::BlameParent,
         label: |item| item.parent.then(|| "Blame before this commit".into()),
-        help: |_| Some("blame the file before this commit"),
         run: App::blame_parent,
     },
     FILE_HISTORY,
@@ -775,17 +730,15 @@ pub(crate) const BLAME: &[Action] = &[
 ];
 
 /// Blame without its columns, which is a plain view of a file.
-pub(crate) const FILE: &[Action] = &[
-    Action {
-        key: KeyCode::Enter,
+pub(crate) const FILE: &[ItemAction] = &[
+    ItemAction {
+        action: Action::Open,
         label: |item| item.opens.then(|| "Open link target".into()),
-        help: |_| None,
         run: App::open_log_row,
     },
-    Action {
-        key: KeyCode::Char('B'),
+    ItemAction {
+        action: Action::BlameColumns,
         label: |_| Some("Blame".into()),
-        help: |_| Some("show blame columns"),
         run: App::toggle_attribution,
     },
     FILE_HISTORY,
@@ -794,81 +747,62 @@ pub(crate) const FILE: &[Action] = &[
     COPY_PATH,
 ];
 
-pub(crate) const SHOW: &[Action] = &[
-    Action {
-        key: KeyCode::Enter,
+pub(crate) const SHOW: &[ItemAction] = &[
+    ItemAction {
+        action: Action::Open,
         label: |item| item.link.then(|| "Open link".into()),
-        help: |stash| {
-            Some(if stash {
-                "toggle section or file"
-            } else {
-                "follow message link or toggle section or file"
-            })
-        },
         run: App::open_show_link_or_toggle_file,
     },
-    Action {
-        key: KeyCode::Char('F'),
+    ItemAction {
+        action: Action::OpenFile,
         label: |item| item.committed.then(|| "Open file".into()),
-        help: |_| Some("open the committed file at the patch line"),
         run: App::open_show_file,
     },
-    Action {
-        key: KeyCode::Char('B'),
+    ItemAction {
+        action: Action::Blame,
         label: |item| item.blamable.then(|| "Blame".into()),
-        help: |_| Some("blame line"),
         run: App::blame_show_line,
     },
-    Action {
-        key: KeyCode::Char('H'),
+    ItemAction {
+        action: Action::FileHistory,
         label: Item::history_label,
-        help: |_| Some("show file or folder history up to this commit"),
         run: App::open_selected_history,
     },
-    Action {
-        key: KeyCode::Char('e'),
+    ItemAction {
+        action: Action::Edit,
         label: |item| item.file().then(|| "Edit".into()),
-        help: |_| Some("open working file at cursor in editor"),
         run: App::request_editor,
     },
-    Action {
-        key: KeyCode::Char('z'),
+    ItemAction {
+        action: Action::Fold,
         label: Item::fold_label,
-        help: |_| Some("toggle file or folder fold"),
         run: App::toggle_show_file,
     },
-    Action {
-        key: KeyCode::Char('t'),
+    ItemAction {
+        action: Action::Hide,
         label: Item::hide_label,
-        help: |_| Some("hide file category"),
         run: App::hide_selected_file_category,
     },
-    Action {
-        key: KeyCode::Char('O'),
+    ItemAction {
+        action: Action::Github,
         label: |item| (item.github.is_some()).then(|| "Open commit on GitHub".into()),
-        help: |stash| (!stash).then_some("open commit on GitHub at this file/line"),
         run: App::open_github_commit,
     },
     COPY_HASH,
 ];
 
-/// The actions of the current view, if its rows have any.
-pub(crate) fn of(app: &App) -> &'static [Action] {
-    match app.mode {
-        Mode::Show => SHOW,
-        Mode::Status => STATUS,
-        Mode::Log if app.history == History::Blame => {
-            if app.file_view() {
-                FILE
-            } else {
-                BLAME
-            }
-        }
-        Mode::Log if app.history == History::Log => LOG,
-        Mode::Log if app.history == History::Branches => BRANCHES,
-        Mode::RangeDiff => RANGE_DIFF_PAIRS,
-        Mode::Grep if app.is_file_list() => FILES,
-        Mode::Grep if app.history == History::Grep => GREP,
+/// The actions on the rows of a view, if they have any.
+pub(crate) fn of((view, pane): (HelpView, HelpPane)) -> &'static [ItemAction] {
+    match (pane, view) {
+        (HelpPane::Show, _) => SHOW,
+        (HelpPane::Status, _) => STATUS,
+        (HelpPane::List, HelpView::Blame) => BLAME,
+        (HelpPane::List, HelpView::File) => FILE,
+        (HelpPane::List, HelpView::Log) => LOG,
+        (HelpPane::List, HelpView::Branches) => BRANCHES,
+        (HelpPane::List, HelpView::RangeDiff) => RANGE_DIFF_PAIRS,
+        (HelpPane::List, HelpView::Files) => FILES,
+        (HelpPane::List, HelpView::Grep) => GREP,
         _ => &[],
     }
 }

@@ -22,17 +22,6 @@ pub enum Field {
 impl Field {
     /// Blame rows have no refs or subjects; these columns attribute lines.
     pub const ATTRIBUTION: [Field; 3] = [Field::Hash, Field::Date, Field::Author];
-
-    pub fn for_key(key: char) -> Option<Field> {
-        match key {
-            'a' => Some(Field::Author),
-            'd' => Some(Field::Date),
-            'r' => Some(Field::Refs),
-            's' => Some(Field::Subject),
-            'x' => Some(Field::Hash),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -794,6 +783,17 @@ fn agent_icon(agent: Agent) -> Span<'static> {
         (symbol, None) => Span::raw(symbol),
         (symbol, Some((r, g, b))) => Span::styled(symbol, Style::default().fg(Color::Rgb(r, g, b))),
     }
+}
+
+/// Each agent's icon, as in badges, with its name.
+pub fn agent_legend() -> [(Span<'static>, &'static str); 4] {
+    [
+        (Agent::Codex, "Codex"),
+        (Agent::Claude, "Claude Code"),
+        (Agent::Gemini, "Gemini"),
+        (Agent::Copilot, "Copilot"),
+    ]
+    .map(|(agent, name)| (agent_icon(agent), name))
 }
 
 /// The agent's icon as ANSI text, for views rendered from Git's output.

@@ -3338,10 +3338,10 @@ pub(crate) mod tests {
 
         app.apply_log_action(LogAction::Fold);
         assert_eq!(shown(&app), [vec![0, 3], tail.clone()].concat());
-        assert!(app.log_folds.label(0).contains("z: latest steps"));
+        assert_eq!(app.log_folds.next_fold(0), Some("latest steps"));
         app.apply_log_action(LogAction::Fold);
         assert_eq!(shown(&app), [vec![0, 1, 2, 3], tail.clone()].concat());
-        assert!(app.log_folds.label(0).contains("z: fold chain"));
+        assert_eq!(app.log_folds.next_fold(0), Some("fold chain"));
         app.apply_log_action(LogAction::Fold);
         assert_eq!(shown(&app), [vec![0], tail.clone()].concat());
 
