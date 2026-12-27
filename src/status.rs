@@ -4242,6 +4242,38 @@ mod tests {
         assert_eq!(titles.len(), 2);
     }
     #[test]
+    fn diff_menus_offer_history_only_for_files_in_head() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+        std::fs::write("old.txt", "one\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add the file"]);
+        std::fs::write("old.txt", "two\n").unwrap();
+        std::fs::write("new.txt", "one\n").unwrap();
+        git(&["add", "."]);
+        // Both files are new since HEAD~, but only one was committed.
+        for args in [&["--cached"][..], &["HEAD"], &["HEAD~"]] {
+            let args: Vec<_> = args.iter().map(|&arg| arg.to_owned()).collect();
+            let mut app = crate::git::load_diff_app(&args).unwrap();
+            app.ensure_show_rows();
+            let mut titles = std::collections::BTreeSet::new();
+            for row in 0..app.show_rows.len() {
+                if app.show_rows[row].file.is_some() {
+                    let item = app.show_path_item(row, &Default::default()).unwrap();
+                    assert_eq!(item.history, item.title == "old.txt", "{args:?}");
+                    let opened = app.show_history(row, &Default::default());
+                    assert_eq!(opened.is_ok(), item.history, "{args:?}");
+                    titles.insert(item.title);
+                }
+            }
+            assert_eq!(titles.len(), 2, "{args:?}");
+        }
+    }
+    #[test]
     fn commits_of_a_submodule_show_their_labels_and_copy_their_hashes() {
         use crate::{
             app::{App, Mode},

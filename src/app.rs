@@ -3340,11 +3340,17 @@ impl App {
             item.history = true;
         } else if let Ok(selected) = self.show_file(cursor) {
             let sides = selected.app.patch_sides(selected.file).ok();
-            item.history = sides
-                .as_ref()
-                .and_then(|sides| sides.side(None).ok())
-                .is_some_and(|version| version != git::Version::Untracked)
-                && !selected.app.added_in_stash(selected.file);
+            let new = sides.as_ref().and_then(|sides| sides.side(None).ok());
+            item.history = match new {
+                None | Some(git::Version::Untracked) => false,
+                Some(git::Version::Revision(_)) => !selected.app.added_in_stash(selected.file),
+                // The history starts from HEAD. A file added since an older
+                // revision may be there.
+                Some(_) => {
+                    !selected.file.added
+                        || git::in_head(&selected.file.path_bytes, selected.app.show_repository())
+                }
+            };
             let position = |line| crate::blame::patch_position(&selected.patch, line);
             let version =
                 position(selected.source_line()).and_then(|(parent, _)| sides?.side(parent).ok());
