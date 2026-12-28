@@ -167,11 +167,9 @@ impl Rebinding {
         (!spare.is_empty() || !self.needs_key(action)).then_some(spare)
     }
 
-    /// Whether the action has to be given a key: those to get to where keys
-    /// are changed, and out of anywhere.
+    /// Whether the action has to be given a key.
     fn needs_key(&self, action: Action) -> bool {
-        matches!(action, Action::Help | Action::Quit | Action::Cancel)
-            && self.keys.bound(action).keys.is_empty()
+        super::NEED_KEYS.contains(&action) && self.keys.bound(action).keys.is_empty()
     }
 
     /// Whether the next key pressed is taken as is.

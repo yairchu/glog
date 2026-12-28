@@ -1297,6 +1297,10 @@ impl Bound {
     }
 }
 
+/// The actions that can't be left without a key: those to get to where keys are
+/// changed, and out of anywhere.
+const NEED_KEYS: [Action; 3] = [Action::Help, Action::Quit, Action::Cancel];
+
 /// Each action's keys, as changed by the settings file.
 #[derive(Clone)]
 pub struct Keymap {
@@ -1398,6 +1402,9 @@ impl Keymap {
             }
         }
         keymap.settle();
+        while let Some(name) = keymap.restore_needed_key() {
+            problem = Some(format!("{name} can't be left without a key"));
+        }
         (keymap, problem)
     }
 
@@ -1423,6 +1430,24 @@ impl Keymap {
                     .any(|other| other.clashes(bound.binding, &[*key]))
             });
         }
+    }
+
+    /// Give the default keys back to an action that can't be without any,
+    /// returning its name if there was one. Each time leaves fewer chosen keys,
+    /// so repeating this ends.
+    fn restore_needed_key(&mut self) -> Option<&'static str> {
+        let index = (self.bound.iter())
+            .position(|bound| bound.keys.is_empty() && NEED_KEYS.contains(&bound.binding.action))?;
+        let binding = self.bound[index].binding;
+        self.bound[index].chosen = false;
+        for other in &mut self.bound {
+            if other.chosen && other.clashes(binding, binding.keys) {
+                other.keys.retain(|key| !binding.keys.contains(key));
+                other.chosen = !other.keys.is_empty();
+            }
+        }
+        self.settle();
+        Some(binding.name)
     }
 
     /// Update the settings file with the keys that differ from `previous`,
@@ -1818,6 +1843,27 @@ mod tests {
         let press = crossterm::event::Event::Key(KeyEvent::from(KeyCode::Char('?')));
         crate::input::handle(press, &mut app);
         assert!(app.help.is_none());
+    }
+
+    #[test]
+    fn settings_cannot_leave_help_or_quit_without_a_key() {
+        for text in [
+            r#"{"github": "h"}"#,
+            r#"{"copy": "q"}"#,
+            r#"{"help": []}"#,
+            // Giving Quit its key back takes the one that Help has.
+            r#"{"help": "q", "github": "h"}"#,
+        ] {
+            let (keymap, problem) = Keymap::parse(text);
+            assert!(problem.is_some(), "{text}");
+            for action in NEED_KEYS {
+                assert!(keymap.count(action) > 0, "{text}: {action:?}");
+            }
+            assert_eq!(keymap.bound(Action::Github).keys, [char('O')], "{text}");
+        }
+        let (keymap, problem) = Keymap::parse(r#"{"github": "h", "help": "f1"}"#);
+        assert_eq!(problem, None);
+        assert_eq!(keymap.bound(Action::Github).keys, [char('h')]);
     }
 
     #[test]
