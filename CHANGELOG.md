@@ -46,6 +46,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - Status shows the commits of an operation in progress inside an expanded
   submodule, rather than blank rows.
+- A range-diff opened from Branches waits for an open menu or prompt, rather than
+  replace the view under it.
 
 ## 1.8.0 - 2026-12-23
 
