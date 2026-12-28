@@ -46,7 +46,7 @@ pub(crate) struct Item {
     /// Whether the selected line is in a committed file.
     pub committed: bool,
     pub blamable: bool,
-    pub history: bool,
+    pub history: Option<crate::blame::PathHistory>,
     /// Whether there is an earlier version to blame, in Blame.
     pub parent: bool,
     /// The GitHub page of the row's commit.
@@ -84,7 +84,7 @@ impl Item {
             link: false,
             committed: false,
             blamable: false,
-            history: false,
+            history: None,
             parent: false,
             github: None,
             forks: Vec::new(),
@@ -114,6 +114,10 @@ impl Item {
         self
     }
 
+    pub fn has_history(&self) -> bool {
+        (self.history.as_ref()).is_some_and(|history| history.exists())
+    }
+
     pub fn file(&self) -> bool {
         self.kind == Kind::File
     }
@@ -129,7 +133,7 @@ impl Item {
         } else {
             "History"
         };
-        self.history.then(|| label.into())
+        self.has_history().then(|| label.into())
     }
 
     fn hide_label(&self) -> Option<String> {

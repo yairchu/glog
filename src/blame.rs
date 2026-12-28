@@ -296,6 +296,7 @@ fn blame_title(version: &Version, path: &[u8]) -> String {
 /// Where to look for the commits that changed a file or folder: the versions
 /// it may have a history up to, with its path in each. Views use the same one
 /// to offer the history and to open it.
+#[derive(Clone, Debug)]
 pub(crate) struct PathHistory {
     pub versions: Vec<(Version, Vec<u8>)>,
     pub repository: Option<git::Repository>,
@@ -304,19 +305,44 @@ pub(crate) struct PathHistory {
 impl PathHistory {
     /// Whether to offer the history. A path that was never committed has none.
     pub fn exists(&self) -> bool {
-        self.versions.iter().any(|(version, path)| {
-            std::str::from_utf8(path).is_ok()
-                && has_path(
-                    history_revision(version).unwrap_or("HEAD"),
-                    path,
-                    self.repository.as_ref(),
-                )
-        })
+        let versions = || {
+            (self.versions.iter()).filter_map(|(version, path)| {
+                Some((version, path, std::str::from_utf8(path).ok()?))
+            })
+        };
+        // Only a path missing from the revision needs a walk to tell whether
+        // it was there before.
+        versions().any(|(version, path, _)| self.has_path(version, path))
+            || versions().any(|(version, _, path)| {
+                git::read_command_at(self.repository.as_ref())
+                    .args(["rev-list", "-1"])
+                    .arg(history_revision(version).unwrap_or("HEAD"))
+                    .args(["--", &format!(":(top,literal){path}")])
+                    .output()
+                    .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+            })
+    }
+
+    /// Whether the revision that a version's history starts from has the path.
+    fn has_path(&self, version: &Version, path: &[u8]) -> bool {
+        let revision = history_revision(version).unwrap_or("HEAD");
+        has_path(revision, path, self.repository.as_ref())
+    }
+
+    /// The versions in the order to look for commits in. A new name that isn't
+    /// committed may have been another file's, so HEAD's name goes before it.
+    fn by_preference(&self) -> Vec<&(Version, Vec<u8>)> {
+        let mut versions: Vec<_> = self.versions.iter().collect();
+        let uncommitted = |(version, _): &(Version, Vec<u8>)| history_revision(version).is_none();
+        if versions.len() > 1 && uncommitted(versions[0]) {
+            versions.sort_by_cached_key(|(version, path)| !self.has_path(version, path));
+        }
+        versions
     }
 
     /// The commits up to the first of the versions with any.
     pub fn load(&self) -> Result<crate::app::App, String> {
-        for (version, path) in &self.versions {
+        for (version, path) in self.by_preference() {
             let path = std::str::from_utf8(path).map_err(|_| "History requires a UTF-8 path")?;
             let revision = history_revision(version);
             let args: Vec<_> = revision

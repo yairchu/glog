@@ -761,7 +761,7 @@ impl StatusView {
         let mut item = Item::of_path(path_bytes(&entry.raw_path).into_owned(), kind);
         item.fold = FOLD;
         item.blamable = !submodule;
-        item.history = self.row_history(row).is_ok_and(|history| history.exists());
+        item.history = self.row_history(row).ok();
         if !submodule {
             item.within_file = source.is_some();
             // Deleted lines have no number in the version shown.
@@ -4220,7 +4220,12 @@ mod tests {
         assert_eq!(view.snapshot.entries.len(), 4);
         for entry in &view.snapshot.entries {
             let item = view.row_item(&RowKey::File(entry.key.clone())).unwrap();
-            assert_eq!(item.history, item.title == "old.txt", "{}", item.title);
+            assert_eq!(
+                item.has_history(),
+                item.title == "old.txt",
+                "{}",
+                item.title
+            );
         }
         // Git can't stash files that are only marked to be added.
         git(&["rm", "-q", "--cached", "marked.txt"]);
@@ -4232,7 +4237,12 @@ mod tests {
         for row in 0..app.show_rows.len() {
             if app.show_rows[row].file.is_some() {
                 let item = app.show_path_item(row, &Default::default()).unwrap();
-                assert_eq!(item.history, item.title == "old.txt", "{}", item.title);
+                assert_eq!(
+                    item.has_history(),
+                    item.title == "old.txt",
+                    "{}",
+                    item.title
+                );
                 titles.insert(item.title);
             }
         }
@@ -4261,11 +4271,11 @@ mod tests {
             for row in 0..app.show_rows.len() {
                 if app.show_rows[row].file.is_some() {
                     let item = app.show_path_item(row, &Default::default()).unwrap();
-                    assert_eq!(item.history, item.title == "old.txt", "{args:?}");
+                    assert_eq!(item.has_history(), item.title == "old.txt", "{args:?}");
                     let opened = app
                         .show_path_history(row, &Default::default())
                         .and_then(|history| history.load());
-                    assert_eq!(opened.is_ok(), item.history, "{args:?}");
+                    assert_eq!(opened.is_ok(), item.has_history(), "{args:?}");
                     titles.insert(item.title);
                 }
             }

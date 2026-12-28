@@ -1896,7 +1896,7 @@ impl View {
             }
         };
         item.path = self.node_path(node).cloned();
-        item.history = self.path_history().is_ok_and(|history| history.exists());
+        item.history = self.path_history().ok();
         item.category = (self.selected_extension().as_deref())
             .filter(|_| item.file())
             .map(extension_label);
@@ -3506,8 +3506,9 @@ mod tests {
             for _ in 0..2 {
                 let item = view.item().unwrap();
                 let opened = view.path_history().and_then(|history| history.load());
-                assert_eq!(opened.is_ok(), item.history, "{}", item.title);
-                offered.insert(item.title, item.history);
+                let history = item.has_history();
+                assert_eq!(opened.is_ok(), history, "{}", item.title);
+                offered.insert(item.title, history);
                 // Then the folder in its path, if there is one.
                 view.move_horizontal(false);
             }

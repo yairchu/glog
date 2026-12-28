@@ -3322,7 +3322,7 @@ impl App {
         };
         let row = self.show_rows.get(cursor)?;
         let focused = row.path.as_ref().and_then(|path| path.focused(focus));
-        let history = (self.show_path_history(cursor, focus)).is_ok_and(|history| history.exists());
+        let history = self.show_path_history(cursor, focus).ok();
         let mut item = if let Some(Target::Directory(path)) = focused {
             let mut item = Item::of_path(path.clone(), Kind::Folder);
             item.history = history;
@@ -3361,7 +3361,7 @@ impl App {
         item.line = Some(line.number);
         item.within_file = true;
         item.opens = line.is_symlink();
-        item.history = line.path_history().exists();
+        item.history = Some(line.path_history());
         item.github = github;
         let committed = commit.kind == CommitKind::Revision;
         // The file view doesn't show which commit each line is from.
