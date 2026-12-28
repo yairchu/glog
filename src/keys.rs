@@ -1720,20 +1720,18 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_owned(),
         target => target?,
     };
-    let new = target.with_extension("json.new");
-    let write = || {
-        let mut file = fs::File::create(&new)?;
-        if let Ok(metadata) = fs::metadata(&target) {
-            file.set_permissions(metadata.permissions())?;
-        }
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&new, &target)
-    };
-    write().inspect_err(|_| {
-        let _ = fs::remove_file(&new);
-    })
+    let parent = target
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut new = tempfile::NamedTempFile::new_in(parent)?;
+    if let Ok(metadata) = fs::metadata(&target) {
+        new.as_file().set_permissions(metadata.permissions())?;
+    }
+    new.write_all(text.as_bytes())?;
+    new.as_file().sync_all()?;
+    new.persist(target)?;
+    Ok(())
 }
 
 /// A row of the interactive help, as shown.
@@ -1806,13 +1804,26 @@ mod tests {
     }
 
     #[test]
+    fn saving_keys_preserves_an_existing_temporary_filename() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("keys.json");
+        let other = directory.path().join("keys.json.new");
+        fs::write(&other, "unrelated contents").unwrap();
+
+        replace(&path, "{}").unwrap();
+
+        assert_eq!(fs::read_to_string(&other).unwrap(), "unrelated contents");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
+    }
+
+    #[test]
     fn a_failed_save_keeps_the_settings() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("keys.json");
         let old = "{\"hide\": \"ctrl-e\"}";
         fs::write(&path, old).unwrap();
-        let blocker = directory.path().join("keys.json.new");
-        // Writing the new settings fails where a folder is in the way.
+        let blocker = directory.path().join("keys.lock");
+        // A directory in place of the lock prevents saving.
         fs::create_dir(&blocker).unwrap();
         let keymap = Keymap::default();
         let bound = Bound {
@@ -1826,15 +1837,14 @@ mod tests {
         update(&path, [&bound].into_iter()).unwrap();
         let saved = fs::read_to_string(&path).unwrap();
         assert!(saved.contains("ctrl-e") && saved.contains(bound.binding.name));
-        assert!(!blocker.exists());
     }
 
     #[test]
     fn a_change_that_failed_to_save_is_saved_with_the_next_one() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("keys.json");
-        // Writing the settings fails where a folder is in the way.
-        let blocker = directory.path().join("keys.json.new");
+        // A directory in place of the lock prevents saving.
+        let blocker = directory.path().join("keys.lock");
         fs::create_dir(&blocker).unwrap();
         let mut keymap = Keymap {
             path: Some(path.clone()),
