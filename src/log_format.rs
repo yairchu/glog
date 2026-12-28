@@ -1378,10 +1378,14 @@ pub(crate) mod tests {
         );
         c.decorations.clear();
         let mut folds = crate::log_folds::LogFolds::default();
-        folds.refresh(&[c.clone()]).unwrap();
-        folds.toggle_type(Some("FEATURE"), &[c.clone()]).unwrap();
-        assert!(folds.filter_hidden(0, &c));
-        folds.toggle_type(Some("feat"), &[c]).unwrap();
+        let mut other = c.clone();
+        other.hash = "other".into();
+        other.subject = "Another commit".into();
+        let commits = [other, c];
+        folds.refresh(&commits).unwrap();
+        folds.toggle_type(Some("FEATURE"), &commits).unwrap();
+        assert!(folds.filter_hidden(1, &commits[1]));
+        folds.toggle_type(Some("feat"), &commits).unwrap();
         assert!(folds.hidden_types.is_empty());
     }
 

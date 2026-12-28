@@ -425,16 +425,33 @@ impl ShowFile<'_> {
 fn copied_names<'a>(
     commit: &'a Commit,
     others: impl Iterator<Item = &'a str>,
+    repository: Option<&git::Repository>,
 ) -> Vec<(String, String)> {
-    let mut names: Vec<&str> = commit
-        .decorations
-        .split(", ")
-        .map(|name| name.strip_prefix("HEAD -> ").unwrap_or(name))
-        .map(|name| name.strip_prefix("tag: ").unwrap_or(name))
-        // Git's own marks, rather than refs to name.
-        .filter(|name| !matches!(*name, "" | "HEAD" | "grafted" | "replaced"))
-        .collect();
-    for name in others {
+    let mut names = Vec::new();
+    let decorated = commit.decorations.split(", ").filter_map(|decoration| {
+        if let Some(name) = decoration
+            .strip_prefix("tag: ")
+            .or_else(|| decoration.strip_prefix("HEAD -> "))
+        {
+            return Some(name);
+        }
+        match decoration {
+            "" | "HEAD" => None,
+            // Short branch names can collide with Git's pseudo-decorations.
+            "grafted" | "replaced" => git::read_command_at(repository)
+                .args(["show-ref", "--hash", "--verify"])
+                .arg(format!("refs/heads/{decoration}"))
+                .output()
+                .ok()
+                .filter(|output| {
+                    output.status.success()
+                        && output.stdout.strip_suffix(b"\n") == Some(commit.hash.as_bytes())
+                })
+                .map(|_| decoration),
+            name => Some(name),
+        }
+    });
+    for name in decorated.chain(others) {
         if !names.contains(&name) {
             names.push(name);
         }
@@ -679,6 +696,8 @@ pub struct App {
     pub(crate) hide_blame_line_numbers: bool,
     pub show_scroll: Option<ShowScroll>,
     pub status: Option<String>,
+    /// What the last key or click came to, shown until the next one.
+    pub notice: Option<String>,
     pub(crate) keyboard_layout_hint: Option<KeyboardLayoutHint>,
     /// Whether the terminal last reported having focus. Terminals that don't
     /// report focus leave this set.
@@ -851,6 +870,7 @@ impl App {
             hide_blame_line_numbers: false,
             show_scroll: None,
             status: None,
+            notice: None,
             keyboard_layout_hint: None,
             focused: true,
             search: None,
@@ -1726,7 +1746,7 @@ impl App {
     }
 
     fn toggle_log_merge(&mut self) {
-        // When filters hide every commit, the selection is not shown.
+        // A filter may still hide the selection while omitted history is read.
         if !self.log_folds.visible(self.selected) {
             return;
         }
@@ -2361,10 +2381,13 @@ impl App {
 
     /// The footer's message, if any.
     pub fn message(&self) -> Option<&str> {
-        self.status.as_deref().or_else(|| {
-            (self.mode == Mode::Log && self.log_folds.reading())
-                .then_some(crate::log_folds::READING)
-        })
+        self.notice
+            .as_deref()
+            .or(self.status.as_deref())
+            .or_else(|| {
+                (self.mode == Mode::Log && self.log_folds.reading())
+                    .then_some(crate::log_folds::READING)
+            })
     }
 
     pub fn top(&mut self) {
@@ -2743,23 +2766,25 @@ impl App {
             self.status_view
                 .as_ref()
                 .ok_or_else(|| "Select a file".to_owned())
-                .and_then(|view| view.history())
+                .and_then(|view| view.path_history())
         } else if self.mode == Mode::Log && self.history == History::Blame {
             self.commits
                 .get(self.selected)
                 .and_then(Commit::blame)
                 .ok_or_else(|| "No file selected".to_owned())
-                .and_then(|line| line.history())
+                .map(|line| line.path_history())
         } else {
             self.ensure_show_rows();
-            self.show_history(self.show_cursor, &self.summary_cursor)
+            self.show_path_history(self.show_cursor, &self.summary_cursor)
         };
-        let loaded = loaded.map(|mut target| {
+        let loaded = loaded.and_then(|history| history.load()).map(|mut target| {
             // The selection may be inside a submodule.
             let repository = target.repository.take();
             self.prepare_followed(&mut target);
             target.set_repository(repository);
             target.refresh_log_folds();
+            // Filters carried over may hide the newest commit.
+            target.top();
             target
         });
         self.enter_followed(loaded, None);
@@ -2767,14 +2792,14 @@ impl App {
 
     /// The history of the file at `cursor`, or of the folder that `focus`
     /// picks from its path.
-    pub(crate) fn show_history(
+    pub(crate) fn show_path_history(
         &self,
         cursor: usize,
         focus: &crate::path_groups::Cursor,
-    ) -> Result<App, String> {
+    ) -> Result<crate::blame::PathHistory, String> {
         const SELECT: &str = "Select a file or folder";
         if let Some((key, row)) = self.submodule_rows.get(&cursor) {
-            return self.submodules[key].show_history(*row, focus);
+            return self.submodules[key].show_path_history(*row, focus);
         }
         let row = self.show_rows.get(cursor).ok_or(SELECT)?;
         let file = &self.show_files[row.file.ok_or(SELECT)?];
@@ -2815,7 +2840,10 @@ impl App {
                 repository,
             ));
         }
-        crate::blame::load_path_history(&versions, repository)
+        Ok(crate::blame::PathHistory {
+            versions,
+            repository: repository.cloned(),
+        })
     }
 
     fn enter_source_view(&mut self, loaded: Result<App, String>) {
@@ -3182,7 +3210,7 @@ impl App {
             Some(commit) if commit.kind == CommitKind::Revision => {
                 self.pending_copy = Some(commit.hash.clone());
             }
-            _ => self.status = Some("These changes have no commit hash".into()),
+            _ => self.notice = Some("These changes have no commit hash".into()),
         }
     }
 
@@ -3222,11 +3250,11 @@ impl App {
         }
         if let Some((first, others)) = names.split_first() {
             item.branch = Some((*first).to_owned());
-            item.texts = copied_names(commit, others.iter().copied());
+            item.texts = copied_names(commit, others.iter().copied(), self.repository.as_ref());
             item.texts.retain(|(name, _)| name != first);
             item.texts.push(("hash".into(), commit.hash.clone()));
         } else {
-            item.texts = copied_names(commit, std::iter::empty());
+            item.texts = copied_names(commit, std::iter::empty(), self.repository.as_ref());
         }
         Some(item)
     }
@@ -3253,7 +3281,8 @@ impl App {
         item.forks.clone_from(&commit.forks);
         item.commit = commit.kind == CommitKind::Revision;
         let forks = commit.forks.iter().map(|fork| fork.name.as_str());
-        item.texts.extend(copied_names(commit, forks));
+        item.texts
+            .extend(copied_names(commit, forks, self.repository.as_ref()));
         item.fixup = match self.fixups.get(self.selected).copied().flatten() {
             Some(crate::fixups::Target::Commit(target)) => {
                 let link = LogLink {
@@ -3311,23 +3340,19 @@ impl App {
         };
         let row = self.show_rows.get(cursor)?;
         let focused = row.path.as_ref().and_then(|path| path.focused(focus));
+        let history = self.show_path_history(cursor, focus).ok();
         let mut item = if let Some(Target::Directory(path)) = focused {
             let mut item = Item::of_path(path.clone(), Kind::Folder);
-            item.history = true;
+            item.history = history;
             item.fold = Some("Fold / expand");
             return Some(item);
         } else {
             let (path, submodule) = self.show_path(cursor)?;
             Item::of_path(path, if submodule { Kind::Other } else { Kind::File })
         };
-        if !item.file() {
-            item.history = true;
-        } else if let Ok(selected) = self.show_file(cursor) {
+        item.history = history;
+        if let (true, Ok(selected)) = (item.file(), self.show_file(cursor)) {
             let sides = selected.app.patch_sides(selected.file).ok();
-            item.history = sides
-                .as_ref()
-                .and_then(|sides| sides.side(None).ok())
-                .is_some_and(|version| version != git::Version::Untracked);
             let position = |line| crate::blame::patch_position(&selected.patch, line);
             let version =
                 position(selected.source_line()).and_then(|(parent, _)| sides?.side(parent).ok());
@@ -3335,8 +3360,12 @@ impl App {
             item.committed = matches!(version, Some(git::Version::Revision(_)));
             item.within_file = !row.summary && selected.line > 0;
             // Deleted lines have no number in the version shown.
-            item.line =
-                position(selected.line).and_then(|(parent, line)| parent.is_none().then_some(line));
+            let position = position(selected.line);
+            item.line = position.and_then(|(parent, line)| parent.is_none().then_some(line));
+            // The displayed row gains a breadcrumb later, unlike the patch.
+            let text = selected.patch.lines().nth(selected.line);
+            item.patch_line =
+                (item.within_file).then(|| (position, text.unwrap_or_default().to_owned()));
         }
         item.fold = row.file.is_some().then_some("Fold / expand");
         Some(item)
@@ -3354,7 +3383,7 @@ impl App {
         item.line = Some(line.number);
         item.within_file = true;
         item.opens = line.is_symlink();
-        item.history = true;
+        item.history = Some(line.path_history());
         item.github = github;
         let committed = commit.kind == CommitKind::Revision;
         // The file view doesn't show which commit each line is from.
@@ -3383,7 +3412,11 @@ impl App {
         item.github = github;
         let commit = self.commits.get(self.selected)?;
         item.commit = commit.kind == CommitKind::Revision;
-        item.texts.extend(copied_names(commit, std::iter::empty()));
+        item.texts.extend(copied_names(
+            commit,
+            std::iter::empty(),
+            self.repository.as_ref(),
+        ));
         Some(item)
     }
 
@@ -4982,7 +5015,7 @@ impl App {
             .and_then(|node| node.branches.iter().find(|other| other.same_ref(branch)))
             .cloned()
         else {
-            self.status = Some(format!("{} is no longer selected", branch.name));
+            self.notice = Some(format!("{} is no longer selected", branch.name));
             return;
         };
         let repository = self
@@ -5010,7 +5043,7 @@ impl App {
     fn range_diff_pair(&mut self) -> Option<crate::range_diff::Pair> {
         let pair = (self.range_diff_view.as_ref()).and_then(|view| view.selected_pair());
         if pair.is_none() {
-            self.status = Some("Select a commit".into());
+            self.notice = Some("Select a commit".into());
         }
         pair
     }
@@ -5019,7 +5052,14 @@ impl App {
         if let Some(hash) =
             (self.range_diff_pair()).and_then(|pair| Some(pair.preferred()?.to_owned()))
         {
-            self.follow_reference(&hash);
+            self.follow_range_diff_commit(&hash);
+        }
+    }
+
+    /// Show a commit that Range-diff names.
+    pub(crate) fn follow_range_diff_commit(&mut self, hash: &str) {
+        if let Some(full) = self.full_hash(hash) {
+            self.follow_reference(&full);
         }
     }
 
@@ -5036,7 +5076,7 @@ impl App {
         let mut folded = false;
         self.range_diff_action(|view| folded = view.toggle_fold());
         if !folded {
-            self.status = Some("No changes to fold".into());
+            self.notice = Some("No changes to fold".into());
         }
     }
 
@@ -5044,20 +5084,18 @@ impl App {
         if let Some(hash) =
             (self.range_diff_pair()).and_then(|pair| Some(pair.preferred()?.to_owned()))
         {
-            self.pending_copy = Some(self.full_hash(&hash));
+            self.pending_copy = self.full_hash(&hash);
         }
     }
 
-    /// Range-diff only names commits by abbreviated hashes.
-    fn full_hash(&self, hash: &str) -> String {
-        git::read_command_at(self.repository.as_ref())
-            .args(["rev-parse", "--verify", "--quiet"])
-            .arg(format!("{hash}^{{commit}}"))
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .and_then(|output| String::from_utf8(output.stdout).ok())
-            .map_or_else(|| hash.to_owned(), |full| full.trim().to_owned())
+    /// Range-diff only names commits by abbreviated hashes, which refs can
+    /// share. Reports when there is no such commit.
+    fn full_hash(&mut self, hash: &str) -> Option<String> {
+        let full = git::resolve_commits([hash], self.repository.as_ref()).remove(hash);
+        if full.is_none() {
+            self.notice = Some(format!("Commit {hash} was not found"));
+        }
+        full
     }
 
     /// The pair selected in Range-diff, for its menu.
@@ -5070,8 +5108,10 @@ impl App {
         // Commits that didn't change have only one version.
         if let Some(old) = (pair.old).filter(|old| pair.new.as_ref().is_some_and(|new| new != old))
         {
-            item.texts.push(("old hash".into(), self.full_hash(&old)));
-            item.old_version = Some(old);
+            if let Some(old) = self.full_hash(&old) {
+                item.texts.push(("old hash".into(), old.clone()));
+                item.old_version = Some(old);
+            }
         }
         Some(item)
     }
@@ -5129,7 +5169,8 @@ impl App {
 
     pub(crate) fn open_path_history(&mut self) {
         if let Some(view) = &self.grep_view {
-            self.enter_followed(view.path_history(), None);
+            let loaded = view.path_history().and_then(|history| history.load());
+            self.enter_followed(loaded, None);
         }
     }
 
@@ -5845,6 +5886,8 @@ impl App {
     fn hand_over(&mut self, view: &mut App) {
         view.exit_on_esc = self.exit_on_esc;
         view.keys = std::mem::take(&mut self.keys);
+        view.pending_copy = self.pending_copy.take();
+        view.notice = self.notice.take();
         if view.code_stats != self.code_stats || view.stat_unit != self.stat_unit {
             view.code_stats = self.code_stats;
             view.stat_unit = self.stat_unit;
@@ -6485,7 +6528,7 @@ impl App {
         self.pending_hunk_search.is_some()
     }
 
-    fn cancel_hunk_search(&mut self) -> bool {
+    pub(crate) fn cancel_hunk_search(&mut self) -> bool {
         let Some(search) = self.pending_hunk_search.take() else {
             return false;
         };
@@ -6715,6 +6758,34 @@ fn github_comparison(repository: &str, old: &str, new: &str) -> crate::commit_li
 #[cfg(test)]
 mod tests {
     #[test]
+    fn copy_names_include_refs_named_like_git_decorations() {
+        use crate::git::{
+            self,
+            tests::{git_command, succeed},
+        };
+        let directory = tempfile::tempdir().unwrap();
+        for args in [
+            &["init"][..],
+            &["commit", "--allow-empty", "-m", "initial"],
+            &["branch", "grafted"],
+            &["tag", "replaced"],
+        ] {
+            succeed(git_command(args).current_dir(directory.path()));
+        }
+        let repository = git::Repository::checked_out(directory.path().to_owned());
+        let log = git::load_log_at(&["HEAD".into()], Some(&repository)).unwrap();
+        let commit = log
+            .commits
+            .iter()
+            .find(|commit| commit.kind == git::CommitKind::Revision)
+            .unwrap();
+        let names = super::copied_names(commit, std::iter::empty(), Some(&repository));
+        for name in ["grafted", "replaced"] {
+            assert!(names.iter().any(|(label, _)| label == name), "{names:?}");
+        }
+    }
+
+    #[test]
     fn github_comparison_encodes_revision_names() {
         use crate::commit_links::Target;
 
@@ -6725,6 +6796,16 @@ mod tests {
                 url: "https://github.com/owner/dep/compare/release%231...release%232".into(),
             }
         );
+    }
+
+    #[test]
+    fn a_copy_requested_before_switching_views_is_not_left_behind() {
+        let mut app = super::App::new(Vec::new());
+        let mut next = super::App::new(Vec::new());
+        app.pending_copy = Some("hash".into());
+        app.hand_over(&mut next);
+        assert_eq!(app.pending_copy, None);
+        assert_eq!(next.pending_copy.as_deref(), Some("hash"));
     }
 
     #[test]
@@ -7007,24 +7088,6 @@ mod tests {
             app.status.as_deref(),
             Some("could not read ancestry for merge folding")
         );
-    }
-
-    #[test]
-    fn folding_does_not_act_on_a_hidden_selection() {
-        let base = commit("fix: base");
-        let mut side = commit("fix: side");
-        let main = commit("fix: main");
-        let mut merge = commit("Merge side");
-        side.parents = vec![base.hash.clone()];
-        // Separate roots leave no branch point exempt from type filtering.
-        merge.parents = vec![main.hash.clone(), side.hash.clone()];
-        let mut app = App::new(vec![merge, side, main, base]);
-        app.apply_log_action(LogAction::Merges);
-        app.apply_log_action(LogAction::Type("fix".into()));
-        assert!((0..app.commits.len()).all(|i| !app.log_folds.visible(i)));
-        // The merge filter still applies, so z must not bring it back folded.
-        app.toggle_log_merge();
-        assert!((0..app.commits.len()).all(|i| !app.log_folds.visible(i)));
     }
 
     #[test]

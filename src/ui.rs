@@ -1,10 +1,11 @@
 use crate::{
     ansi,
     app::{App, History, LogAction, Mode, ShowScroll, Title},
-    key_help::KeyHelp,
+    key_help::{self, KeyHelp},
     keys::{self, Action, HelpPane, HelpRow, HelpView, Keymap, Mark},
     log_format::Field,
 };
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -282,9 +283,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     let status_error = (app.mode == Mode::Status)
         .then(|| {
-            app.status_view
-                .as_ref()
-                .and_then(|view| view.error.clone())
+            app.notice
+                .clone()
+                .or_else(|| app.status_view.as_ref()?.error.clone())
                 .or_else(|| app.status.clone())
         })
         .flatten();
@@ -327,11 +328,26 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 Some(message) => message.clone(),
                 None if keys.details => hints(app, &[(MOVE, "other actions"), closing]),
                 None => {
-                    let edit: Hint = (
-                        &[],
-                        "? explain  ←/→ key  Enter change  + add  Del/- remove  Backspace default",
-                    );
-                    hints(app, &[(MOVE, "select"), edit, (PAGE, "page"), closing])
+                    let free = |code| !key_help::is_bound(KeyEvent::from(code), app);
+                    let mut line: Vec<Hint> = vec![(MOVE, "select")];
+                    if free(KeyCode::Char('?')) {
+                        line.push((&[], "? explain"));
+                    }
+                    line.push((&[], "←/→ key  Enter change"));
+                    if free(KeyCode::Char('+')) {
+                        line.push((&[], "+ add"));
+                    }
+                    match (free(KeyCode::Delete), free(KeyCode::Char('-'))) {
+                        (true, true) => line.push((&[], "Del/- remove")),
+                        (true, false) => line.push((&[], "Del remove")),
+                        (false, true) => line.push((&[], "- remove")),
+                        (false, false) => {}
+                    }
+                    if free(KeyCode::Backspace) {
+                        line.push((&[], "Backspace default"));
+                    }
+                    line.extend([(PAGE, "page"), closing]);
+                    hints(app, &line)
                 }
             },
             Help::Command(_) => {
@@ -1785,16 +1801,6 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
         );
         return;
     }
-    if !(0..app.commits.len()).any(|i| app.log_folds.visible(i)) {
-        frame.render_widget(
-            Paragraph::new(format!(
-                "All commits hidden.{}",
-                app.keys.advice(Action::ClearFilters, "clear filters")
-            )),
-            area,
-        );
-        return;
-    }
     if app.history == History::Blame {
         app.blame_wrap.width = area.width;
         app.blame_wrap.height = height;
@@ -3161,9 +3167,9 @@ mod tests {
     }
 
     #[test]
-    fn all_hidden_message_ignores_graph_only_merge_rows() {
+    fn filters_that_match_every_commit_keep_the_newest() {
         // Nested merges hidden by the merge filter still draw junctions,
-        // but nothing is selectable once types hide every other commit.
+        // but those can't be selected.
         let base = commit("fix: base", 1);
         let mut outer = commit("Merge outer", 1);
         let mut rows = Vec::new();
@@ -3181,7 +3187,11 @@ mod tests {
         let mut app = App::new(rows);
         app.apply_log_action(LogAction::Merges);
         app.apply_log_action(LogAction::Type("fix".into()));
-        assert!((0..app.commits.len()).all(|i| !app.log_folds.visible(i)));
+        let shown: Vec<_> = (0..app.commits.len())
+            .filter(|&i| app.log_folds.visible(i))
+            .collect();
+        assert_eq!(shown, [0]);
+        assert_eq!(app.selected, 0);
         let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
         terminal.draw(|f| draw(f, &mut app)).unwrap();
         let screen: String = terminal
@@ -3191,7 +3201,7 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect();
-        assert!(screen.contains("All commits hidden. Press T to clear filters."));
+        assert!(screen.contains("Merge outer"), "{screen}");
     }
 
     #[test]
@@ -3466,25 +3476,6 @@ mod tests {
             &mut app,
         );
         assert!(app.log_folds.visible(0));
-    }
-
-    #[test]
-    fn all_types_hidden_remains_recoverable_on_small_terminals() {
-        for (width, height) in [(80, 8), (24, 6), (1, 3)] {
-            let mut app = App::new(vec![commit("test: only commit", 1)]);
-            app.apply_log_action(LogAction::HideSelectedType);
-            app.switch_mode();
-            assert_eq!(app.mode, Mode::Log);
-            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            terminal.draw(|f| draw(f, &mut app)).unwrap();
-            assert!(app.visible_log_rows.is_empty());
-            handle(
-                Event::Key(KeyEvent::new(KeyCode::Char('T'), KeyModifiers::NONE)),
-                &mut app,
-            );
-            terminal.draw(|f| draw(f, &mut app)).unwrap();
-            assert!(app.log_folds.visible(0));
-        }
     }
 
     #[test]

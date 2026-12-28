@@ -837,10 +837,10 @@ fn run<B: ratatui::backend::Backend>(
             changed = true;
         }
         if let Some(text) = app.pending_copy.take() {
-            app.status = Some(match clipboard::copy(&text, &mut io::stdout()) {
-                Ok(()) => format!("Copied {text}"),
-                Err(error) => format!("Could not copy: {error}"),
-            });
+            app.notice = Some(
+                clipboard::copy(&text, &mut io::stdout())
+                    .unwrap_or_else(|error| format!("Could not copy: {error}")),
+            );
             changed = true;
         }
         changed |= app.poll_command();
@@ -945,6 +945,7 @@ fn run<B: ratatui::backend::Backend>(
 /// events. Apply `first` and the events queued behind it before drawing
 /// another frame. A click ends the burst, since it targets the screen as last
 /// drawn; it's returned to be handled once a frame shows the burst's effect.
+/// A requested copy also ends it, so that a queued quit can't discard the copy.
 /// Also returns whether the handled events may have changed what's drawn.
 fn handle_burst(
     app: &mut App,
@@ -953,7 +954,7 @@ fn handle_burst(
 ) -> io::Result<(bool, Option<event::Event>)> {
     let mut changed = input::handle(first, app);
     for _ in 0..1024 {
-        if app.quit {
+        if app.quit || app.pending_copy.is_some() {
             break;
         }
         let Some(event) = next()? else {
@@ -995,6 +996,19 @@ impl Drop for TerminalGuard {
 mod tests {
     use super::*;
     use app::LogAction;
+
+    #[test]
+    fn a_copy_is_made_before_handling_a_queued_quit() {
+        let key = |c| event::Event::Key(event::KeyCode::Char(c).into());
+        let mut app = App::new(vec![git::working_tree_commit(&Default::default())]);
+        app.commits[0].kind = git::CommitKind::Revision;
+        app.commits[0].hash = "0123456789abcdef0123456789abcdef01234567".into();
+        let mut queue = [key('q')].into_iter();
+        handle_burst(&mut app, key('y'), || Ok(queue.next())).unwrap();
+        assert!(app.pending_copy.is_some());
+        assert!(!app.quit);
+        assert_eq!(queue.len(), 1);
+    }
 
     #[test]
     fn restart_reopens_status_or_log_whichever_shows() {
@@ -1848,8 +1862,10 @@ mod tests {
             log_format::parse_args(&["--hide-merges".into(), "--hide-types=test,feature".into()])
                 .unwrap();
         initialize_log_filters(&mut app, options);
-        assert_eq!(app.log_folds.hidden_count(), 3);
-        assert_eq!(app.mode, app::Mode::Log);
+        // The newest commit stays when the filters match them all.
+        assert_eq!(app.log_folds.hidden_count(), 2);
+        assert_eq!(app.selected, 0);
+        assert!(app.log_folds.visible(0));
         app.apply_log_action(LogAction::Reset);
         assert_eq!(app.log_folds.hidden_count(), 0);
     }

@@ -5,7 +5,8 @@ use std::{
     collections::HashMap,
     io::{Read, Write},
     process::Stdio,
-    sync::Arc,
+    sync::{mpsc::RecvTimeoutError, Arc},
+    time::Duration,
 };
 
 #[cfg(test)]
@@ -293,37 +294,117 @@ fn blame_title(version: &Version, path: &[u8]) -> String {
     }
 }
 
-/// The commits that changed a file or folder up to the first of these
-/// versions with any. Versions which aren't committed start from HEAD, where
-/// a renamed file may only have its old path.
-pub(crate) fn load_path_history(
-    versions: &[(Version, Vec<u8>)],
-    repository: Option<&git::Repository>,
-) -> Result<crate::app::App, String> {
-    for (version, path) in versions {
-        let path = std::str::from_utf8(path).map_err(|_| "History requires a UTF-8 path")?;
-        let revision = match version {
-            Version::Revision(revision) => Some(revision),
-            _ => None,
+/// Where to look for the commits that changed a file or folder: the versions
+/// it may have a history up to, with its path in each. Views use the same one
+/// to offer the history and to open it.
+#[derive(Clone, Debug)]
+pub(crate) struct PathHistory {
+    pub versions: Vec<(Version, Vec<u8>)>,
+    pub repository: Option<git::Repository>,
+}
+
+impl PathHistory {
+    /// Whether to offer the history. A path that was never committed has none,
+    /// but is offered it when telling so takes too long.
+    pub fn exists(&self) -> bool {
+        // Tests expect a definite answer, even on a busy machine.
+        let limit = if cfg!(test) { 30_000 } else { 300 };
+        self.exists_within(Duration::from_millis(limit))
+    }
+
+    fn exists_within(&self, limit: Duration) -> bool {
+        let versions = || {
+            (self.versions.iter()).filter_map(|(version, path)| {
+                Some((version, path, std::str::from_utf8(path).ok()?))
+            })
         };
-        let args: Vec<_> = revision
-            .cloned()
-            .into_iter()
-            .chain(["--".into(), format!(":(top,literal){path}")])
+        if versions().any(|(version, path, _)| self.has_path(version, path)) {
+            return true;
+        }
+        // Only a path missing from the revision needs a walk to tell whether
+        // it was there before. Without a match, it walks the whole history.
+        let mut walks: Vec<_> = versions()
+            .map(|(version, _, path)| {
+                let mut command = git::read_command_at(self.repository.as_ref());
+                command
+                    .args(["rev-list", "-1"])
+                    .arg(history_revision(version).unwrap_or("HEAD"))
+                    .args(["--", &format!(":(top,literal){path}")]);
+                command
+            })
             .collect();
-        let loaded = git::load_log_at(&args, repository)?;
-        if !loaded.commits.is_empty() {
-            let mut app = crate::app::App::new(loaded);
-            app.set_repository(repository.cloned());
-            app.context = match revision {
-                Some(revision) => format!("log {} -- {path}", short_revision(revision)),
-                None => format!("log -- {path}"),
-            }
-            .into();
-            return Ok(app);
+        let found = git::BackgroundRead::start(move |cancel| {
+            walks.iter_mut().any(|walk| {
+                git::output_cancellable(walk, cancel)
+                    .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+            })
+        });
+        match found.within(limit) {
+            Ok(found) => found,
+            Err(error) => error == RecvTimeoutError::Timeout,
         }
     }
-    Err("No commits matched this path".into())
+
+    /// Whether the revision that a version's history starts from has the path.
+    fn has_path(&self, version: &Version, path: &[u8]) -> bool {
+        let revision = history_revision(version).unwrap_or("HEAD");
+        has_path(revision, path, self.repository.as_ref())
+    }
+
+    /// The versions in the order to look for commits in. A new name that isn't
+    /// committed may have been another file's, so HEAD's name goes before it.
+    fn by_preference(&self) -> Vec<&(Version, Vec<u8>)> {
+        let mut versions: Vec<_> = self.versions.iter().collect();
+        let uncommitted = |(version, _): &(Version, Vec<u8>)| history_revision(version).is_none();
+        if versions.len() > 1 && uncommitted(versions[0]) {
+            versions.sort_by_cached_key(|(version, path)| !self.has_path(version, path));
+        }
+        versions
+    }
+
+    /// The commits up to the first of the versions with any.
+    pub fn load(&self) -> Result<crate::app::App, String> {
+        for (version, path) in self.by_preference() {
+            let path = std::str::from_utf8(path).map_err(|_| "History requires a UTF-8 path")?;
+            let revision = history_revision(version);
+            let args: Vec<_> = revision
+                .map(str::to_owned)
+                .into_iter()
+                .chain(["--".into(), format!(":(top,literal){path}")])
+                .collect();
+            let loaded = git::load_log_at(&args, self.repository.as_ref())?;
+            if !loaded.commits.is_empty() {
+                let mut app = crate::app::App::new(loaded);
+                app.set_repository(self.repository.clone());
+                app.context = match revision {
+                    Some(revision) => format!("log {} -- {path}", short_revision(revision)),
+                    None => format!("log -- {path}"),
+                }
+                .into();
+                return Ok(app);
+            }
+        }
+        Err("No commits matched this path".into())
+    }
+}
+
+/// The revision a version's history starts from. Versions which aren't
+/// committed start from HEAD, where a renamed file may only have its old path.
+fn history_revision(version: &Version) -> Option<&str> {
+    match version {
+        Version::Revision(revision) => Some(revision),
+        _ => None,
+    }
+}
+
+/// Whether a revision has a file, folder, or submodule at a path. Unlike
+/// `cat-file`, this doesn't need the object, which submodules keep elsewhere.
+fn has_path(revision: &str, path: &[u8], repository: Option<&git::Repository>) -> bool {
+    git::read_command_at(repository)
+        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+        .arg(blob_spec(revision, path))
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
 /// The command that shows a file version, if Git has one.
@@ -493,7 +574,9 @@ fn converted_worktree(path: &[u8], repository: &git::Repository) -> Result<Vec<u
 }
 
 /// The parent column (None for the result) and its one-based line number.
-pub(crate) fn patch_position(patch: &str, row: usize) -> Option<(Option<usize>, usize)> {
+pub(crate) type PatchPosition = (Option<usize>, usize);
+
+pub(crate) fn patch_position(patch: &str, row: usize) -> Option<PatchPosition> {
     let position = crate::hunk::position(patch, row)?;
     let (parent, number) = match position.row {
         crate::hunk::Row::Header { old, new: (0, 0) } => {
@@ -957,7 +1040,7 @@ impl BlameLine {
     }
 
     /// The history of the file, up to the version shown.
-    pub(crate) fn history(&self) -> Result<crate::app::App, String> {
+    pub(crate) fn path_history(&self) -> PathHistory {
         let path = self.file.path.as_slice();
         let versions = match &self.file.editor_source {
             crate::editor::Source::Revision(revision) => {
@@ -970,7 +1053,10 @@ impl BlameLine {
                 .map(|path| (Version::Worktree, path.to_vec()))
                 .collect(),
         };
-        load_path_history(&versions, Some(&self.file.repository))
+        PathHistory {
+            versions,
+            repository: Some(self.file.repository.clone()),
+        }
     }
 
     pub fn is_symlink(&self) -> bool {
@@ -1024,12 +1110,7 @@ pub(crate) fn worktree_version(path: &[u8], repository: &git::Repository) -> Ver
             .output()
             .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
     };
-    let committed = git::read_command_at(Some(repository))
-        .args(["cat-file", "-e"])
-        .arg(blob_spec("HEAD", path))
-        .output()
-        .is_ok_and(|out| out.status.success());
-    if committed || staged() {
+    if has_path("HEAD", path, Some(repository)) || staged() {
         Version::Worktree
     } else {
         Version::Untracked
@@ -2205,6 +2286,20 @@ mod tests {
                 .env("GIT_COMMITTER_NAME", "Alice")
                 .env("GIT_COMMITTER_EMAIL", "alice@example.com"),
         );
+    }
+
+    #[test]
+    fn slow_searches_for_a_history_offer_it() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["commit", "-qm", "base", "--allow-empty"]);
+        let history = PathHistory {
+            versions: vec![(Version::Worktree, b"new.txt".to_vec())],
+            repository: None,
+        };
+        assert!(!history.exists());
+        assert!(history.exists_within(Duration::ZERO));
     }
 
     #[test]

@@ -1570,9 +1570,10 @@ impl View {
         let row = *self.rows.get(self.cursor)?;
         let chosen = self.path_node(row).and_then(|node| {
             let components = self.fold_components(node);
-            let index = self.path_cursor.index(components.len())?;
-            (index + 1 < components.len()).then(|| components[index])
+            Some(components[self.path_cursor.chosen(components.len())?])
         });
+        // A file's own fold stands for all of its matches, not a folder.
+        let chosen = chosen.filter(|&node| !matches!(self.nodes[node].kind, Kind::File(_)));
         Some(chosen.unwrap_or(row.node))
     }
 
@@ -1590,6 +1591,7 @@ impl View {
             .map(|node| self.fold_components(node).len())
             .unwrap_or(0);
         if right && self.path_cursor.index(count) == count.checked_sub(1) {
+            self.path_cursor.step(right, count);
             self.horizontal = self.horizontal.saturating_add(4);
             self.path_pan = self.path_pan.saturating_add(4);
         } else if count > 0 {
@@ -1806,7 +1808,7 @@ impl View {
 
     /// The history of the selected file or folder, or of a match's file, up to
     /// the searched revision, if any.
-    pub(crate) fn path_history(&self) -> Result<App, String> {
+    pub(crate) fn path_history(&self) -> Result<crate::blame::PathHistory, String> {
         const SELECT: &str = "Select a file or folder";
         let node = self.action_node().ok_or(SELECT)?;
         let path = self.node_path(node).ok_or(SELECT)?;
@@ -1822,7 +1824,10 @@ impl View {
             Some(Source::Revision { hash, .. }) => git::Version::Revision(hash.clone()),
             _ => git::Version::Worktree,
         };
-        crate::blame::load_path_history(&[(version, path.clone())], Some(repository))
+        Ok(crate::blame::PathHistory {
+            versions: vec![(version, path.clone())],
+            repository: Some(repository.clone()),
+        })
     }
 
     /// Open the selected local file at its selected line.
@@ -1891,7 +1896,7 @@ impl View {
             }
         };
         item.path = self.node_path(node).cloned();
-        item.history = item.path.is_some();
+        item.history = self.path_history().ok();
         item.category = (self.selected_extension().as_deref())
             .filter(|_| item.file())
             .map(extension_label);
@@ -1906,8 +1911,36 @@ impl View {
         Some(item)
     }
 
-    /// Select the row at a screen position, without acting on it.
-    pub(crate) fn select_at(&mut self, row: u16) -> bool {
+    /// Move to a row. A folder chosen in another row's path isn't chosen in it.
+    fn move_to(&mut self, index: usize) {
+        self.reveal_path = self.path_pan == 0;
+        if index != self.cursor {
+            self.path_cursor = crate::path_groups::Cursor::default();
+        }
+        self.cursor = index;
+    }
+
+    /// The foldable part of a row's path at a screen position.
+    fn fold_button_at(&self, column: u16, row: u16) -> Option<usize> {
+        self.fold_buttons
+            .iter()
+            .find(|(rect, _)| rect.contains((column, row).into()))
+            .map(|(_, node)| *node)
+    }
+
+    /// Choose a part of the selected row's path.
+    fn choose_in_path(&mut self, node: usize) {
+        if let Some(path) = (self.rows.get(self.cursor)).and_then(|row| self.path_node(*row)) {
+            let components = self.fold_components(path);
+            if let Some(component) = components.iter().position(|candidate| *candidate == node) {
+                self.path_cursor.select(component, components.len());
+            }
+        }
+    }
+
+    /// Select the row at a screen position, and the folder there in its path,
+    /// without acting on it.
+    pub(crate) fn select_at(&mut self, column: u16, row: u16) -> bool {
         let Some(line) = row.checked_sub(self.origin).map(usize::from) else {
             return false;
         };
@@ -1917,6 +1950,11 @@ impl View {
         }
         self.cursor = index;
         self.path_cursor = crate::path_groups::Cursor::default();
+        if let Some(node) = self.fold_button_at(column, row) {
+            self.choose_in_path(node);
+            // Keep the path in place under the pointer.
+            self.reveal_path = false;
+        }
         true
     }
 
@@ -1932,26 +1970,17 @@ impl View {
             self.action(action);
             return false;
         }
-        if let Some((_, node)) = self
-            .fold_buttons
-            .iter()
-            .find(|(rect, _)| rect.contains((column, row).into()))
-        {
-            let node = *node;
+        if let Some(node) = self.fold_button_at(column, row) {
             let index = self.offset + usize::from(row - self.origin);
             let already_focused = self.cursor == index && self.focused_path_node() == Some(node);
             self.cursor = index;
-            if let Some(path) = self.rows.get(index).and_then(|row| self.path_node(*row)) {
-                let components = self.fold_components(path);
-                if let Some(component) = components.iter().position(|candidate| *candidate == node)
-                {
-                    self.path_cursor.select(component, components.len());
-                }
-            }
+            self.choose_in_path(node);
             self.reveal_path = false;
             if already_focused {
                 self.toggle_fold(node);
                 self.rebuild();
+                // The row's path may have changed, along with what was chosen in it.
+                self.path_cursor = crate::path_groups::Cursor::default();
             }
             return false;
         }
@@ -2040,20 +2069,15 @@ impl PagerView for View {
         self.move_by(delta);
     }
     fn move_by(&mut self, delta: isize) {
-        self.reveal_path = self.path_pan == 0;
-        self.cursor = self
-            .cursor
-            .saturating_add_signed(delta)
-            .min(self.rows.len().saturating_sub(1));
+        let index = self.cursor.saturating_add_signed(delta);
+        self.move_to(index.min(self.rows.len().saturating_sub(1)));
     }
     fn top(&mut self) {
-        self.reveal_path = self.path_pan == 0;
-        self.cursor = 0;
+        self.move_to(0);
         self.offset = 0;
     }
     fn bottom(&mut self) {
-        self.reveal_path = self.path_pan == 0;
-        self.cursor = self.rows.len().saturating_sub(1);
+        self.move_to(self.rows.len().saturating_sub(1));
     }
     fn find(&mut self, query: &crate::search::Query, reverse: bool) -> bool {
         self.find_row(Some(query), reverse)
@@ -3312,7 +3336,7 @@ mod tests {
             b"src/deep/a.rs\0\x31\0needle\nsrc/deep/b.rs\0\x31\0needle\nsrc/c.rs\0\x31\0needle\n",
         )
         .unwrap();
-        let commits = |view: &View| view.path_history().unwrap().commits.len();
+        let commits = |view: &View| view.path_history().unwrap().load().unwrap().commits.len();
         // The folder is highlighted for folding, but the match is selected.
         assert!(view.focused_path_node().is_some());
         let item = view.item().unwrap();
@@ -3325,6 +3349,28 @@ mod tests {
         assert_eq!(item.path.as_deref(), Some(&b"src"[..]));
         assert_eq!(item.line, None);
         assert_eq!(commits(&view), 3);
+        // The choice belongs to its row.
+        view.move_by(1);
+        assert_eq!(view.item().unwrap().title, "src/deep/b.rs:1");
+        view.move_by(-1);
+        assert_eq!(view.item().unwrap().title, "src/deep/a.rs:1");
+        // Clicking the innermost folder chooses it, though it is also the default.
+        view.move_by(1);
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        terminal
+            .draw(|frame| view.draw(frame, frame.area(), None, None))
+            .unwrap();
+        let (button, _) = *(view.fold_buttons.iter())
+            .find(|(rect, node)| {
+                rect.y == view.origin
+                    && matches!(&view.nodes[*node].kind, Kind::Directory(path) if path == "src/deep")
+            })
+            .unwrap();
+        view.click(button.right() - 1, button.y);
+        assert_eq!(view.item().unwrap().title, "src/deep/");
+        assert_eq!(commits(&view), 2);
+        view.move_horizontal(true);
+        assert_eq!(view.item().unwrap().title, "src/deep/a.rs:1");
     }
 
     #[test]
@@ -3430,6 +3476,103 @@ mod tests {
             2,
             "restoring sibling findings splits the targets again"
         );
+    }
+
+    #[test]
+    fn menus_offer_history_only_for_committed_files_and_folders() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        std::fs::create_dir_all("new/deep").unwrap();
+        std::fs::create_dir("src").unwrap();
+        std::fs::write("src/old.rs", "needle\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add a file"]);
+        for file in ["src/new.rs", "new/deep/a.rs", "new/deep/b.rs"] {
+            std::fs::write(file, "needle\n").unwrap();
+        }
+        git(&["add", "."]);
+        let mut view = View::parse(
+            git::Repository::checked_out(std::env::current_dir().unwrap()),
+            vec![Source::Worktree],
+            b"new/deep/a.rs\0\x31\0needle\nnew/deep/b.rs\0\x31\0needle\nsrc/new.rs\0\x31\0needle\nsrc/old.rs\0\x31\0needle\n",
+        )
+        .unwrap();
+        let mut offered = std::collections::BTreeMap::new();
+        for row in 0..view.rows.len() {
+            view.move_to(row);
+            for _ in 0..2 {
+                let item = view.item().unwrap();
+                let opened = view.path_history().and_then(|history| history.load());
+                let history = item.has_history();
+                assert_eq!(opened.is_ok(), history, "{}", item.title);
+                offered.insert(item.title, history);
+                // Then the folder in its path, if there is one.
+                view.move_horizontal(false);
+            }
+        }
+        for (title, history) in [
+            ("new/deep/a.rs:1", false),
+            ("new/deep/", false),
+            ("src/new.rs:1", false),
+            ("src/old.rs:1", true),
+            ("src/", true),
+        ] {
+            assert_eq!(offered.get(title), Some(&history), "{title}: {offered:?}");
+        }
+    }
+
+    #[test]
+    fn right_clicking_a_folder_in_a_path_selects_it() {
+        let directory = TestDirectory::new();
+        let mut view = View::parse(
+            git::Repository::checked_out(directory.path().to_owned()),
+            vec![Source::Worktree],
+            b"src/deep/a.rs\0\x31\0needle\nsrc/deep/b.rs\0\x31\0needle\nsrc/c.rs\0\x31\0needle\n",
+        )
+        .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        terminal
+            .draw(|frame| view.draw(frame, frame.area(), None, None))
+            .unwrap();
+        let (button, _) = *(view.fold_buttons.iter())
+            .find(|(_, node)| {
+                matches!(&view.nodes[*node].kind, Kind::Directory(path) if path == "src/deep")
+            })
+            .unwrap();
+        assert!(view.select_at(button.x, button.y));
+        assert_eq!(view.item().unwrap().title, "src/deep/");
+        // Elsewhere on the row, the match itself is selected.
+        assert!(view.select_at(79, button.y));
+        assert_eq!(view.item().unwrap().title, "src/deep/a.rs:1");
+    }
+
+    #[test]
+    fn a_folder_folded_by_clicking_stays_selected() {
+        let directory = TestDirectory::new();
+        let mut view = View::parse(
+            git::Repository::checked_out(directory.path().to_owned()),
+            vec![Source::Worktree],
+            b"src/deep/a.rs\0\x31\0needle\nsrc/deep/a.rs\0\x32\0needle\nsrc/deep/b.rs\0\x31\0needle\nsrc/c.rs\0\x31\0needle\n",
+        )
+        .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        // The first click selects the folder, and the second one folds it.
+        for _ in 0..2 {
+            terminal
+                .draw(|frame| view.draw(frame, frame.area(), None, None))
+                .unwrap();
+            let (button, _) = *(view.fold_buttons.iter())
+                .find(|(_, node)| {
+                    matches!(&view.nodes[*node].kind, Kind::Directory(path) if path == "src/deep")
+                })
+                .unwrap();
+            view.click(button.x, button.y);
+            assert_eq!(view.item().unwrap().title, "src/deep/");
+        }
+        assert!(!has_hit(&view, 0));
     }
 
     #[test]

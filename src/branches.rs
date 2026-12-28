@@ -1447,6 +1447,37 @@ mod tests {
     }
 
     #[test]
+    fn menus_copy_the_hash_a_branch_has_moved_to() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        let tree = git(&["write-tree"]);
+        let base = commit(&tree, "base", &[]);
+        let feature = commit(&tree, "feature", &[&base]);
+        git(&["update-ref", "refs/heads/main", &base]);
+        git(&["update-ref", "refs/heads/feature", &feature]);
+        let mut app = interactive();
+        app.watch = true;
+        app.poll_watch();
+        app.selected = app.commits.iter().position(|c| c.hash == feature).unwrap();
+        press(&mut app, KeyCode::Char('.'));
+        for label in ["Copy…", "Copy hash"] {
+            let menu = app.item_menu.as_mut().unwrap();
+            let mut entries = menu.entries.iter();
+            menu.selected = entries.position(|entry| entry.label == label).unwrap();
+            if label == "Copy hash" {
+                let amended = commit(&tree, "amended feature", &[&base]);
+                git(&["update-ref", "refs/heads/feature", &amended]);
+                assert!(app.poll_watch());
+                press(&mut app, KeyCode::Enter);
+                assert_eq!(app.pending_copy, Some(amended));
+            } else {
+                press(&mut app, KeyCode::Enter);
+            }
+        }
+    }
+
+    #[test]
     fn watched_branch_logs_follow_rebases_onto_advanced_bases() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());

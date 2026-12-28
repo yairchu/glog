@@ -27,8 +27,13 @@ pub(crate) enum Kind {
 /// The selected row, as far as its actions depend on it.
 #[derive(Clone, Debug)]
 pub(crate) struct Item {
-    /// Names the row in the menu, and tells whether it is still selected.
+    /// Names the row in the menu.
     pub title: String,
+    /// The section of Status which the row is in.
+    pub group: Option<crate::status::Group>,
+    /// The line of a patch which the row shows: its position in one of the
+    /// file's versions, if any, and its text.
+    pub patch_line: Option<(Option<crate::blame::PatchPosition>, String)>,
     pub kind: Kind,
     /// The row's path from the repository root, for copying.
     pub path: Option<Vec<u8>>,
@@ -46,7 +51,7 @@ pub(crate) struct Item {
     /// Whether the selected line is in a committed file.
     pub committed: bool,
     pub blamable: bool,
-    pub history: bool,
+    pub history: Option<crate::blame::PathHistory>,
     /// Whether there is an earlier version to blame, in Blame.
     pub parent: bool,
     /// The GitHub page of the row's commit.
@@ -74,6 +79,8 @@ impl Item {
     pub fn new(title: String, kind: Kind) -> Self {
         Self {
             title,
+            group: None,
+            patch_line: None,
             kind,
             path: None,
             line: None,
@@ -84,7 +91,7 @@ impl Item {
             link: false,
             committed: false,
             blamable: false,
-            history: false,
+            history: None,
             parent: false,
             github: None,
             forks: Vec::new(),
@@ -114,6 +121,16 @@ impl Item {
         self
     }
 
+    /// Whether this is the same row, possibly after a refresh.
+    fn same_row(&self, other: &Self) -> bool {
+        (&self.title, self.group, &self.patch_line)
+            == (&other.title, other.group, &other.patch_line)
+    }
+
+    pub fn has_history(&self) -> bool {
+        (self.history.as_ref()).is_some_and(|history| history.exists())
+    }
+
     pub fn file(&self) -> bool {
         self.kind == Kind::File
     }
@@ -129,7 +146,7 @@ impl Item {
         } else {
             "History"
         };
-        self.history.then(|| label.into())
+        self.has_history().then(|| label.into())
     }
 
     fn hide_label(&self) -> Option<String> {
@@ -186,6 +203,9 @@ enum Run {
     /// Compare a branch with where it is pushed.
     RangeDiff(Branch),
     Show(String),
+    /// Copy the name of a branch or tag.
+    CopyName(String),
+    /// Copy what the row has under this name, such as its hash.
     Copy(String),
     Submenu {
         title: String,
@@ -208,6 +228,7 @@ impl Entry {
             | Run::Fixup
             | Run::RangeDiff(_)
             | Run::Show(_)
+            | Run::CopyName(_)
             | Run::Copy(_)
             | Run::Submenu { .. } => None,
         }
@@ -331,7 +352,7 @@ fn branch_entries(item: &mut Item) -> Vec<Entry> {
             item.texts.retain(|(_, text)| *text != group.name);
             actions.push(Entry {
                 label: "Copy name".into(),
-                run: Run::Copy(group.name.clone()),
+                run: Run::CopyName(group.name.clone()),
             });
             entries.push(Entry {
                 label: format!("{}…", group.name),
@@ -352,7 +373,7 @@ fn range_diff_label(branch: &Branch) -> Option<String> {
 }
 
 fn report_nothing_to_do(app: &mut App) {
-    app.status = Some(format!(
+    app.notice = Some(format!(
         "Nothing to do with this row.{}",
         app.keys.advice(Action::Help, "list all keys")
     ));
@@ -362,8 +383,10 @@ fn report_nothing_to_do(app: &mut App) {
 pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
     app.cancel_editor_diagnosis();
     app.cancel_message_link();
+    // It would move the cursor away from the menu's row.
+    app.cancel_hunk_search();
     if of(keys::focus(app)).is_empty() {
-        app.status = Some(format!(
+        app.notice = Some(format!(
             "No menu in this view.{}",
             app.keys.advice(Action::Help, "list its keys")
         ));
@@ -423,7 +446,11 @@ pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
     let others = item.copied(!copies.is_empty());
     copies.extend(others.into_iter().map(|(name, text)| Entry {
         label: format!("Copy {name}"),
-        run: Run::Copy(text),
+        run: if name == text {
+            Run::CopyName(text)
+        } else {
+            Run::Copy(name)
+        },
     }));
     if copies.len() > 1 {
         entries.push(Entry {
@@ -457,9 +484,14 @@ pub(crate) fn choose(app: &mut App, entry: Entry) {
         return;
     };
     // Watching may have replaced the row while the menu was open.
-    let current = Item::selected(app).filter(|item| item.title == menu.item.title);
+    let current = Item::selected(app).filter(|item| item.same_row(&menu.item));
     let Some(current) = current else {
-        app.status = Some(format!("{} is no longer selected", menu.item.title));
+        let line = if menu.item.patch_line.is_some() {
+            "The line of "
+        } else {
+            ""
+        };
+        app.notice = Some(format!("{line}{} is no longer selected", menu.item.title));
         return;
     };
     match entry.run {
@@ -473,7 +505,17 @@ pub(crate) fn choose(app: &mut App, entry: Entry) {
         }
         Run::RangeDiff(branch) => app.request_range_diff_of(&branch),
         Run::Show(hash) => app.follow_reference(&hash),
-        Run::Copy(text) => app.pending_copy = Some(text),
+        Run::CopyName(name) => app.pending_copy = Some(name),
+        // A branch may have moved to another commit since the menu opened.
+        Run::Copy(name) => {
+            // A ref can also be called "hash".
+            let text = (current.copied(false).into_iter())
+                .find(|(other, text)| *other == name && text != other);
+            match text {
+                Some((_, text)) => app.pending_copy = Some(text),
+                None => app.notice = Some(format!("{} no longer has a {name}", current.title)),
+            }
+        }
         Run::Submenu { title, entries } => {
             app.item_menu = Some(Menu {
                 title,
@@ -493,15 +535,15 @@ fn copy_path(app: &mut App) {
     match Item::selected(app).and_then(|item| item.path) {
         Some(path) => match crate::app::copied_path(&path) {
             Some(path) => app.pending_copy = Some(path),
-            None => app.status = Some("Copying requires a UTF-8 path".into()),
+            None => app.notice = Some("Copying requires a UTF-8 path".into()),
         },
-        None => app.status = Some("Select a file or folder".into()),
+        None => app.notice = Some("Select a file or folder".into()),
     }
 }
 
 /// Copy the path of the selected row of Status, or the hash of a commit there.
 fn copy_status_row(app: &mut App) {
-    let commit = (app.status_view.as_ref()).and_then(|view| view.selected_commit());
+    let commit = (app.status_view.as_ref()).and_then(|view| view.selected_hash());
     match commit.map(str::to_owned) {
         Some(hash) => app.pending_copy = Some(hash),
         None => copy_path(app),
@@ -605,7 +647,7 @@ pub(crate) const FILES: &[ItemAction] = &[
     },
     ItemAction {
         action: Action::FileHistory,
-        label: |_| Some("History".into()),
+        label: Item::history_label,
         run: App::open_path_history,
     },
     ItemAction {

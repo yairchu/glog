@@ -39,6 +39,15 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 ### Changed
 
 - The key help lists each action on a line of its own.
+- Filters in Log that match every commit keep the newest one, rather than leave
+  an empty view.
+
+### Fixed
+
+- Status shows the commits of an operation in progress inside an expanded
+  submodule, rather than blank rows.
+- A range-diff opened from Branches waits for an open menu or prompt, rather than
+  replace the view under it.
 
 ## 1.8.0 - 2026-12-23
 

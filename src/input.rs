@@ -98,6 +98,9 @@ pub fn handle(event: Event, app: &mut App) -> bool {
         _ => false,
     };
     if !ignored {
+        if matches!(event, Event::Key(_) | Event::Mouse(_)) {
+            app.notice = None;
+        }
         if matches!(event, Event::Key(_)) {
             app.keyboard_layout_hint = None;
         }
@@ -263,18 +266,8 @@ fn apply(event: Event, app: &mut App) {
             return;
         }
         if app.help.is_some() {
-            match action {
-                Action::Cancel | Action::Help | Action::Quit => key_help::close(app),
-                Action::Up => key_help::move_by(app, -1),
-                Action::Down => key_help::move_by(app, 1),
-                Action::PageUp => key_help::page(app, -1),
-                Action::PageDown => key_help::page(app, 1),
-                Action::Top => key_help::top(app),
-                Action::Bottom => key_help::bottom(app),
-                Action::Left => key_help::move_key(app, -1),
-                Action::Right => key_help::move_key(app, 1),
-                Action::Open => key_help::change(app),
-                _ => {}
+            if let Some(run) = key_help::command(action) {
+                run(app);
             }
             return;
         }
@@ -445,6 +438,8 @@ fn apply(event: Event, app: &mut App) {
             }
             Action::Switch => app.switch_mode(),
             Action::Open => app.open_log_row(),
+            // Views whose rows have a menu copy through its actions.
+            Action::Copy => app.copy_hash(),
             Action::Merges => app.apply_log_action(LogAction::Merges),
             Action::FoldAll => app.apply_log_action(LogAction::FoldAll),
             Action::Fold => app.apply_log_action(LogAction::Fold),
@@ -518,7 +513,7 @@ fn apply(event: Event, app: &mut App) {
                 Mode::Grep if app.history == History::Grep => app
                     .grep_view
                     .as_mut()
-                    .is_some_and(|view| view.select_at(mouse.row)),
+                    .is_some_and(|view| view.select_at(mouse.column, mouse.row)),
                 Mode::Status => app
                     .status_view
                     .as_mut()
@@ -564,7 +559,7 @@ fn apply(event: Event, app: &mut App) {
                             .then(|| view.clicked_commit(mouse.column, mouse.row))?
                     });
                     if let Some(hash) = clicked {
-                        app.follow_reference(&hash);
+                        app.follow_range_diff_commit(&hash);
                         return;
                     }
                     if let Some(view) = &mut app.github_file_view {
@@ -935,6 +930,31 @@ mod tests {
             assert_eq!(app.status.as_deref(), Some("Existing error"));
             assert!(app.keyboard_layout_hint.is_none());
         }
+    }
+
+    #[test]
+    fn lists_without_row_menus_copy_hashes() {
+        for history in [History::Reflog, History::Bisect, History::Stash] {
+            let mut commit = crate::git::working_tree_commit(&Default::default());
+            commit.kind = crate::git::CommitKind::Revision;
+            commit.hash = "0123456789abcdef0123456789abcdef01234567".into();
+            let mut app = App::new(vec![commit]);
+            app.history = history;
+            handle(key(KeyCode::Char('y')), &mut app);
+            assert_eq!(app.pending_copy.as_ref(), Some(&app.commits[0].hash));
+        }
+    }
+
+    #[test]
+    fn notices_last_until_the_next_key_but_other_messages_stay() {
+        let mut app = App::new(vec![crate::git::working_tree_commit(&Default::default())]);
+        app.status = Some("Watch refresh failed".into());
+        handle(key(KeyCode::Char('y')), &mut app);
+        assert_eq!(app.message(), Some("These changes have no commit hash"));
+        handle(Event::Resize(80, 24), &mut app);
+        assert_eq!(app.message(), Some("These changes have no commit hash"));
+        handle(key(KeyCode::Char('j')), &mut app);
+        assert_eq!(app.message(), Some("Watch refresh failed"));
     }
 
     #[test]

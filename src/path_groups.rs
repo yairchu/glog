@@ -23,6 +23,8 @@ pub fn compact<T>(parts: impl IntoIterator<Item = (String, T, usize)>) -> Vec<(S
 #[derive(Clone, Default)]
 pub struct Cursor {
     from_end: usize,
+    /// Whether the component was chosen, rather than highlighted by default.
+    chosen: bool,
 }
 
 impl Cursor {
@@ -32,8 +34,14 @@ impl Cursor {
             .map(|last| last - self.from_end.min(last))
     }
 
+    /// The component that Left or a click chose, if any.
+    pub fn chosen(&self, count: usize) -> Option<usize> {
+        self.index(count).filter(|_| self.chosen)
+    }
+
     pub fn select(&mut self, index: usize, count: usize) {
         self.from_end = count.saturating_sub(index.saturating_add(1));
+        self.chosen = true;
     }
 
     pub fn step(&mut self, right: bool, count: usize) {
@@ -43,6 +51,9 @@ impl Cursor {
         } else {
             self.from_end = (self.from_end + 1).min(count.saturating_sub(1));
         }
+        // Right returns to the default, while Left at the outermost component
+        // chooses it.
+        self.chosen = !right || self.from_end > 0;
     }
 }
 

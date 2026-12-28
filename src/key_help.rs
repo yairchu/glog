@@ -111,7 +111,7 @@ impl KeyHelp {
 }
 
 /// Close the explanation of an action, or else help itself.
-pub fn close(app: &mut App) {
+fn close(app: &mut App) {
     match &mut app.help {
         Some(Help::Keys(help)) if help.details => help.details = false,
         help => *help = None,
@@ -120,7 +120,7 @@ pub fn close(app: &mut App) {
 
 /// Move the cursor by a row, or scroll past the first and last ones to the
 /// text around them.
-pub fn move_by(app: &mut App, delta: isize) {
+fn move_by(app: &mut App, delta: isize) {
     let (view, pane) = keys::focus(app);
     let Some(Help::Keys(help)) = &mut app.help else {
         app.help_scroll.move_by(delta);
@@ -150,7 +150,7 @@ pub fn move_by(app: &mut App, delta: isize) {
 }
 
 /// Move the cursor among the selected action's keys.
-pub fn move_key(app: &mut App, delta: isize) {
+fn move_key(app: &mut App, delta: isize) {
     match &mut app.help {
         Some(Help::Keys(help)) if !help.details => {
             let count = help.selected.map_or(0, |action| app.keys.count(action));
@@ -162,7 +162,7 @@ pub fn move_key(app: &mut App, delta: isize) {
 }
 
 /// Scroll by a window, or move the cursor to the end when it is in view.
-pub fn page(app: &mut App, delta: isize) {
+fn page(app: &mut App, delta: isize) {
     let window = app.help_scroll.window();
     scroll(app, |scroll| scroll.page(delta));
     if app.help_scroll.window() == window {
@@ -185,7 +185,7 @@ pub fn scroll(app: &mut App, change: impl FnOnce(&mut HelpScroll)) {
     change(&mut app.help_scroll);
 }
 
-pub fn top(app: &mut App) {
+fn top(app: &mut App) {
     app.help_scroll.top();
     if let Some(Help::Keys(help)) = &mut app.help {
         help.selected = None;
@@ -194,7 +194,7 @@ pub fn top(app: &mut App) {
     }
 }
 
-pub fn bottom(app: &mut App) {
+fn bottom(app: &mut App) {
     let (view, pane) = keys::focus(app);
     if let Some(Help::Keys(help)) = &mut app.help {
         let rows = app.keys.help_rows(view, pane);
@@ -205,8 +205,13 @@ pub fn bottom(app: &mut App) {
 }
 
 /// Change the key under the cursor, or add one when it is after them.
-pub fn change(app: &mut App) {
+/// Close the explanation instead when it covers the keys.
+fn change(app: &mut App) {
     if let Some(Help::Keys(help)) = &mut app.help {
+        if help.details {
+            help.details = false;
+            return;
+        }
         if let Some(action) = help.selected {
             let replaced = (help.key < app.keys.count(action)).then_some(help.key);
             help.start(Rebinding::new(&app.keys, action, replaced));
@@ -214,8 +219,35 @@ pub fn change(app: &mut App) {
     }
 }
 
+/// What an action does while help is open, for those that do anything.
+pub fn command(action: Action) -> Option<fn(&mut App)> {
+    Some(match action {
+        Action::Cancel | Action::Help | Action::Quit => close,
+        Action::Up => |app| move_by(app, -1),
+        Action::Down => |app| move_by(app, 1),
+        Action::PageUp => |app| page(app, -1),
+        Action::PageDown => |app| page(app, 1),
+        Action::Top => top,
+        Action::Bottom => bottom,
+        Action::Left => |app| move_key(app, -1),
+        Action::Right => |app| move_key(app, 1),
+        Action::Open => change,
+        _ => return None,
+    })
+}
+
+/// Whether a key is bound to an action that works in help. Such keys take
+/// priority over the ones that change keys.
+pub fn is_bound(event: KeyEvent, app: &App) -> bool {
+    keys::menu_action(event.code)
+        .or_else(|| app.keys.action(event, keys::focus(app)))
+        .and_then(command)
+        .is_some()
+}
+
 /// Handle a key that changes keys, returning whether it did.
 pub fn handle(event: KeyEvent, app: &mut App) -> bool {
+    let bound = is_bound(event, app);
     let Some(Help::Keys(help)) = &mut app.help else {
         return false;
     };
@@ -233,10 +265,9 @@ pub fn handle(event: KeyEvent, app: &mut App) -> bool {
         if let Some(reason) = refused {
             help.message = Some(format!("{reason}  Press another key  Esc cancel"));
         }
-    } else if (event.modifiers - KeyModifiers::SHIFT).is_empty() {
+    } else if !bound && (event.modifiers - KeyModifiers::SHIFT).is_empty() {
         match event.code {
             KeyCode::Char('?') => help.details = !help.details,
-            KeyCode::Enter if help.details => help.details = false,
             // The explanation covers the keys that these would change.
             KeyCode::Char('+' | '-') | KeyCode::Delete | KeyCode::Backspace if help.details => {}
             KeyCode::Char('+') => {
@@ -264,8 +295,9 @@ pub fn handle(event: KeyEvent, app: &mut App) -> bool {
         help.rebinding = None;
         help.key = help.key.min(keys.count(action).saturating_sub(1));
         let previous = std::mem::replace(&mut app.keys, keys);
-        help.message = Some(match app.keys.save(&previous) {
-            Ok(_) if app.keys.same(&previous) => "Nothing changed".into(),
+        let same = app.keys.same(&previous);
+        help.message = Some(match app.keys.save() {
+            Ok(_) if same => "Nothing changed".into(),
             Ok(Some(path)) => format!("Saved in {}", path.display()),
             Ok(None) => "Changed until glog quits".into(),
             Err(error) => format!("Changed until glog quits, as saving failed: {error}"),

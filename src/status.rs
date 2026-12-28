@@ -441,29 +441,38 @@ impl RowKey {
             _ => false,
         }
     }
+
+    /// The commit the row is of, in this repository or a submodule.
+    fn commit(&self) -> Option<&crate::operation::Commit> {
+        match self {
+            Self::Commit(commit) => Some(commit),
+            Self::Nested(_, row) => row.commit(),
+            _ => None,
+        }
+    }
 }
 #[derive(Clone)]
 struct Row {
     preview: Option<crate::images::Row>,
     key: RowKey,
-    /// Empty for commit rows, which show their key's label instead.
+    /// Only the indentation of commit rows, which show their key's label.
     text: String,
     color: Option<Color>,
 }
 
 impl Row {
     fn line(&self) -> Line<'static> {
-        let mut line = match (&self.key, self.color) {
-            (RowKey::Commit(commit), _) => {
-                Line::from([vec![Span::raw("  ")], commit.label.spans()].concat())
-            }
-            (key, Some(color)) => if key.is_file() || matches!(key, RowKey::Recorded(..)) {
+        let mut line = if let Some(commit) = self.key.commit() {
+            Line::from([vec![Span::raw(self.text.clone())], commit.label.spans()].concat())
+        } else if let Some(color) = self.color {
+            if self.key.is_file() || matches!(self.key, RowKey::Recorded(..)) {
                 crate::ui::summary_line(&self.text)
             } else {
                 Line::raw(self.text.clone())
             }
-            .style(Style::default().fg(color)),
-            (_, None) => crate::ansi::normalized_line(&self.text),
+            .style(Style::default().fg(color))
+        } else {
+            crate::ansi::normalized_line(&self.text)
         };
         line.spans = crate::ansi::display_spans(line.spans);
         line
@@ -723,7 +732,8 @@ impl StatusView {
             }
             RowKey::Recorded(key, row) => {
                 let view = self.recorded_submodules.get(key)?.view.as_ref().ok()?;
-                let item = view.show_path_item(*row, &crate::path_groups::Cursor::default())?;
+                let mut item = view.show_path_item(*row, &crate::path_groups::Cursor::default())?;
+                item.group = Some(key.group);
                 return Some(item.inside(&path_bytes(&key.path)));
             }
             RowKey::Commits => {
@@ -752,23 +762,27 @@ impl StatusView {
         let mut item = Item::of_path(path_bytes(&entry.raw_path).into_owned(), kind);
         item.fold = FOLD;
         item.blamable = !submodule;
-        item.history = key.group != Group::Untracked;
+        item.history = self.row_history(row).ok();
+        item.group = Some(key.group);
         if !submodule {
             item.within_file = source.is_some();
             // Deleted lines have no number in the version shown.
-            item.line = source
-                .and_then(|source| crate::blame::patch_position(self.patches.get(key)?, source))
-                .and_then(|(parent, line)| parent.is_none().then_some(line));
+            if let (Some(source), Some(patch)) = (source, self.patches.get(key)) {
+                let position = crate::blame::patch_position(patch, source);
+                item.line = position.and_then(|(parent, line)| parent.is_none().then_some(line));
+                let text = patch.lines().nth(source).unwrap_or_default().to_owned();
+                item.patch_line = Some((position, text));
+            }
         }
         Some(item)
     }
 
     /// The history of the selected file.
-    pub(crate) fn history(&self) -> Result<crate::app::App, String> {
+    pub(crate) fn path_history(&self) -> Result<crate::blame::PathHistory, String> {
         self.row_history(self.selected_row_key().ok_or("Select a file")?)
     }
 
-    fn row_history(&self, row: &RowKey) -> Result<crate::app::App, String> {
+    fn row_history(&self, row: &RowKey) -> Result<crate::blame::PathHistory, String> {
         let key = match row {
             RowKey::Nested(key, row) => return self.submodules[key].row_history(row),
             RowKey::Recorded(key, row) => {
@@ -776,7 +790,7 @@ impl StatusView {
                     .view
                     .as_ref()
                     .map_err(Clone::clone)?
-                    .show_history(*row, &crate::path_groups::Cursor::default());
+                    .show_path_history(*row, &crate::path_groups::Cursor::default());
             }
             RowKey::File(key) | RowKey::Patch(key, _) => key,
             _ => return Err("Select a file".into()),
@@ -787,15 +801,24 @@ impl StatusView {
             .iter()
             .find(|entry| entry.key == *key)
             .ok_or("Select a file")?;
+        // Changes on top of a staged rename are of a file with no commits yet.
+        let original = entry.raw_original.as_ref().or_else(|| {
+            (self.snapshot.entries.iter())
+                .find(|other| other.key.group == Group::Staged && other.raw_path == entry.raw_path)?
+                .raw_original
+                .as_ref()
+        });
         let versions: Vec<_> = std::iter::once(&entry.raw_path)
-            .chain(&entry.raw_original)
+            .chain(original)
             .map(|path| {
                 let path = crate::git::path_bytes(path).into_owned();
                 (crate::git::Version::Worktree, path)
             })
             .collect();
-        let repository = crate::git::Repository::checked_out(self.root.clone());
-        crate::blame::load_path_history(&versions, Some(&repository))
+        Ok(crate::blame::PathHistory {
+            versions,
+            repository: Some(crate::git::Repository::checked_out(self.root.clone())),
+        })
     }
 
     fn load_submodule(&self, key: &Key) -> Result<Self, String> {
@@ -1501,7 +1524,7 @@ impl StatusView {
             self.rows.push(Row {
                 key: RowKey::Commit(commit.clone()),
                 preview: None,
-                text: String::new(),
+                text: "  ".into(),
                 color: None,
             });
         }
@@ -1810,6 +1833,11 @@ impl StatusView {
             RowKey::Commit(commit) => Some(&commit.hash),
             _ => None,
         }
+    }
+    /// The hash of the commit on the selected row, also inside a submodule.
+    pub(crate) fn selected_hash(&self) -> Option<&str> {
+        let commit = self.rows.get(self.cursor)?.key.commit()?;
+        Some(&commit.hash)
     }
     /// Select the clicked row, expanding it if folded. Commits open only
     /// with Enter, so a click never leaves Status.
@@ -4155,6 +4183,233 @@ mod tests {
         assert_eq!(app.commits[app.selected].hash, stopped);
         input::handle(key(KeyCode::Backspace), &mut app);
         assert_eq!(app.mode, Mode::Status);
+    }
+    #[test]
+    fn history_of_changes_over_a_staged_rename_uses_the_old_name() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("old.txt", "one\ntwo\nthree\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add the file"]);
+        git(&["mv", "old.txt", "new.txt"]);
+        std::fs::write("new.txt", "one\ntwo\nthree\nfour\n").unwrap();
+        let view = StatusView::load().unwrap();
+        for group in [Group::Staged, Group::Unstaged] {
+            let key = Key {
+                group,
+                path: "new.txt".into(),
+            };
+            let history = view.row_history(&RowKey::File(key)).unwrap();
+            assert!(history.exists());
+            assert_eq!(history.load().unwrap().commits.len(), 1);
+        }
+    }
+    #[test]
+    fn history_of_a_rename_prefers_the_committed_name_over_a_deleted_file() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("new.txt", "unrelated\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add another file"]);
+        git(&["rm", "-q", "new.txt"]);
+        git(&["commit", "-qm", "delete another file"]);
+        std::fs::write("old.txt", "one\ntwo\nthree\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add the file"]);
+        git(&["mv", "old.txt", "new.txt"]);
+        let history = |view: &StatusView| {
+            let key = view.snapshot.entries[0].key.clone();
+            let item = view.row_item(&RowKey::File(key.clone())).unwrap();
+            assert!(item.has_history());
+            let app = view.row_history(&RowKey::File(key)).unwrap().load();
+            let commits = app.unwrap().commits;
+            commits
+                .iter()
+                .map(|commit| commit.subject.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(history(&StatusView::load().unwrap()), ["add the file"]);
+        // A file created again has only the history from before it was deleted.
+        git(&["reset", "-q", "--hard"]);
+        std::fs::write("new.txt", "again\n").unwrap();
+        git(&["add", "."]);
+        assert_eq!(
+            history(&StatusView::load().unwrap()),
+            ["delete another file", "add another file"]
+        );
+    }
+    #[test]
+    fn menus_act_only_on_the_patch_line_they_were_opened_on() {
+        use crate::{
+            app::{App, Mode},
+            input,
+        };
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "one\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add the file"]);
+        std::fs::write("file.txt", "one\ntwo\n").unwrap();
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Status;
+        app.status_view = Some(StatusView::load().unwrap());
+        let press = |app: &mut App, code| {
+            input::handle(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)), app);
+        };
+        let select = |app: &mut App, text: &str| {
+            let view = app.status_view.as_mut().unwrap();
+            view.cursor = (view.rows.iter())
+                .position(|row| crate::ansi::plain(&row.text) == text)
+                .unwrap();
+        };
+        let open_menu = |app: &mut App| {
+            press(app, KeyCode::Char('.'));
+            assert!(app.item_menu.is_some());
+        };
+        let choose = |app: &mut App| {
+            let menu = app.item_menu.as_ref().unwrap();
+            let entry = menu.entry_for(crate::keys::Action::Copy).unwrap();
+            crate::item_actions::choose(app, entry);
+        };
+        select(&mut app, "+two");
+        open_menu(&mut app);
+        app.status_view.as_mut().unwrap().refresh().unwrap();
+        choose(&mut app);
+        assert_eq!(app.notice, None);
+        assert_eq!(app.pending_copy.take().as_deref(), Some("file.txt"));
+
+        select(&mut app, "+two");
+        open_menu(&mut app);
+        std::fs::write("file.txt", "zero\none\ntwo\n").unwrap();
+        app.status_view.as_mut().unwrap().refresh().unwrap();
+        choose(&mut app);
+        assert_eq!(app.pending_copy, None);
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("The line of file.txt is no longer selected")
+        );
+    }
+    #[test]
+    fn menus_offer_no_history_for_newly_added_files() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        std::fs::write("old.txt", "one\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add the file"]);
+        std::fs::write("old.txt", "two\n").unwrap();
+        std::fs::write("new.txt", "one\n").unwrap();
+        git(&["add", "."]);
+        std::fs::write("new.txt", "two\n").unwrap();
+        std::fs::write("marked.txt", "one\n").unwrap();
+        git(&["add", "-N", "marked.txt"]);
+        let view = StatusView::load().unwrap();
+        assert_eq!(view.snapshot.entries.len(), 4);
+        for entry in &view.snapshot.entries {
+            let item = view.row_item(&RowKey::File(entry.key.clone())).unwrap();
+            assert_eq!(
+                item.has_history(),
+                item.title == "old.txt",
+                "{}",
+                item.title
+            );
+        }
+        // Git can't stash files that are only marked to be added.
+        git(&["rm", "-q", "--cached", "marked.txt"]);
+        git(&["stash", "-q"]);
+        let mut app = crate::stash::load_app(&[]).unwrap();
+        app.switch_mode();
+        app.ensure_show_rows();
+        let mut titles = std::collections::BTreeSet::new();
+        for row in 0..app.show_rows.len() {
+            if app.show_rows[row].file.is_some() {
+                let item = app.show_path_item(row, &Default::default()).unwrap();
+                assert_eq!(
+                    item.has_history(),
+                    item.title == "old.txt",
+                    "{}",
+                    item.title
+                );
+                titles.insert(item.title);
+            }
+        }
+        assert_eq!(titles.len(), 2);
+    }
+    #[test]
+    fn diff_menus_offer_history_only_for_files_in_head() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+        std::fs::write("old.txt", "one\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add the file"]);
+        std::fs::write("old.txt", "two\n").unwrap();
+        std::fs::write("new.txt", "one\n").unwrap();
+        git(&["add", "."]);
+        // Both files are new since HEAD~, but only one was committed.
+        for args in [&["--cached"][..], &["HEAD"], &["HEAD~"]] {
+            let args: Vec<_> = args.iter().map(|&arg| arg.to_owned()).collect();
+            let mut app = crate::git::load_diff_app(&args).unwrap();
+            app.ensure_show_rows();
+            let mut titles = std::collections::BTreeSet::new();
+            for row in 0..app.show_rows.len() {
+                if app.show_rows[row].file.is_some() {
+                    let item = app.show_path_item(row, &Default::default()).unwrap();
+                    assert_eq!(item.has_history(), item.title == "old.txt", "{args:?}");
+                    let opened = app
+                        .show_path_history(row, &Default::default())
+                        .and_then(|history| history.load());
+                    assert_eq!(opened.is_ok(), item.has_history(), "{args:?}");
+                    titles.insert(item.title);
+                }
+            }
+            assert_eq!(titles.len(), 2, "{args:?}");
+        }
+    }
+    #[test]
+    fn commits_of_a_submodule_show_their_labels_and_copy_their_hashes() {
+        use crate::{
+            app::{App, Mode},
+            input,
+        };
+        use crossterm::event::{Event, KeyCode};
+        let mut commit = crate::operation::Commit {
+            hash: "0123456789abcdef0123456789abcdef01234567".into(),
+            label: Default::default(),
+        };
+        commit.label.push("Stopped at 0123456 Fix the layout");
+        let mut child = StatusView::default();
+        child.snapshot.state.commits.push(commit.clone());
+        child.rebuild();
+        let mut view = StatusView {
+            snapshot: parse(b"1 .M S.M. 160000 160000 160000 11111111 11111111 module\0").unwrap(),
+            ..StatusView::default()
+        };
+        let key = view.snapshot.entries[0].key.clone();
+        view.patches.insert(key.clone(), String::new());
+        view.expanded_folds.insert(key.clone());
+        view.submodules.insert(key, child);
+        view.rebuild();
+        view.cursor = (view.rows.iter())
+            .position(|row| row.key.commit().is_some())
+            .unwrap();
+        let line = view.rows[view.cursor].line().to_string();
+        assert_eq!(line, format!("      {}", commit.label));
+
+        let mut app = App::new(vec![crate::git::working_tree_commit(&view.summary())]);
+        app.status_view = Some(view);
+        app.mode = Mode::Status;
+        input::handle(Event::Key(KeyCode::Char('y').into()), &mut app);
+        assert_eq!(app.pending_copy, Some(commit.hash));
     }
     #[test]
     fn working_tree_detail_keyboard_mouse_and_conflict_sections() {

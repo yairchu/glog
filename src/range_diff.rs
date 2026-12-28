@@ -687,4 +687,40 @@ mod tests {
         assert!(load_app(&[]).is_err());
         assert!(load_app(&args(&["missing..before", "base..after"])).is_err());
     }
+
+    #[test]
+    fn refs_named_like_hashes_are_not_taken_for_the_listed_commits() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        fixture();
+        let [before, after] = ["before", "after"].map(|tag| git(&["rev-parse", tag]));
+        let load = || {
+            let mut app = load_app(&args(&["base..before", "base..after"])).unwrap();
+            let mut terminal = Terminal::new(TestBackend::new(100, 10)).unwrap();
+            terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+            app
+        };
+        let pair = view(&load()).selected_pair().unwrap();
+        for hash in [pair.old.unwrap(), pair.new.unwrap()] {
+            git(&["branch", &hash, "base"]);
+        }
+        let shown = |app: &App| {
+            assert_eq!(app.mode, Mode::Show);
+            app.commits[app.selected].hash.clone()
+        };
+
+        let mut app = load();
+        key(KeyCode::Char('y'), &mut app);
+        assert_eq!(app.pending_copy.as_ref(), Some(&after));
+        let item = app.range_diff_item().unwrap();
+        assert_eq!(item.old_version.as_ref(), Some(&before));
+        assert!(item.texts.contains(&("old hash".into(), before.clone())));
+        key(KeyCode::Enter, &mut app);
+        assert_eq!(shown(&app), after);
+
+        let mut app = load();
+        let row = view(&app).origin;
+        mouse(MouseEventKind::Down(MouseButton::Left), row, &mut app);
+        assert_eq!(shown(&app), before);
+    }
 }
