@@ -858,7 +858,7 @@ commit, the name of a branch in Branches, or the path in Status, Files, and Grep
 The menu also copies branch and tag names, paths with line numbers, and GitHub
 links. Over SSH, copying takes a terminal that supports OSC 52.
 Press V to switch between Status and Log, Branches, Stashes, Reflog, and Files,
-keeping your place.
+keeping your place. It also lists Bisect while bisecting.
 The last three commands typed at : are listed there too, until Esc closes them.
 Views opened through V watch by default; W freezes or resumes each view.
 Use Up/Down at : to recall commands or at / and ? to recall searches.

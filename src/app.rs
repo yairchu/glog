@@ -5947,6 +5947,7 @@ impl App {
         self.cancel_editor_diagnosis();
         self.cancel_message_link();
         self.help = None;
+        self.views.refresh_options();
         self.view_menu = self
             .views
             .options()

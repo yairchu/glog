@@ -11,6 +11,8 @@ pub(crate) enum View {
     Stashes,
     Reflog,
     Files,
+    /// Offered only while bisecting, or while it is the active view.
+    Bisect,
     Original,
     /// A command typed at the colon prompt, until Escape closes it.
     Command(CommandId),
@@ -36,6 +38,9 @@ pub(crate) struct Session {
     active: View,
     pub saved: HashMap<View, Box<App>>,
     pub original_label: Option<&'static str>,
+    /// Whether a bisection was in progress when the view menu last opened.
+    /// Kept from then so the options do not change under an open menu.
+    bisecting: bool,
     /// In the order typed.
     commands: Vec<OpenCommand>,
     /// Counts views shown, to number commands and order when they were seen.
@@ -124,6 +129,11 @@ impl Session {
         removed.origin
     }
 
+    /// Look for what the options depend on, before showing them.
+    pub fn refresh_options(&mut self) {
+        self.bisecting = crate::bisect::in_progress();
+    }
+
     pub fn options(&self) -> Vec<View> {
         let mut options = vec![
             View::StatusLog,
@@ -132,6 +142,9 @@ impl Session {
             View::Reflog,
             View::Files,
         ];
+        if self.bisecting || self.active == View::Bisect {
+            options.push(View::Bisect);
+        }
         if self.original_label.is_some() {
             options.push(View::Original);
         }
@@ -151,6 +164,7 @@ impl Session {
             View::Stashes => "Stashes",
             View::Reflog => "Reflog",
             View::Files => "Files",
+            View::Bisect => "Bisect",
             View::Original => self.original_label.unwrap_or("Original view"),
             View::Command(id) => self
                 .commands
@@ -184,6 +198,7 @@ impl View {
                 ],
                 &crate::git::Cancel::default(),
             )?,
+            Self::Bisect => crate::bisect::load_app(&["--watch".into()])?,
             Self::Original | Self::Command(_) => {
                 return Err("This view is no longer available".into())
             }
@@ -194,6 +209,7 @@ impl View {
             Self::Stashes => "stash",
             Self::Reflog => "reflog",
             Self::Files => "ls-files",
+            Self::Bisect => "bisect log",
             Self::Original | Self::Command(_) => unreachable!(),
         }
         .into();

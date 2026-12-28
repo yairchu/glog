@@ -133,7 +133,7 @@ fn explain(action: Action, view: HelpView, pane: HelpPane) -> String {
         }
         Action::ViewMenu => {
             "Switches between Status and Log, Branches, Stashes, Reflog and Files, \
-                             and the last commands you opened. Each one keeps your place."
+                             Bisect while bisecting, and the last commands you opened. Each one keeps your place."
                 .into()
         }
         Action::Watch => {

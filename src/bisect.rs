@@ -402,6 +402,11 @@ fn read_log() -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+/// Whether there is a bisect session to show.
+pub fn in_progress() -> bool {
+    log_path().is_ok_and(|path| path.exists())
+}
+
 pub fn fingerprint() -> Result<u64, String> {
     let mut state = DefaultHasher::new();
     git::refs_fingerprint_at(None)?.hash(&mut state);

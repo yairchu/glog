@@ -5,6 +5,10 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ## Unreleased
 
+### Added
+
+- Open the bisect graph from the `V` view menu while bisecting, under Bisect.
+
 ## 1.9.0 - 2026-12-28
 
 ### Added
