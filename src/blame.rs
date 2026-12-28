@@ -552,7 +552,9 @@ fn converted_worktree(path: &[u8], repository: &git::Repository) -> Result<Vec<u
 }
 
 /// The parent column (None for the result) and its one-based line number.
-pub(crate) fn patch_position(patch: &str, row: usize) -> Option<(Option<usize>, usize)> {
+pub(crate) type PatchPosition = (Option<usize>, usize);
+
+pub(crate) fn patch_position(patch: &str, row: usize) -> Option<PatchPosition> {
     let position = crate::hunk::position(patch, row)?;
     let (parent, number) = match position.row {
         crate::hunk::Row::Header { old, new: (0, 0) } => {

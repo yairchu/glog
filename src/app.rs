@@ -3342,8 +3342,12 @@ impl App {
             item.committed = matches!(version, Some(git::Version::Revision(_)));
             item.within_file = !row.summary && selected.line > 0;
             // Deleted lines have no number in the version shown.
-            item.line =
-                position(selected.line).and_then(|(parent, line)| parent.is_none().then_some(line));
+            let position = position(selected.line);
+            item.line = position.and_then(|(parent, line)| parent.is_none().then_some(line));
+            // The displayed row gains a breadcrumb later, unlike the patch.
+            let text = selected.patch.lines().nth(selected.line);
+            item.patch_line =
+                (item.within_file).then(|| (position, text.unwrap_or_default().to_owned()));
         }
         item.fold = row.file.is_some().then_some("Fold / expand");
         Some(item)
@@ -6495,7 +6499,7 @@ impl App {
         self.pending_hunk_search.is_some()
     }
 
-    fn cancel_hunk_search(&mut self) -> bool {
+    pub(crate) fn cancel_hunk_search(&mut self) -> bool {
         let Some(search) = self.pending_hunk_search.take() else {
             return false;
         };

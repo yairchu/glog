@@ -732,7 +732,8 @@ impl StatusView {
             }
             RowKey::Recorded(key, row) => {
                 let view = self.recorded_submodules.get(key)?.view.as_ref().ok()?;
-                let item = view.show_path_item(*row, &crate::path_groups::Cursor::default())?;
+                let mut item = view.show_path_item(*row, &crate::path_groups::Cursor::default())?;
+                item.group = Some(key.group);
                 return Some(item.inside(&path_bytes(&key.path)));
             }
             RowKey::Commits => {
@@ -762,12 +763,16 @@ impl StatusView {
         item.fold = FOLD;
         item.blamable = !submodule;
         item.history = self.row_history(row).ok();
+        item.group = Some(key.group);
         if !submodule {
             item.within_file = source.is_some();
             // Deleted lines have no number in the version shown.
-            item.line = source
-                .and_then(|source| crate::blame::patch_position(self.patches.get(key)?, source))
-                .and_then(|(parent, line)| parent.is_none().then_some(line));
+            if let (Some(source), Some(patch)) = (source, self.patches.get(key)) {
+                let position = crate::blame::patch_position(patch, source);
+                item.line = position.and_then(|(parent, line)| parent.is_none().then_some(line));
+                let text = patch.lines().nth(source).unwrap_or_default().to_owned();
+                item.patch_line = Some((position, text));
+            }
         }
         Some(item)
     }
@@ -4199,6 +4204,94 @@ mod tests {
             assert!(history.exists());
             assert_eq!(history.load().unwrap().commits.len(), 1);
         }
+    }
+    #[test]
+    fn history_of_a_rename_prefers_the_committed_name_over_a_deleted_file() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("new.txt", "unrelated\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add another file"]);
+        git(&["rm", "-q", "new.txt"]);
+        git(&["commit", "-qm", "delete another file"]);
+        std::fs::write("old.txt", "one\ntwo\nthree\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add the file"]);
+        git(&["mv", "old.txt", "new.txt"]);
+        let history = |view: &StatusView| {
+            let key = view.snapshot.entries[0].key.clone();
+            let item = view.row_item(&RowKey::File(key.clone())).unwrap();
+            assert!(item.has_history());
+            let app = view.row_history(&RowKey::File(key)).unwrap().load();
+            let commits = app.unwrap().commits;
+            commits
+                .iter()
+                .map(|commit| commit.subject.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(history(&StatusView::load().unwrap()), ["add the file"]);
+        // A file created again has only the history from before it was deleted.
+        git(&["reset", "-q", "--hard"]);
+        std::fs::write("new.txt", "again\n").unwrap();
+        git(&["add", "."]);
+        assert_eq!(
+            history(&StatusView::load().unwrap()),
+            ["delete another file", "add another file"]
+        );
+    }
+    #[test]
+    fn menus_act_only_on_the_patch_line_they_were_opened_on() {
+        use crate::{
+            app::{App, Mode},
+            input,
+        };
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "one\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "add the file"]);
+        std::fs::write("file.txt", "one\ntwo\n").unwrap();
+        let mut app = App::new(Vec::new());
+        app.mode = Mode::Status;
+        app.status_view = Some(StatusView::load().unwrap());
+        let press = |app: &mut App, code| {
+            input::handle(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)), app);
+        };
+        let select = |app: &mut App, text: &str| {
+            let view = app.status_view.as_mut().unwrap();
+            view.cursor = (view.rows.iter())
+                .position(|row| crate::ansi::plain(&row.text) == text)
+                .unwrap();
+        };
+        let open_menu = |app: &mut App| {
+            press(app, KeyCode::Char('.'));
+            assert!(app.item_menu.is_some());
+        };
+        let choose = |app: &mut App| {
+            let menu = app.item_menu.as_ref().unwrap();
+            let entry = menu.entry_for(crate::keys::Action::Copy).unwrap();
+            crate::item_actions::choose(app, entry);
+        };
+        select(&mut app, "+two");
+        open_menu(&mut app);
+        app.status_view.as_mut().unwrap().refresh().unwrap();
+        choose(&mut app);
+        assert_eq!(app.notice, None);
+        assert_eq!(app.pending_copy.take().as_deref(), Some("file.txt"));
+
+        select(&mut app, "+two");
+        open_menu(&mut app);
+        std::fs::write("file.txt", "zero\none\ntwo\n").unwrap();
+        app.status_view.as_mut().unwrap().refresh().unwrap();
+        choose(&mut app);
+        assert_eq!(app.pending_copy, None);
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("The line of file.txt is no longer selected")
+        );
     }
     #[test]
     fn menus_offer_no_history_for_newly_added_files() {

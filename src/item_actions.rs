@@ -27,8 +27,13 @@ pub(crate) enum Kind {
 /// The selected row, as far as its actions depend on it.
 #[derive(Clone, Debug)]
 pub(crate) struct Item {
-    /// Names the row in the menu, and tells whether it is still selected.
+    /// Names the row in the menu.
     pub title: String,
+    /// The section of Status which the row is in.
+    pub group: Option<crate::status::Group>,
+    /// The line of a patch which the row shows: its position in one of the
+    /// file's versions, if any, and its text.
+    pub patch_line: Option<(Option<crate::blame::PatchPosition>, String)>,
     pub kind: Kind,
     /// The row's path from the repository root, for copying.
     pub path: Option<Vec<u8>>,
@@ -74,6 +79,8 @@ impl Item {
     pub fn new(title: String, kind: Kind) -> Self {
         Self {
             title,
+            group: None,
+            patch_line: None,
             kind,
             path: None,
             line: None,
@@ -112,6 +119,12 @@ impl Item {
             self.title = crate::diff::display_path(path);
         }
         self
+    }
+
+    /// Whether this is the same row, possibly after a refresh.
+    fn same_row(&self, other: &Self) -> bool {
+        (&self.title, self.group, &self.patch_line)
+            == (&other.title, other.group, &other.patch_line)
     }
 
     pub fn has_history(&self) -> bool {
@@ -366,6 +379,8 @@ fn report_nothing_to_do(app: &mut App) {
 pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
     app.cancel_editor_diagnosis();
     app.cancel_message_link();
+    // It would move the cursor away from the menu's row.
+    app.cancel_hunk_search();
     if of(keys::focus(app)).is_empty() {
         app.notice = Some(format!(
             "No menu in this view.{}",
@@ -461,9 +476,14 @@ pub(crate) fn choose(app: &mut App, entry: Entry) {
         return;
     };
     // Watching may have replaced the row while the menu was open.
-    let current = Item::selected(app).filter(|item| item.title == menu.item.title);
+    let current = Item::selected(app).filter(|item| item.same_row(&menu.item));
     let Some(current) = current else {
-        app.notice = Some(format!("{} is no longer selected", menu.item.title));
+        let line = if menu.item.patch_line.is_some() {
+            "The line of "
+        } else {
+            ""
+        };
+        app.notice = Some(format!("{line}{} is no longer selected", menu.item.title));
         return;
     };
     match entry.run {
