@@ -5,6 +5,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ## Unreleased
 
+## 1.9.0 - 2026-12-28
+
 ### Added
 
 - Click a commit in Range-diff, or press Enter, to show it. Clicking the old hash
@@ -1041,7 +1043,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - Initial release of the interactive `git log` and `git show` browser.
 
-[Unreleased]: https://github.com/yairchu/glog/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/yairchu/glog/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/yairchu/glog/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/yairchu/glog/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/yairchu/glog/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/yairchu/glog/compare/v1.5.0...v1.6.0
