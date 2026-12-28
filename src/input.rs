@@ -559,7 +559,7 @@ fn apply(event: Event, app: &mut App) {
                             .then(|| view.clicked_commit(mouse.column, mouse.row))?
                     });
                     if let Some(hash) = clicked {
-                        app.follow_reference(&hash);
+                        app.follow_range_diff_commit(&hash);
                         return;
                     }
                     if let Some(view) = &mut app.github_file_view {

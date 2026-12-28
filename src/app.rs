@@ -5030,7 +5030,14 @@ impl App {
         if let Some(hash) =
             (self.range_diff_pair()).and_then(|pair| Some(pair.preferred()?.to_owned()))
         {
-            self.follow_reference(&hash);
+            self.follow_range_diff_commit(&hash);
+        }
+    }
+
+    /// Show a commit that Range-diff names.
+    pub(crate) fn follow_range_diff_commit(&mut self, hash: &str) {
+        if let Some(full) = self.full_hash(hash) {
+            self.follow_reference(&full);
         }
     }
 
@@ -5055,20 +5062,18 @@ impl App {
         if let Some(hash) =
             (self.range_diff_pair()).and_then(|pair| Some(pair.preferred()?.to_owned()))
         {
-            self.pending_copy = Some(self.full_hash(&hash));
+            self.pending_copy = self.full_hash(&hash);
         }
     }
 
-    /// Range-diff only names commits by abbreviated hashes.
-    fn full_hash(&self, hash: &str) -> String {
-        git::read_command_at(self.repository.as_ref())
-            .args(["rev-parse", "--verify", "--quiet"])
-            .arg(format!("{hash}^{{commit}}"))
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .and_then(|output| String::from_utf8(output.stdout).ok())
-            .map_or_else(|| hash.to_owned(), |full| full.trim().to_owned())
+    /// Range-diff only names commits by abbreviated hashes, which refs can
+    /// share. Reports when there is no such commit.
+    fn full_hash(&mut self, hash: &str) -> Option<String> {
+        let full = git::resolve_commits([hash], self.repository.as_ref()).remove(hash);
+        if full.is_none() {
+            self.notice = Some(format!("Commit {hash} was not found"));
+        }
+        full
     }
 
     /// The pair selected in Range-diff, for its menu.
@@ -5081,8 +5086,10 @@ impl App {
         // Commits that didn't change have only one version.
         if let Some(old) = (pair.old).filter(|old| pair.new.as_ref().is_some_and(|new| new != old))
         {
-            item.texts.push(("old hash".into(), self.full_hash(&old)));
-            item.old_version = Some(old);
+            if let Some(old) = self.full_hash(&old) {
+                item.texts.push(("old hash".into(), old.clone()));
+                item.old_version = Some(old);
+            }
         }
         Some(item)
     }
