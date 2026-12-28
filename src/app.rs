@@ -425,16 +425,33 @@ impl ShowFile<'_> {
 fn copied_names<'a>(
     commit: &'a Commit,
     others: impl Iterator<Item = &'a str>,
+    repository: Option<&git::Repository>,
 ) -> Vec<(String, String)> {
-    let mut names: Vec<&str> = commit
-        .decorations
-        .split(", ")
-        .map(|name| name.strip_prefix("HEAD -> ").unwrap_or(name))
-        .map(|name| name.strip_prefix("tag: ").unwrap_or(name))
-        // Git's own marks, rather than refs to name.
-        .filter(|name| !matches!(*name, "" | "HEAD" | "grafted" | "replaced"))
-        .collect();
-    for name in others {
+    let mut names = Vec::new();
+    let decorated = commit.decorations.split(", ").filter_map(|decoration| {
+        if let Some(name) = decoration
+            .strip_prefix("tag: ")
+            .or_else(|| decoration.strip_prefix("HEAD -> "))
+        {
+            return Some(name);
+        }
+        match decoration {
+            "" | "HEAD" => None,
+            // Short branch names can collide with Git's pseudo-decorations.
+            "grafted" | "replaced" => git::read_command_at(repository)
+                .args(["show-ref", "--hash", "--verify"])
+                .arg(format!("refs/heads/{decoration}"))
+                .output()
+                .ok()
+                .filter(|output| {
+                    output.status.success()
+                        && output.stdout.strip_suffix(b"\n") == Some(commit.hash.as_bytes())
+                })
+                .map(|_| decoration),
+            name => Some(name),
+        }
+    });
+    for name in decorated.chain(others) {
         if !names.contains(&name) {
             names.push(name);
         }
@@ -3233,11 +3250,11 @@ impl App {
         }
         if let Some((first, others)) = names.split_first() {
             item.branch = Some((*first).to_owned());
-            item.texts = copied_names(commit, others.iter().copied());
+            item.texts = copied_names(commit, others.iter().copied(), self.repository.as_ref());
             item.texts.retain(|(name, _)| name != first);
             item.texts.push(("hash".into(), commit.hash.clone()));
         } else {
-            item.texts = copied_names(commit, std::iter::empty());
+            item.texts = copied_names(commit, std::iter::empty(), self.repository.as_ref());
         }
         Some(item)
     }
@@ -3264,7 +3281,8 @@ impl App {
         item.forks.clone_from(&commit.forks);
         item.commit = commit.kind == CommitKind::Revision;
         let forks = commit.forks.iter().map(|fork| fork.name.as_str());
-        item.texts.extend(copied_names(commit, forks));
+        item.texts
+            .extend(copied_names(commit, forks, self.repository.as_ref()));
         item.fixup = match self.fixups.get(self.selected).copied().flatten() {
             Some(crate::fixups::Target::Commit(target)) => {
                 let link = LogLink {
@@ -3394,7 +3412,11 @@ impl App {
         item.github = github;
         let commit = self.commits.get(self.selected)?;
         item.commit = commit.kind == CommitKind::Revision;
-        item.texts.extend(copied_names(commit, std::iter::empty()));
+        item.texts.extend(copied_names(
+            commit,
+            std::iter::empty(),
+            self.repository.as_ref(),
+        ));
         Some(item)
     }
 
@@ -6735,6 +6757,34 @@ fn github_comparison(repository: &str, old: &str, new: &str) -> crate::commit_li
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copy_names_include_refs_named_like_git_decorations() {
+        use crate::git::{
+            self,
+            tests::{git_command, succeed},
+        };
+        let directory = tempfile::tempdir().unwrap();
+        for args in [
+            &["init"][..],
+            &["commit", "--allow-empty", "-m", "initial"],
+            &["branch", "grafted"],
+            &["tag", "replaced"],
+        ] {
+            succeed(git_command(args).current_dir(directory.path()));
+        }
+        let repository = git::Repository::checked_out(directory.path().to_owned());
+        let log = git::load_log_at(&["HEAD".into()], Some(&repository)).unwrap();
+        let commit = log
+            .commits
+            .iter()
+            .find(|commit| commit.kind == git::CommitKind::Revision)
+            .unwrap();
+        let names = super::copied_names(commit, std::iter::empty(), Some(&repository));
+        for name in ["grafted", "replaced"] {
+            assert!(names.iter().any(|(label, _)| label == name), "{names:?}");
+        }
+    }
+
     #[test]
     fn github_comparison_encodes_revision_names() {
         use crate::commit_links::Target;
