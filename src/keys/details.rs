@@ -131,9 +131,11 @@ fn explain(action: Action, view: HelpView, pane: HelpPane) -> String {
                  brings back earlier commands, and help lists them all."
             )
         }
-        Action::ViewMenu => "Switches between Status and Log, Branches, Stashes and Reflog, and \
-                             the last commands you opened. Each one keeps your place."
-            .into(),
+        Action::ViewMenu => {
+            "Switches between Status and Log, Branches, Stashes, Reflog and Files, \
+                             and the last commands you opened. Each one keeps your place."
+                .into()
+        }
         Action::Watch => {
             let changes = if matches!(view, Log) {
                 " Unless the Log is limited to a revision or path, it also gets a row for your \
