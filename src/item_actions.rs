@@ -203,6 +203,9 @@ enum Run {
     /// Compare a branch with where it is pushed.
     RangeDiff(Branch),
     Show(String),
+    /// Copy the name of a branch or tag.
+    CopyName(String),
+    /// Copy what the row has under this name, such as its hash.
     Copy(String),
     Submenu {
         title: String,
@@ -225,6 +228,7 @@ impl Entry {
             | Run::Fixup
             | Run::RangeDiff(_)
             | Run::Show(_)
+            | Run::CopyName(_)
             | Run::Copy(_)
             | Run::Submenu { .. } => None,
         }
@@ -348,7 +352,7 @@ fn branch_entries(item: &mut Item) -> Vec<Entry> {
             item.texts.retain(|(_, text)| *text != group.name);
             actions.push(Entry {
                 label: "Copy name".into(),
-                run: Run::Copy(group.name.clone()),
+                run: Run::CopyName(group.name.clone()),
             });
             entries.push(Entry {
                 label: format!("{}…", group.name),
@@ -442,7 +446,11 @@ pub(crate) fn open_menu(app: &mut App, anchor: Option<Position>) {
     let others = item.copied(!copies.is_empty());
     copies.extend(others.into_iter().map(|(name, text)| Entry {
         label: format!("Copy {name}"),
-        run: Run::Copy(text),
+        run: if name == text {
+            Run::CopyName(text)
+        } else {
+            Run::Copy(name)
+        },
     }));
     if copies.len() > 1 {
         entries.push(Entry {
@@ -497,7 +505,17 @@ pub(crate) fn choose(app: &mut App, entry: Entry) {
         }
         Run::RangeDiff(branch) => app.request_range_diff_of(&branch),
         Run::Show(hash) => app.follow_reference(&hash),
-        Run::Copy(text) => app.pending_copy = Some(text),
+        Run::CopyName(name) => app.pending_copy = Some(name),
+        // A branch may have moved to another commit since the menu opened.
+        Run::Copy(name) => {
+            // A ref can also be called "hash".
+            let text = (current.copied(false).into_iter())
+                .find(|(other, text)| *other == name && text != other);
+            match text {
+                Some((_, text)) => app.pending_copy = Some(text),
+                None => app.notice = Some(format!("{} no longer has a {name}", current.title)),
+            }
+        }
         Run::Submenu { title, entries } => {
             app.item_menu = Some(Menu {
                 title,
