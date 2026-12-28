@@ -5,7 +5,8 @@ use std::{
     collections::HashMap,
     io::{Read, Write},
     process::Stdio,
-    sync::Arc,
+    sync::{mpsc::RecvTimeoutError, Arc},
+    time::Duration,
 };
 
 #[cfg(test)]
@@ -303,24 +304,45 @@ pub(crate) struct PathHistory {
 }
 
 impl PathHistory {
-    /// Whether to offer the history. A path that was never committed has none.
+    /// Whether to offer the history. A path that was never committed has none,
+    /// but is offered it when telling so takes too long.
     pub fn exists(&self) -> bool {
+        // Tests expect a definite answer, even on a busy machine.
+        let limit = if cfg!(test) { 30_000 } else { 300 };
+        self.exists_within(Duration::from_millis(limit))
+    }
+
+    fn exists_within(&self, limit: Duration) -> bool {
         let versions = || {
             (self.versions.iter()).filter_map(|(version, path)| {
                 Some((version, path, std::str::from_utf8(path).ok()?))
             })
         };
+        if versions().any(|(version, path, _)| self.has_path(version, path)) {
+            return true;
+        }
         // Only a path missing from the revision needs a walk to tell whether
-        // it was there before.
-        versions().any(|(version, path, _)| self.has_path(version, path))
-            || versions().any(|(version, _, path)| {
-                git::read_command_at(self.repository.as_ref())
+        // it was there before. Without a match, it walks the whole history.
+        let mut walks: Vec<_> = versions()
+            .map(|(version, _, path)| {
+                let mut command = git::read_command_at(self.repository.as_ref());
+                command
                     .args(["rev-list", "-1"])
                     .arg(history_revision(version).unwrap_or("HEAD"))
-                    .args(["--", &format!(":(top,literal){path}")])
-                    .output()
+                    .args(["--", &format!(":(top,literal){path}")]);
+                command
+            })
+            .collect();
+        let found = git::BackgroundRead::start(move |cancel| {
+            walks.iter_mut().any(|walk| {
+                git::output_cancellable(walk, cancel)
                     .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
             })
+        });
+        match found.within(limit) {
+            Ok(found) => found,
+            Err(error) => error == RecvTimeoutError::Timeout,
+        }
     }
 
     /// Whether the revision that a version's history starts from has the path.
@@ -2264,6 +2286,20 @@ mod tests {
                 .env("GIT_COMMITTER_NAME", "Alice")
                 .env("GIT_COMMITTER_EMAIL", "alice@example.com"),
         );
+    }
+
+    #[test]
+    fn slow_searches_for_a_history_offer_it() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["commit", "-qm", "base", "--allow-empty"]);
+        let history = PathHistory {
+            versions: vec![(Version::Worktree, b"new.txt".to_vec())],
+            repository: None,
+        };
+        assert!(!history.exists());
+        assert!(history.exists_within(Duration::ZERO));
     }
 
     #[test]

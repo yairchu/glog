@@ -902,6 +902,14 @@ impl<T: Send + 'static> BackgroundRead<T> {
     pub(crate) fn try_recv(&self) -> Result<T, std::sync::mpsc::TryRecvError> {
         self.receiver.try_recv()
     }
+
+    /// Wait for the result, but stop reading if it takes longer than `limit`.
+    pub(crate) fn within(
+        self,
+        limit: std::time::Duration,
+    ) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
+        self.receiver.recv_timeout(limit)
+    }
 }
 
 impl<T> Drop for BackgroundRead<T> {
