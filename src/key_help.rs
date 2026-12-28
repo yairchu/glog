@@ -295,8 +295,9 @@ pub fn handle(event: KeyEvent, app: &mut App) -> bool {
         help.rebinding = None;
         help.key = help.key.min(keys.count(action).saturating_sub(1));
         let previous = std::mem::replace(&mut app.keys, keys);
-        help.message = Some(match app.keys.save(&previous) {
-            Ok(_) if app.keys.same(&previous) => "Nothing changed".into(),
+        let same = app.keys.same(&previous);
+        help.message = Some(match app.keys.save() {
+            Ok(_) if same => "Nothing changed".into(),
             Ok(Some(path)) => format!("Saved in {}", path.display()),
             Ok(None) => "Changed until glog quits".into(),
             Err(error) => format!("Changed until glog quits, as saving failed: {error}"),

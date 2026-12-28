@@ -1305,20 +1305,24 @@ const NEED_KEYS: [Action; 3] = [Action::Help, Action::Quit, Action::Cancel];
 #[derive(Clone)]
 pub struct Keymap {
     bound: Vec<Bound>,
+    /// The keys as last loaded or saved, to tell which are yet to be saved.
+    saved: Vec<Bound>,
     /// The settings file, if changes are to be saved.
     path: Option<PathBuf>,
 }
 
 impl Default for Keymap {
     fn default() -> Self {
+        let bound: Vec<_> = bindings()
+            .map(|binding| Bound {
+                binding,
+                keys: binding.keys.to_vec(),
+                chosen: false,
+            })
+            .collect();
         Self {
-            bound: bindings()
-                .map(|binding| Bound {
-                    binding,
-                    keys: binding.keys.to_vec(),
-                    chosen: false,
-                })
-                .collect(),
+            saved: bound.clone(),
+            bound,
             path: None,
         }
     }
@@ -1405,6 +1409,7 @@ impl Keymap {
         while let Some(name) = keymap.restore_needed_key() {
             problem = Some(format!("{name} can't be left without a key"));
         }
+        keymap.saved.clone_from(&keymap.bound);
         (keymap, problem)
     }
 
@@ -1450,19 +1455,20 @@ impl Keymap {
         Some(binding.name)
     }
 
-    /// Update the settings file with the keys that differ from `previous`,
-    /// keeping the rest of it, and return its path.
-    pub fn save(&self, previous: &Self) -> Result<Option<&Path>, String> {
+    /// Update the settings file with the keys changed since it was last loaded
+    /// or saved, keeping the rest of it, and return its path.
+    pub fn save(&mut self) -> Result<Option<&Path>, String> {
         let Some(path) = &self.path else {
             return Ok(None);
         };
         let changed = self
             .bound
             .iter()
-            .zip(&previous.bound)
+            .zip(&self.saved)
             .filter(|(new, old)| (&new.keys, new.chosen) != (&old.keys, old.chosen))
             .map(|(new, _)| new);
         update(path, changed).map_err(|error| format!("{error} (in {})", path.display()))?;
+        self.saved.clone_from(&self.bound);
         Ok(Some(path))
     }
 
@@ -1821,6 +1827,31 @@ mod tests {
         let saved = fs::read_to_string(&path).unwrap();
         assert!(saved.contains("ctrl-e") && saved.contains(bound.binding.name));
         assert!(!blocker.exists());
+    }
+
+    #[test]
+    fn a_change_that_failed_to_save_is_saved_with_the_next_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("keys.json");
+        // Writing the settings fails where a folder is in the way.
+        let blocker = directory.path().join("keys.json.new");
+        fs::create_dir(&blocker).unwrap();
+        let mut keymap = Keymap {
+            path: Some(path.clone()),
+            ..Keymap::default()
+        };
+        let mut change = |action, key| {
+            let bound = keymap.bound_mut(action);
+            bound.keys = vec![key];
+            bound.chosen = true;
+            keymap.save().is_ok()
+        };
+        assert!(!change(Action::Copy, key(KeyCode::F(5))));
+        fs::remove_dir(&blocker).unwrap();
+        assert!(change(Action::Github, key(KeyCode::F(6))));
+        let (saved, _) = Keymap::parse(&fs::read_to_string(&path).unwrap());
+        assert_eq!(saved.bound(Action::Copy).keys, [key(KeyCode::F(5))]);
+        assert_eq!(saved.bound(Action::Github).keys, [key(KeyCode::F(6))]);
     }
 
     #[test]
