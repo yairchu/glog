@@ -1862,8 +1862,10 @@ mod tests {
             log_format::parse_args(&["--hide-merges".into(), "--hide-types=test,feature".into()])
                 .unwrap();
         initialize_log_filters(&mut app, options);
-        assert_eq!(app.log_folds.hidden_count(), 3);
-        assert_eq!(app.mode, app::Mode::Log);
+        // The newest commit stays when the filters match them all.
+        assert_eq!(app.log_folds.hidden_count(), 2);
+        assert_eq!(app.selected, 0);
+        assert!(app.log_folds.visible(0));
         app.apply_log_action(LogAction::Reset);
         assert_eq!(app.log_folds.hidden_count(), 0);
     }

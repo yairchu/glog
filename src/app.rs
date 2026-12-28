@@ -1729,7 +1729,7 @@ impl App {
     }
 
     fn toggle_log_merge(&mut self) {
-        // When filters hide every commit, the selection is not shown.
+        // A filter may still hide the selection while omitted history is read.
         if !self.log_folds.visible(self.selected) {
             return;
         }
@@ -7031,24 +7031,6 @@ mod tests {
             app.status.as_deref(),
             Some("could not read ancestry for merge folding")
         );
-    }
-
-    #[test]
-    fn folding_does_not_act_on_a_hidden_selection() {
-        let base = commit("fix: base");
-        let mut side = commit("fix: side");
-        let main = commit("fix: main");
-        let mut merge = commit("Merge side");
-        side.parents = vec![base.hash.clone()];
-        // Separate roots leave no branch point exempt from type filtering.
-        merge.parents = vec![main.hash.clone(), side.hash.clone()];
-        let mut app = App::new(vec![merge, side, main, base]);
-        app.apply_log_action(LogAction::Merges);
-        app.apply_log_action(LogAction::Type("fix".into()));
-        assert!((0..app.commits.len()).all(|i| !app.log_folds.visible(i)));
-        // The merge filter still applies, so z must not bring it back folded.
-        app.toggle_log_merge();
-        assert!((0..app.commits.len()).all(|i| !app.log_folds.visible(i)));
     }
 
     #[test]

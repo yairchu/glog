@@ -1263,6 +1263,15 @@ impl Folds {
                 }
             }
             self.keep_shown_forks(&mut hidden, &merge_filtered);
+            // Keep the newest commit rather than hide them all, so that there
+            // is always one to select.
+            let shown = || (0..rows).filter(|&index| layout.visible[index]);
+            if shown().all(|index| hidden[index]) {
+                if let Some(newest) = shown().next() {
+                    hidden[newest] = false;
+                    self.view.merged_types.remove(&newest);
+                }
+            }
         }
         for (index, commit) in commits.iter().enumerate() {
             self.view.hidden_count += usize::from(hidden[index]);

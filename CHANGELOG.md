@@ -39,6 +39,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 ### Changed
 
 - The key help lists each action on a line of its own.
+- Filters in Log that match every commit keep the newest one, rather than leave
+  an empty view.
 
 ### Fixed
 
