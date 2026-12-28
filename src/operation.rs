@@ -19,6 +19,27 @@ pub struct State {
     pub operations: Vec<Text>,
     /// The commits being applied, such as the one a rebase stopped at.
     pub commits: Vec<Commit>,
+    /// The commands of a rebase in progress, when it keeps them.
+    pub steps: Option<Steps>,
+}
+
+/// A rebase's progress through its commands, as `git status` summarizes it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Steps {
+    pub done: usize,
+    pub remaining: usize,
+    /// The last commands done, then the next ones to do.
+    pub nearest: Vec<Step>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Step {
+    /// Its place among all the commands, which it keeps once done.
+    pub position: usize,
+    /// The commit it applies, if any.
+    pub hash: Option<String>,
+    /// Such as `Next: pick 1a2b3c4 # Fix the layout`.
+    pub label: Text,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -90,6 +111,7 @@ enum Operation {
         onto: Option<String>,
         step: Option<String>,
         stopped: Option<String>,
+        commands: Option<Commands>,
     },
     Am {
         step: Option<String>,
@@ -106,6 +128,92 @@ enum Operation {
     Bisect {
         start: String,
     },
+}
+
+/// The commands of a rebase nearest to where it is.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Commands {
+    done: usize,
+    remaining: usize,
+    last: Vec<String>,
+    next: Vec<String>,
+}
+
+impl Commands {
+    /// How many commands to keep on each side, as many as `git status` shows.
+    const NEAREST: usize = 2;
+
+    /// Read the commands from an interactive rebase's `state` directory.
+    fn read(state: &Path) -> Option<Self> {
+        // Subjects can be in any encoding. Before a rebase starts, or once
+        // only its last command is left, a file can be missing.
+        let lines = |name| -> Vec<String> {
+            let bytes = fs::read(state.join(name)).unwrap_or_default();
+            String::from_utf8_lossy(&bytes)
+                .lines()
+                .map(str::trim)
+                // Commands are words, unlike any core.commentChar.
+                .filter(|line| line.starts_with(|c: char| c.is_ascii_alphabetic()))
+                .map(str::to_owned)
+                .collect()
+        };
+        let (mut last, mut next) = (lines("done"), lines("git-rebase-todo"));
+        let (done, remaining) = (last.len(), next.len());
+        last.drain(..done.saturating_sub(Self::NEAREST));
+        next.truncate(Self::NEAREST);
+        (done + remaining > 0).then_some(Self {
+            done,
+            remaining,
+            last,
+            next,
+        })
+    }
+
+    /// The commands with whole hashes.
+    fn describe(&self) -> Steps {
+        let last = self.last.iter().map(|line| ("Done: ", line));
+        let next = self.next.iter().map(|line| ("Next: ", line));
+        let first = self.done - self.last.len();
+        Steps {
+            done: self.done,
+            remaining: self.remaining,
+            nearest: last
+                .chain(next)
+                .enumerate()
+                .map(|(index, (prefix, line))| {
+                    let mut label = Text::default();
+                    label.push(prefix);
+                    let hash = command_commit(line);
+                    match hash {
+                        Some(hash) => {
+                            let (before, after) = line.split_once(hash).unwrap_or((line, ""));
+                            label.push(before);
+                            label.push_hash(hash);
+                            label.push(after);
+                        }
+                        None => label.push(line),
+                    }
+                    Step {
+                        position: first + index,
+                        hash: hash.map(str::to_owned),
+                        label,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The commit a rebase command such as `pick`, `fixup -C`, or `merge -C`
+/// names. Git keeps their hashes whole in the rebase's state.
+fn command_commit(line: &str) -> Option<&str> {
+    let mut words = line.split_whitespace();
+    if matches!(words.next()?, "exec" | "x") {
+        return None;
+    }
+    words
+        .find(|word| !matches!(*word, "-C" | "-c"))
+        .filter(|word| is_hash(word))
 }
 
 /// Reads the operations in progress in one worktree. Status and watched
@@ -225,12 +333,22 @@ const PSEUDO_REFS: [&str; 3] = ["CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"
 fn describe_state(root: &Path, operations: &Operations, detached: Option<&str>) -> State {
     let Operations(operations) = operations;
     let commits: Vec<_> = operations.iter().flat_map(commits).collect();
+    let mut steps = operations.iter().find_map(|operation| match operation {
+        Operation::Rebase { commands, .. } => commands.as_ref().map(Commands::describe),
+        _ => None,
+    });
     // Describe with whole hashes, then abbreviate the ones the text shows.
     let mut descriptions: Vec<_> = operations.iter().map(describe).collect();
     let hashes: Vec<_> = detached
         .into_iter()
         .chain(descriptions.iter().flat_map(Text::hashes))
         .chain(commits.iter().map(|(_, hash)| hash.as_str()))
+        .chain(
+            steps
+                .iter()
+                .flat_map(|steps| &steps.nearest)
+                .filter_map(|step| step.hash.as_deref()),
+        )
         .collect();
     let abbreviated = abbreviate(root, &hashes);
     let short = |hash: &str| {
@@ -240,6 +358,9 @@ fn describe_state(root: &Path, operations: &Operations, detached: Option<&str>) 
     };
     for description in &mut descriptions {
         description.abbreviate(short);
+    }
+    for step in steps.iter_mut().flat_map(|steps| &mut steps.nearest) {
+        step.label.abbreviate(short);
     }
     State {
         detached_at: detached.map(short),
@@ -259,6 +380,7 @@ fn describe_state(root: &Path, operations: &Operations, detached: Option<&str>) 
                 }
             })
             .collect(),
+        steps,
     }
 }
 
@@ -389,6 +511,7 @@ fn operations(directory: &Path, pseudo_refs: PseudoRefs) -> Vec<Operation> {
         onto: read(&state.join("onto")),
         step: step(state, interactive),
         stopped: rebase_head.clone(),
+        commands: interactive.then(|| Commands::read(state)).flatten(),
     };
     let merge = read(&merge_head).map(|heads| Operation::Merge {
         heads: heads.lines().map(str::to_owned).collect(),

@@ -399,6 +399,10 @@ pub(crate) enum RowKey {
     Commits,
     /// A commit an operation in progress is applying, opened with Enter.
     Commit(crate::operation::Commit),
+    /// The section holding the nearest commands of a rebase in progress.
+    Steps,
+    /// A command of a rebase, whose commit Enter opens.
+    Step(crate::operation::Step),
     Group(Group),
     File(Key),
     Patch(Key, usize),
@@ -412,7 +416,7 @@ impl RowKey {
             | Self::Patch(key, _)
             | Self::Nested(key, _)
             | Self::Recorded(key, _) => Some(key),
-            Self::Commits | Self::Commit(_) | Self::Group(_) => None,
+            Self::Commits | Self::Commit(_) | Self::Steps | Self::Step(_) | Self::Group(_) => None,
         }
     }
 
@@ -430,6 +434,7 @@ impl RowKey {
     fn same_row(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Commit(left), Self::Commit(right)) => left.hash == right.hash,
+            (Self::Step(left), Self::Step(right)) => left.position == right.position,
             _ => self == other,
         }
     }
@@ -442,11 +447,23 @@ impl RowKey {
         }
     }
 
-    /// The commit the row is of, in this repository or a submodule.
-    fn commit(&self) -> Option<&crate::operation::Commit> {
+    /// The hash of the commit the row is of, in this repository or a
+    /// submodule.
+    fn hash(&self) -> Option<&str> {
         match self {
-            Self::Commit(commit) => Some(commit),
-            Self::Nested(_, row) => row.commit(),
+            Self::Commit(commit) => Some(&commit.hash),
+            Self::Step(step) => step.hash.as_deref(),
+            Self::Nested(_, row) => row.hash(),
+            _ => None,
+        }
+    }
+
+    /// The text of a row describing an operation in progress.
+    fn label(&self) -> Option<&crate::operation::Text> {
+        match self {
+            Self::Commit(commit) => Some(&commit.label),
+            Self::Step(step) => Some(&step.label),
+            Self::Nested(_, row) => row.label(),
             _ => None,
         }
     }
@@ -455,15 +472,15 @@ impl RowKey {
 struct Row {
     preview: Option<crate::images::Row>,
     key: RowKey,
-    /// Only the indentation of commit rows, which show their key's label.
+    /// Only the indentation of rows that show their key's label.
     text: String,
     color: Option<Color>,
 }
 
 impl Row {
     fn line(&self) -> Line<'static> {
-        let mut line = if let Some(commit) = self.key.commit() {
-            Line::from([vec![Span::raw(self.text.clone())], commit.label.spans()].concat())
+        let mut line = if let Some(label) = self.key.label() {
+            Line::from([vec![Span::raw(self.text.clone())], label.spans()].concat())
         } else if let Some(color) = self.color {
             if self.key.is_file() || matches!(self.key, RowKey::Recorded(..)) {
                 crate::ui::summary_line(&self.text)
@@ -542,6 +559,7 @@ pub struct StatusView {
     snapshot: Snapshot,
     collapsed: HashSet<Group>,
     commits_collapsed: bool,
+    steps_collapsed: bool,
     patches: HashMap<Key, String>,
     fingerprints: HashMap<Key, u64>,
     #[cfg(test)]
@@ -739,6 +757,17 @@ impl StatusView {
             RowKey::Commits => {
                 let mut item = Item::new("Commits".into(), Kind::Other);
                 item.fold = FOLD;
+                return Some(item);
+            }
+            RowKey::Steps => {
+                let mut item = Item::new("Rebase steps".into(), Kind::Other);
+                item.fold = FOLD;
+                return Some(item);
+            }
+            RowKey::Step(step) => {
+                let mut item = Item::new(step.label.to_string(), Kind::Other);
+                item.texts
+                    .extend(step.hash.iter().map(|hash| ("hash".into(), hash.clone())));
                 return Some(item);
             }
             RowKey::Commit(commit) => {
@@ -1528,6 +1557,27 @@ impl StatusView {
                 color: None,
             });
         }
+        if let Some(steps) = &self.snapshot.state.steps {
+            self.rows.push(Row {
+                key: RowKey::Steps,
+                preview: None,
+                text: format!(
+                    "{} Rebase steps ({} done, {} remaining)",
+                    if self.steps_collapsed { "▶" } else { "▼" },
+                    steps.done,
+                    steps.remaining
+                ),
+                color: Some(Color::Reset),
+            });
+            for step in steps.nearest.iter().filter(|_| !self.steps_collapsed) {
+                self.rows.push(Row {
+                    key: RowKey::Step(step.clone()),
+                    preview: None,
+                    text: "  ".into(),
+                    color: None,
+                });
+            }
+        }
         for group in [
             Group::Conflicts,
             Group::Staged,
@@ -1714,7 +1764,8 @@ impl StatusView {
         };
         match row.key.clone() {
             // Enter opens the commit in Show instead.
-            RowKey::Commit(_) => {}
+            RowKey::Commit(_) | RowKey::Step(_) => {}
+            RowKey::Steps => self.steps_collapsed = !self.steps_collapsed,
             RowKey::Commits => self.commits_collapsed = !self.commits_collapsed,
             RowKey::Nested(key, nested) => {
                 let child = self.submodules.get_mut(&key).unwrap();
@@ -1830,14 +1881,13 @@ impl StatusView {
     /// The commit on the selected row, which Enter opens in Show.
     pub fn selected_commit(&self) -> Option<&str> {
         match &self.rows.get(self.cursor)?.key {
-            RowKey::Commit(commit) => Some(&commit.hash),
+            key @ (RowKey::Commit(_) | RowKey::Step(_)) => key.hash(),
             _ => None,
         }
     }
     /// The hash of the commit on the selected row, also inside a submodule.
     pub(crate) fn selected_hash(&self) -> Option<&str> {
-        let commit = self.rows.get(self.cursor)?.key.commit()?;
-        Some(&commit.hash)
+        self.rows.get(self.cursor)?.key.hash()
     }
     /// Select the clicked row, expanding it if folded. Commits open only
     /// with Enter, so a click never leaves Status.
@@ -1863,10 +1913,11 @@ impl StatusView {
         match key {
             RowKey::Group(group) => self.collapsed.contains(group),
             RowKey::Commits => self.commits_collapsed,
+            RowKey::Steps => self.steps_collapsed,
             RowKey::File(file) => !self.rows.iter().any(
                 |row| matches!(&row.key, RowKey::Patch(k, _) | RowKey::Nested(k, _) if k == file),
             ),
-            RowKey::Commit(_) | RowKey::Patch(_, _) => false,
+            RowKey::Commit(_) | RowKey::Step(_) | RowKey::Patch(_, _) => false,
             RowKey::Recorded(file, index) => self.recorded_submodules[file]
                 .view
                 .as_ref()
@@ -4400,7 +4451,7 @@ mod tests {
         view.submodules.insert(key, child);
         view.rebuild();
         view.cursor = (view.rows.iter())
-            .position(|row| row.key.commit().is_some())
+            .position(|row| row.key.hash().is_some())
             .unwrap();
         let line = view.rows[view.cursor].line().to_string();
         assert_eq!(line, format!("      {}", commit.label));

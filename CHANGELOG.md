@@ -8,6 +8,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 ### Added
 
 - Open the bisect graph from the `V` view menu while bisecting, under Bisect.
+- Status shows the last commands a rebase has done and the next ones to do, as
+  `git status` does. Enter opens a command's commit in Show.
 
 ## 1.9.0 - 2026-12-28
 
