@@ -1484,7 +1484,7 @@ mod tests {
         app.views.active = View::Original;
         app.views.original_label = Some("Diff");
         press(&mut app, KeyCode::Char('V'));
-        for _ in 0..app.views.options().len() {
+        while app.view_menu != Some(0) {
             press(&mut app, KeyCode::Up);
         }
         press(&mut app, KeyCode::Enter);

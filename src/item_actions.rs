@@ -254,13 +254,6 @@ impl Menu {
         &self.title
     }
 
-    pub fn move_by(&mut self, delta: isize) {
-        self.selected = self
-            .selected
-            .saturating_add_signed(delta)
-            .min(self.entries.len() - 1);
-    }
-
     /// The entry drawn at a position.
     pub fn entry_at(&self, position: Position) -> Option<Entry> {
         let (area, offset) = self.drawn?;

@@ -15,6 +15,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   tag or branch a detached HEAD was checked out from, how much of a sparse
   checkout is present, and, with `status.showStash`, the number of stashes.
 
+### Changed
+
+- `↑` at the top of a menu goes to its last entry, and `↓` at the bottom to the
+  first.
+
 ## 1.9.0 - 2026-12-28
 
 ### Added

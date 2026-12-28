@@ -223,9 +223,8 @@ fn apply(event: Event, app: &mut App) {
         if let Some(menu) = &mut app.show_link_menu {
             match action {
                 Action::Cancel | Action::Quit => app.show_link_menu = None,
-                Action::Up => menu.selected = menu.selected.saturating_sub(1),
-                Action::Down => {
-                    menu.selected = (menu.selected + 1).min(menu.options.len() - 1);
+                Action::Up | Action::Down => {
+                    step_menu(&mut menu.selected, menu.options.len(), action);
                 }
                 Action::Open => app.select_show_link(),
                 _ => {}
@@ -236,8 +235,9 @@ fn apply(event: Event, app: &mut App) {
             match action {
                 Action::Cancel => app.item_menu = app.item_menu.take().and_then(|menu| menu.back()),
                 Action::Quit | Action::Menu => app.item_menu = None,
-                Action::Up => menu.move_by(-1),
-                Action::Down => menu.move_by(1),
+                Action::Up | Action::Down => {
+                    step_menu(&mut menu.selected, menu.entries.len(), action);
+                }
                 Action::Open => {
                     if let Some(entry) = menu.selected_entry() {
                         item_actions::choose(app, entry);
@@ -254,8 +254,7 @@ fn apply(event: Event, app: &mut App) {
         if let Some(index) = &mut app.view_menu {
             match action {
                 Action::Cancel | Action::Quit | Action::ViewMenu => app.view_menu = None,
-                Action::Up => *index = index.saturating_sub(1),
-                Action::Down => *index = (*index + 1).min(app.views.options().len() - 1),
+                Action::Up | Action::Down => step_menu(index, app.views.options().len(), action),
                 Action::Open => app.select_view(),
                 _ => {}
             }
@@ -761,6 +760,16 @@ fn wrapped_blame(app: &App) -> bool {
 }
 
 /// Navigation shared by history, patches, and the range-diff text pager.
+/// Move a menu's selection up or down, wrapping around its ends.
+fn step_menu(selected: &mut usize, entries: usize, action: Action) {
+    let last = entries - 1;
+    *selected = match action {
+        Action::Up => selected.checked_sub(1).unwrap_or(last),
+        _ if *selected >= last => 0,
+        _ => *selected + 1,
+    };
+}
+
 fn pager_action(action: Action, app: &mut App) {
     match action {
         Action::Up => app.move_by(-1, 1),
