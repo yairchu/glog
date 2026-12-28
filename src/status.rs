@@ -75,7 +75,9 @@ struct Snapshot {
     ahead_behind: String,
     initial: bool,
     oid: String,
+    stashes: usize,
     state: crate::operation::State,
+    checkout: crate::operation::Checkout,
     entries: Vec<Entry>,
 }
 
@@ -120,6 +122,11 @@ fn parse(bytes: &[u8]) -> Result<Snapshot, String> {
         }
         if let Some(oid) = record.strip_prefix("# branch.oid ") {
             snapshot.oid = oid.to_owned();
+            continue;
+        }
+        // Git counts them when status.showStash is set.
+        if let Some(stashes) = record.strip_prefix("# stash ") {
+            snapshot.stashes = stashes.parse().unwrap_or_default();
             continue;
         }
         if record.starts_with('#') {
@@ -243,7 +250,7 @@ fn load_snapshot(root: &std::path::Path) -> Result<Snapshot, String> {
 
 pub fn working_tree_summary(worktree: &crate::git::Worktree) -> Result<WorkingTreeSummary, String> {
     let mut snapshot = load_snapshot(worktree.root())?;
-    snapshot.state = worktree.operations.state(snapshot.detached());
+    snapshot.state = (worktree.operations).state(snapshot.detached(), snapshot.changes());
     Ok(snapshot.summary())
 }
 
@@ -276,6 +283,14 @@ pub fn load_app(args: &[String]) -> Result<crate::app::App, String> {
 impl Snapshot {
     fn detached(&self) -> Option<&str> {
         (self.branch == "(detached)").then_some(self.oid.as_str())
+    }
+
+    fn changes(&self) -> crate::operation::Changes {
+        let any = |group| self.entries.iter().any(|entry| entry.key.group == group);
+        crate::operation::Changes {
+            conflicts: any(Group::Conflicts),
+            unstaged: any(Group::Unstaged),
+        }
     }
 
     fn summary(&self) -> WorkingTreeSummary {
@@ -1391,10 +1406,11 @@ impl StatusView {
         let mut snapshot = load_snapshot(&self.root)?;
         if !self.nested {
             let root = &self.root;
-            snapshot.state = self
+            let reader = self
                 .operations
-                .get_or_insert_with(|| crate::operation::Reader::new(root.clone()))
-                .state(snapshot.detached());
+                .get_or_insert_with(|| crate::operation::Reader::new(root.clone()));
+            snapshot.state = reader.state(snapshot.detached(), snapshot.changes());
+            snapshot.checkout = reader.checkout(snapshot.detached());
         }
         let attributes = self.attributes(&snapshot)?;
         let context = crate::patch_options::effective_context(Some(&self.root));
@@ -1983,10 +1999,22 @@ impl StatusView {
         let mut heading = if snapshot.branch != "(detached)" {
             vec![Span::raw(snapshot.branch.clone())]
         } else if let Some(commit) = &snapshot.state.detached_at {
-            vec![
-                Span::raw("Detached HEAD at "),
-                crate::log_format::field_span(crate::log_format::Field::Hash, commit.clone()),
-            ]
+            let hash = |hash: &str| {
+                crate::log_format::field_span(crate::log_format::Field::Hash, hash.to_owned())
+            };
+            let mut heading = vec![Span::raw("Detached HEAD at "), hash(commit)];
+            if let Some(origin) = &snapshot.checkout.origin {
+                if origin.moved {
+                    heading.push(Span::raw(", from "));
+                    heading.push(match origin.named {
+                        true => Span::raw(origin.name.clone()),
+                        false => hash(&origin.name),
+                    });
+                } else if origin.named {
+                    heading.push(Span::raw(format!(" ({})", origin.name)));
+                }
+            }
+            heading
         } else {
             vec![Span::raw("Detached HEAD")]
         };
@@ -2036,6 +2064,16 @@ impl StatusView {
         }
         if snapshot.entries.is_empty() {
             heading.push(Span::raw(" · Working tree clean"));
+        }
+        if let Some(sparse) = snapshot.checkout.sparse {
+            heading.push(Span::raw(match sparse.percentage {
+                Some(percentage) => format!(" · Sparse checkout, {percentage}% of files"),
+                None => " · Sparse checkout".into(),
+            }));
+        }
+        if snapshot.stashes > 0 {
+            let plural = if snapshot.stashes == 1 { "" } else { "es" };
+            heading.push(Span::raw(format!(" · {} stash{plural}", snapshot.stashes)));
         }
         (heading, bisect)
     }

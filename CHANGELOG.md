@@ -10,6 +10,10 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 - Open the bisect graph from the `V` view menu while bisecting, under Bisect.
 - Status shows the last commands a rebase has done and the next ones to do, as
   `git status` does. Enter opens a command's commit in Show.
+- Status tells when all conflicts are fixed, whether a rebase stopped for editing
+  or splitting a commit, and when a `git am` patch is empty. It also shows the
+  tag or branch a detached HEAD was checked out from, how much of a sparse
+  checkout is present, and, with `status.showStash`, the number of stashes.
 
 ## 1.9.0 - 2026-12-28
 

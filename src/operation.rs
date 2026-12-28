@@ -23,6 +23,38 @@ pub struct State {
     pub steps: Option<Steps>,
 }
 
+/// The changed files that tell what an operation in progress waits for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub conflicts: bool,
+    /// Whether tracked files have unstaged changes.
+    pub unstaged: bool,
+}
+
+/// What `git status` reports of how the worktree was checked out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Checkout {
+    pub origin: Option<Origin>,
+    pub sparse: Option<Sparse>,
+}
+
+/// What a detached HEAD was checked out from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    /// A tag or branch, or otherwise an abbreviated commit.
+    pub name: String,
+    pub named: bool,
+    /// Whether HEAD moved since.
+    pub moved: bool,
+}
+
+/// A sparse checkout, with the percentage of tracked files present unless
+/// a sparse index leaves the others uncounted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sparse {
+    pub percentage: Option<usize>,
+}
+
 /// A rebase's progress through its commands, as `git status` summarizes it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Steps {
@@ -112,9 +144,11 @@ enum Operation {
         step: Option<String>,
         stopped: Option<String>,
         commands: Option<Commands>,
+        stop: Box<Stop>,
     },
     Am {
         step: Option<String>,
+        empty: bool,
     },
     Merge {
         heads: Vec<String>,
@@ -129,6 +163,46 @@ enum Operation {
         start: String,
     },
 }
+
+/// What tells why a rebase stopped, together with the changed files.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Stop {
+    /// Whether it stopped in the middle of applying a commit.
+    applying: bool,
+    /// The commit left to amend.
+    amend: Option<String>,
+    /// The rebased branch's commit, before the rebase.
+    original: Option<String>,
+    /// ORIG_HEAD, which resetting HEAD to split a commit sets.
+    previous: Option<String>,
+}
+
+impl Stop {
+    /// What the rebase waits for, as `git status` tells it, except for
+    /// conflicts to resolve, which are listed.
+    fn describe(&self, changes: Changes, detached: Option<&str>) -> Option<&'static str> {
+        if changes.conflicts {
+            return None;
+        }
+        if self.applying {
+            return Some(CONFLICTS_FIXED);
+        }
+        let split = match (&self.amend, &self.original, detached, &self.previous) {
+            _ if !changes.unstaged => false,
+            (Some(amend), Some(original), Some(head), Some(_)) if amend == original => {
+                head != amend
+            }
+            (Some(_), Some(original), Some(_), Some(previous)) => previous != original,
+            _ => false,
+        };
+        Some(match split {
+            true => "splitting a commit",
+            false => "editing a commit",
+        })
+    }
+}
+
+const CONFLICTS_FIXED: &str = "all conflicts fixed";
 
 /// The commands of a rebase nearest to where it is.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -232,11 +306,23 @@ struct Cache {
     /// A reftable's pseudo-refs, with the table list they were read from.
     pseudo_refs: Option<(Vec<u8>, PseudoRefs)>,
     /// The last operations described, with the detached HEAD they were
-    /// described for.
-    described: Option<(Operations, Option<String>, State)>,
+    /// and changes they were described for.
+    described: Option<(Operations, Option<String>, Changes, State)>,
+    /// The detached HEAD's origin, with the commit and reflog it was read for.
+    origin: Option<(String, [Stamp; 2], Option<Origin>)>,
+    /// The sparse checkout, with the index it was read for.
+    sparse: Option<(Stamp, Option<Sparse>)>,
 }
 
-type PseudoRefs = [Option<String>; 3];
+/// Changes whenever the file does.
+type Stamp = Option<(u64, std::time::SystemTime)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let metadata = fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
+type PseudoRefs = [Option<String>; 4];
 
 /// A clone starts with empty caches.
 impl Clone for Reader {
@@ -259,17 +345,58 @@ impl Reader {
 
     /// The state of the worktree, whose HEAD is the commit `detached` when
     /// detached.
-    pub fn state(&self, detached: Option<&str>) -> State {
+    pub fn state(&self, detached: Option<&str>, changes: Changes) -> State {
         let mut cache = self.lock();
         let operations = self.operations(&mut cache);
-        if let Some((described, at, state)) = &cache.described {
-            if *described == operations && at.as_deref() == detached {
+        if let Some((described, at, with, state)) = &cache.described {
+            if *described == operations && at.as_deref() == detached && *with == changes {
                 return state.clone();
             }
         }
-        let state = describe_state(&self.root, &operations, detached);
-        cache.described = Some((operations, detached.map(str::to_owned), state.clone()));
+        let state = describe_state(&self.root, &operations, detached, changes);
+        cache.described = Some((
+            operations,
+            detached.map(str::to_owned),
+            changes,
+            state.clone(),
+        ));
         state
+    }
+
+    /// How the worktree was checked out, with its HEAD at the commit
+    /// `detached` when detached.
+    pub fn checkout(&self, detached: Option<&str>) -> Checkout {
+        let mut cache = self.lock();
+        let Some(directory) = self.git_dir(&mut cache) else {
+            return Checkout::default();
+        };
+        let origin = detached
+            // A rebase detaches HEAD by itself.
+            .filter(|_| !matches!(replay(&directory), Some(Replay::Rebase { .. })))
+            .and_then(|head| {
+                let log =
+                    ["logs/HEAD", "reftable/tables.list"].map(|name| stamp(&directory.join(name)));
+                match &cache.origin {
+                    Some((at, read, origin)) if at == head && *read == log => origin.clone(),
+                    _ => {
+                        let origin = read_origin(&self.root, head);
+                        cache.origin = Some((head.to_owned(), log, origin.clone()));
+                        origin
+                    }
+                }
+            });
+        // Enabling or disabling a sparse checkout rewrites the index.
+        let index = stamp(&directory.join("index"));
+        let sparse = match &cache.sparse {
+            _ if !directory.join("info/sparse-checkout").exists() => None,
+            Some((read, sparse)) if *read == index => *sparse,
+            _ => {
+                let sparse = read_sparse(&self.root);
+                cache.sparse = Some((index, sparse));
+                sparse
+            }
+        };
+        Checkout { origin, sparse }
     }
 
     /// Hash what `state` would describe, without the Git processes
@@ -288,18 +415,22 @@ impl Reader {
     /// Operations only add detail to the changed files, so without a Git
     /// directory, none show rather than failing the view.
     fn operations(&self, cache: &mut Cache) -> Operations {
-        if cache.git_dir.is_none() {
-            cache.git_dir = git_dir(&self.root).ok();
-        }
-        let Some(directory) = cache.git_dir.clone() else {
+        let Some(directory) = self.git_dir(cache) else {
             return Operations::default();
         };
         let pseudo_refs = self.pseudo_refs(&directory, &mut cache.pseudo_refs);
         Operations(operations(&directory, pseudo_refs))
     }
 
-    /// The commits of the per-worktree refs CHERRY_PICK_HEAD, REVERT_HEAD
-    /// and REBASE_HEAD. Unlike MERGE_HEAD, they are stored in the ref
+    fn git_dir(&self, cache: &mut Cache) -> Option<PathBuf> {
+        if cache.git_dir.is_none() {
+            cache.git_dir = git_dir(&self.root).ok();
+        }
+        cache.git_dir.clone()
+    }
+
+    /// The commits of the per-worktree refs CHERRY_PICK_HEAD, REVERT_HEAD,
+    /// REBASE_HEAD and ORIG_HEAD. Unlike MERGE_HEAD, they are stored in the ref
     /// backend, which is files in `directory` unless it keeps a reftable.
     /// Reading a reftable takes Git, so its result is kept until its table
     /// list changes. Failing to read it loses only these refs, not the
@@ -326,11 +457,88 @@ impl Reader {
     }
 }
 
-const PSEUDO_REFS: [&str; 3] = ["CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"];
+const PSEUDO_REFS: [&str; 4] = [
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "REBASE_HEAD",
+    "ORIG_HEAD",
+];
+
+/// Git's output for `args` in the worktree at `root`, when it succeeds.
+fn output(root: &Path, args: &[&str]) -> Option<String> {
+    let output = crate::git::read_command_in(root).args(args).output().ok()?;
+    (output.status.success()).then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// What the reflog says the detached `head` was checked out from, as
+/// `git status` reads it.
+fn read_origin(root: &Path, head: &str) -> Option<Origin> {
+    let entry = output(
+        root,
+        &[
+            "log",
+            "--walk-reflogs",
+            "--max-count=1",
+            "--no-show-signature",
+            "--no-color",
+            "--grep-reflog=^checkout: moving from ",
+            "--format=%H %h %gs",
+            "HEAD",
+            "--",
+        ],
+    )?;
+    let mut fields = entry.trim_end().splitn(3, ' ');
+    let (hash, short, message) = (fields.next()?, fields.next()?, fields.next()?);
+    let (_, target) = message.split_once(" to ")?;
+    // HEAD is relative to when it was checked out.
+    let name = Some(target)
+        .filter(|target| *target != "HEAD" && !target.starts_with('-'))
+        .and_then(|target| output(root, &["rev-parse", "--symbolic-full-name", target]))
+        .and_then(|name| {
+            let name = name.trim_end();
+            let commit = format!("{name}^{{commit}}");
+            // The name may since have moved to another commit.
+            let at = output(root, &["rev-parse", "--verify", "--quiet", &commit])?;
+            let short = ["refs/tags/", "refs/remotes/", "refs/heads/"]
+                .iter()
+                .find_map(|prefix| name.strip_prefix(prefix))?;
+            (at.trim_end() == hash).then(|| short.to_owned())
+        });
+    Some(Origin {
+        named: name.is_some(),
+        name: name.unwrap_or_else(|| short.to_owned()),
+        moved: hash != head,
+    })
+}
+
+/// How much of a sparse checkout is present, counted as `git status` does.
+fn read_sparse(root: &Path) -> Option<Sparse> {
+    let enabled = output(root, &["config", "--type=bool", "core.sparseCheckout"])?;
+    if enabled.trim_end() != "true" {
+        return None;
+    }
+    let files = output(root, &["ls-files", "--sparse", "-t", "-z"])
+        // Git before 2.36 has no sparse index to list.
+        .or_else(|| output(root, &["ls-files", "-t", "-z"]))?;
+    let (mut total, mut skipped, mut sparse_index) = (0, 0, false);
+    for file in files.split_terminator('\0') {
+        total += 1;
+        skipped += usize::from(file.starts_with("S "));
+        sparse_index |= file.ends_with('/');
+    }
+    (total > 0).then(|| Sparse {
+        percentage: (!sparse_index).then(|| 100 - 100 * skipped / total),
+    })
+}
 
 /// `operations` in the worktree at `root`, whose HEAD is the commit
 /// `detached` when detached, as Status shows them.
-fn describe_state(root: &Path, operations: &Operations, detached: Option<&str>) -> State {
+fn describe_state(
+    root: &Path,
+    operations: &Operations,
+    detached: Option<&str>,
+    changes: Changes,
+) -> State {
     let Operations(operations) = operations;
     let commits: Vec<_> = operations.iter().flat_map(commits).collect();
     let mut steps = operations.iter().find_map(|operation| match operation {
@@ -339,6 +547,23 @@ fn describe_state(root: &Path, operations: &Operations, detached: Option<&str>) 
     });
     // Describe with whole hashes, then abbreviate the ones the text shows.
     let mut descriptions: Vec<_> = operations.iter().map(describe).collect();
+    // A merge that a rebase recreates tells what both wait for.
+    let merging = (operations.iter()).any(|operation| matches!(operation, Operation::Merge { .. }));
+    for (operation, text) in operations.iter().zip(&mut descriptions) {
+        let waiting = match operation {
+            Operation::Rebase { stop, .. } if !merging => stop.describe(changes, detached),
+            Operation::Merge { .. }
+            | Operation::CherryPick { commit: Some(_) }
+            | Operation::Revert { commit: Some(_) } => {
+                (!changes.conflicts).then_some(CONFLICTS_FIXED)
+            }
+            Operation::Am { empty: true, .. } => Some("empty patch"),
+            _ => None,
+        };
+        if let Some(waiting) = waiting {
+            text.push(&format!(", {waiting}"));
+        }
+    }
     let hashes: Vec<_> = detached
         .into_iter()
         .chain(descriptions.iter().flat_map(Text::hashes))
@@ -424,7 +649,7 @@ fn describe(operation: &Operation) -> Text {
                 text.push(&format!(", {step}"));
             }
         }
-        Operation::Am { step } => {
+        Operation::Am { step, .. } => {
             text.push("Applying patches");
             if let Some(step) = step {
                 text.push(&format!(", {step}"));
@@ -492,7 +717,7 @@ fn operations(directory: &Path, pseudo_refs: PseudoRefs) -> Vec<Operation> {
     let [merge_head, todo, bisect_log, bisect_start] =
         ["MERGE_HEAD", "sequencer/todo", "BISECT_LOG", "BISECT_START"]
             .map(|name| directory.join(name));
-    let [cherry_pick_head, revert_head, rebase_head] = pseudo_refs;
+    let [cherry_pick_head, revert_head, rebase_head, orig_head] = pseudo_refs;
     let mut operations = Vec::new();
     let step = |state: &Path, interactive| {
         let (current, total) = match interactive {
@@ -512,6 +737,12 @@ fn operations(directory: &Path, pseudo_refs: PseudoRefs) -> Vec<Operation> {
         step: step(state, interactive),
         stopped: rebase_head.clone(),
         commands: interactive.then(|| Commands::read(state)).flatten(),
+        stop: Box::new(Stop {
+            applying: !interactive || directory.join("MERGE_MSG").exists(),
+            amend: read(&state.join("amend")),
+            original: read(&state.join("orig-head")),
+            previous: orig_head.clone(),
+        }),
     };
     let merge = read(&merge_head).map(|heads| Operation::Merge {
         heads: heads.lines().map(str::to_owned).collect(),
@@ -535,6 +766,7 @@ fn operations(directory: &Path, pseudo_refs: PseudoRefs) -> Vec<Operation> {
         }
         (Some(Replay::Am { state }), None) => operations.push(Operation::Am {
             step: step(&state, false),
+            empty: fs::metadata(state.join("patch")).is_ok_and(|patch| patch.len() == 0),
         }),
         (None, None) => sequence(&mut operations, cherry_pick_head, revert_head, &todo),
     }
@@ -709,6 +941,12 @@ mod tests {
     use super::*;
     use crate::git::tests::{fail, git, git_command, CurrentDirGuard, TestDirectory};
 
+    /// The changes of an operation stopped on a conflict.
+    const STOPPED: Changes = Changes {
+        conflicts: true,
+        unstaged: true,
+    };
+
     /// Run Git expecting it to stop, as on a conflict.
     fn stop(args: &[&str]) {
         fail(&mut git_command(args));
@@ -777,7 +1015,7 @@ mod tests {
         git(&["commit", "-qam", "main"]);
         stop(&["merge", "feature"]);
 
-        let state = Reader::new(directory.path().to_owned()).state(None);
+        let state = Reader::new(directory.path().to_owned()).state(None, STOPPED);
         assert_eq!(
             state
                 .operations
@@ -879,7 +1117,7 @@ mod tests {
         // One reader throughout, as Status reads every second.
         let reader = Reader::new(".".into());
         let operations = || {
-            let operations = reader.state(None).operations;
+            let operations = reader.state(None, STOPPED).operations;
             operations.iter().map(Text::to_string).collect::<Vec<_>>()
         };
         git(&[&["init", "-q", "-b", "main"], init].concat());
@@ -900,7 +1138,7 @@ mod tests {
         // of the user's rebase.rebaseMerges setting. Merge rebases follow below.
         stop(&["rebase", "--no-rebase-merges", "main"]);
         let head = git(&["rev-parse", "HEAD"]);
-        let state = reader.state(Some(&head));
+        let state = reader.state(Some(&head), STOPPED);
         assert_eq!(state.detached_at, Some(short("HEAD")));
         assert_eq!(
             operations(),
@@ -968,6 +1206,6 @@ mod tests {
             git(&["branch", name]);
         }
         assert_eq!(operations(), Vec::<String>::new());
-        assert!(reader.state(None).commits.is_empty());
+        assert!(reader.state(None, STOPPED).commits.is_empty());
     }
 }
