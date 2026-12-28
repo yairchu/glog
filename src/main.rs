@@ -837,10 +837,10 @@ fn run<B: ratatui::backend::Backend>(
             changed = true;
         }
         if let Some(text) = app.pending_copy.take() {
-            app.notice = Some(match clipboard::copy(&text, &mut io::stdout()) {
-                Ok(()) => format!("Copied {text}"),
-                Err(error) => format!("Could not copy: {error}"),
-            });
+            app.notice = Some(
+                clipboard::copy(&text, &mut io::stdout())
+                    .unwrap_or_else(|error| format!("Could not copy: {error}")),
+            );
             changed = true;
         }
         changed |= app.poll_command();

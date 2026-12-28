@@ -5,17 +5,19 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub(crate) fn copy(text: &str, terminal: &mut impl Write) -> io::Result<()> {
+/// Copy the text, returning a notice of what was done.
+pub(crate) fn copy(text: &str, terminal: &mut impl Write) -> io::Result<String> {
     // Over SSH, the system's tools set the clipboard of the wrong machine.
     let remote = ["SSH_CONNECTION", "SSH_TTY"]
         .iter()
         .any(|name| std::env::var_os(name).is_some());
     if !remote && commands().into_iter().any(|command| pipe(command, text)) {
-        return Ok(());
+        return Ok(format!("Copied {text}"));
     }
     // The terminal sets its own clipboard, but doesn't say whether it did.
     terminal.write_all(escape_sequence(text).as_bytes())?;
-    terminal.flush()
+    terminal.flush()?;
+    Ok(format!("Asked the terminal to copy {text}"))
 }
 
 /// OSC 52.
