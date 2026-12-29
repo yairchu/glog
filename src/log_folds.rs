@@ -2276,7 +2276,7 @@ impl Chains {
         let left = lanes[..column]
             .iter()
             .flatten()
-            .filter_map(|&(to, _)| self.chain(to))
+            .filter_map(|&(to, _)| self.chain(to.chain_row()))
             .collect();
         let (gaps, _) = self.gaps(projected, left, HashSet::new(), row, parent);
         gaps > lanes[..column].iter().filter(|lane| lane.is_none()).count()
@@ -2299,13 +2299,13 @@ impl Chains {
         let base = lanes[..column]
             .iter()
             .position(|lane| {
-                joined.is_some() && lane.is_some_and(|(to, _)| self.chain(to) == joined)
+                joined.is_some() && lane.is_some_and(|(to, _)| self.chain(to.chain_row()) == joined)
             })
             .unwrap_or(column);
         let mut left: HashSet<usize> = lanes[..=base]
             .iter()
             .flatten()
-            .filter_map(|&(to, _)| self.chain(to))
+            .filter_map(|&(to, _)| self.chain(to.chain_row()))
             .collect();
         left.extend(self.chain(row).filter(|_| base == column));
         // This lane and the branches merged at its last commit that end with
@@ -2321,7 +2321,9 @@ impl Chains {
         while let Some(&occupant) = lanes.get(lane) {
             // A lane that ends before the first of them opens leaves its gap.
             let spare = occupant.is_none_or(|(to, _)| {
-                let end = self.chain(to).and_then(|chain| self.ends.get(&chain));
+                let end = self
+                    .chain(to.chain_row())
+                    .and_then(|chain| self.ends.get(&chain));
                 end.zip(first)
                     .is_some_and(|(end, first)| end.until <= first)
             });
@@ -2344,10 +2346,28 @@ struct Lanes {
     blocks: Vec<std::sync::OnceLock<Vec<Option<Vec<String>>>>>,
 }
 
-/// The row each lane leads to, and its colour, or `None` for a gap. A lane kept
-/// beside another to the same merge's first parent leads to the merge's own row
-/// instead, so that at most one lane leads to each row.
-type Lane = Option<(usize, usize)>;
+/// Where a lane leads.
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    /// To a row, which at most one lane leads to. It can be above the lane:
+    /// `--boundary` can list a commit before a child that leads to it.
+    Row(usize),
+    /// To the first parent of the merge at this row, beside the lane that
+    /// already leads there.
+    Beside(usize),
+}
+
+impl Target {
+    /// A row in the chain that the lane draws.
+    fn chain_row(self) -> usize {
+        match self {
+            Self::Row(row) | Self::Beside(row) => row,
+        }
+    }
+}
+
+/// Where each lane leads, and its colour, or `None` for a gap.
+type Lane = Option<(Target, usize)>;
 
 /// The lane assignment before a row.
 #[derive(Clone, Default, PartialEq)]
@@ -2373,7 +2393,7 @@ struct Row {
 fn lane_to(lanes: &[Lane], row: usize) -> Option<usize> {
     lanes
         .iter()
-        .position(|lane| lane.is_some_and(|(target, _)| target == row))
+        .position(|lane| lane.is_some_and(|(target, _)| target == Target::Row(row)))
 }
 
 impl Plan {
@@ -2448,7 +2468,7 @@ impl Plan {
                 lanes
                     .iter()
                     .flatten()
-                    .any(|&(to, _)| self.chains.chain(to) == Some(side))
+                    .any(|&(to, _)| self.chains.chain(to.chain_row()) == Some(side))
             })
     }
 
@@ -2486,7 +2506,7 @@ impl Plan {
                 if gap.is_none() {
                     state.lanes.push(None);
                 }
-                state.lanes[column] = Some((index, colour));
+                state.lanes[column] = Some((Target::Row(index), colour));
                 column
             }
         };
@@ -2500,7 +2520,7 @@ impl Plan {
         .unwrap();
         let mut insert = column;
         if unicode && self.keeps_lane(&next, index, column) {
-            next[column] = Some((index, colour));
+            next[column] = Some((Target::Beside(index), colour));
             insert += 1;
         }
         for &parent in projected {
@@ -2515,7 +2535,8 @@ impl Plan {
                     let keeps = self.keeps_right_lane(&next, index, column, lane);
                     next.swap(column, lane);
                     if keeps {
-                        next[lane] = next[column].map(|(_, colour)| (index, colour));
+                        next[lane] =
+                            next[column].map(|(_, colour)| (Target::Beside(index), colour));
                     }
                 }
                 insert += 1;
@@ -2538,45 +2559,42 @@ impl Plan {
                     if lane >= next.len() {
                         next.resize(lane + 1, None);
                     }
-                    next[lane] = Some((parent, colour));
+                    next[lane] = Some((Target::Row(parent), colour));
                 } else {
-                    next.insert(insert, Some((parent, colour)));
+                    next.insert(insert, Some((Target::Row(parent), colour)));
                 }
                 insert += 1;
             }
         }
         // Closing a kept lane can end the branch that another one waits for.
         while let Some(ended) = next.iter().position(|lane| {
-            lane.is_some_and(|(to, _)| to <= index && !self.merged_open(&next, to))
+            matches!(lane, Some((Target::Beside(merge), _)) if !self.merged_open(&next, *merge))
         }) {
             next[ended] = None;
         }
         while next.last() == Some(&None) {
             next.pop();
         }
-        let destination = |to: usize| {
-            if to <= index {
-                self.projected[to][0]
-            } else {
-                to
-            }
+        let destination = |to: Target| match to {
+            Target::Row(row) => row,
+            Target::Beside(merge) => self.projected[merge][0],
         };
         // The lanes as they were above this row.
         let lanes = std::mem::take(&mut state.lanes);
         let mut edges = Vec::new();
         for (from, lane) in lanes.iter().enumerate() {
-            let Some((row, own)) = *lane else {
+            let Some((to, own)) = *lane else {
                 continue;
             };
+            let own_target = [destination(to)];
             let targets = if from == column {
                 &projected[..]
             } else {
-                std::slice::from_ref(&row)
+                &own_target
             };
             let ends: Vec<_> = targets
                 .iter()
                 .filter_map(|&target| {
-                    let target = destination(target);
                     let stays = next.get(from).copied().flatten();
                     if stays.is_some_and(|(to, _)| destination(to) == target) {
                         Some(from)
@@ -4944,6 +4962,29 @@ mod tests {
                 "● base",
             ]
         );
+    }
+
+    #[test]
+    fn graph_draws_boundary_commits_listed_before_their_children() {
+        // As `--boundary merge..tip` lists when `boundary` is also reached
+        // through a commit that the range omits.
+        let commits = [
+            commit("tip", &["merge", "root", "boundary"]),
+            commit("boundary", &[]),
+            commit("merge", &["root", "omitted"]),
+            commit("root", &[]),
+        ];
+        let ancestry = Ancestry::from([("omitted".into(), vec!["boundary".into()])]);
+        for ascii in [false, true] {
+            let mut folds = folds_with(Some(ancestry.clone()));
+            folds.ascii_graph = ascii;
+            folds.refresh(&commits).unwrap();
+            folds.settle(&commits);
+            for (index, commit) in commits.iter().enumerate() {
+                let rows = folds.display_graph(index, commit).len();
+                assert_eq!(rows, folds.display_height(index, commit));
+            }
+        }
     }
 
     #[test]
