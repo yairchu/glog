@@ -25,6 +25,9 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 - The Unicode log graph draws a merged branch beside the line it was merged into
   when both start at a commit that another line leads to, instead of in its place.
   They end there together, as in `├─┴─╯`.
+- Branches from the same commit that were merged one after another share a column
+  in the Unicode log graph, joining the line on their right as in `╰─┤`, instead
+  of crossing it.
 
 ### Fixed
 

@@ -2107,11 +2107,14 @@ struct Chains {
     first_child: Vec<usize>,
 }
 
-/// The row where a lane ends, and whether it joins that row's lane there.
+/// The row a lane leads to at its end, and whether it joins that row's lane.
 #[derive(Clone, Copy)]
 struct End {
     row: usize,
     joins: bool,
+    // The last row the lane takes up a column for. When another lane already
+    // leads to `row`, this one joins it right after its own last commit.
+    until: usize,
 }
 
 impl Chains {
@@ -2143,6 +2146,7 @@ impl Chains {
                         break Some(End {
                             row: row + 1,
                             joins: false,
+                            until: row + 1,
                         })
                     }
                     // Continues past the loaded commits.
@@ -2151,6 +2155,7 @@ impl Chains {
                         break Some(End {
                             row: parent,
                             joins: true,
+                            until: row,
                         })
                     }
                     Some(&parent) => row = parent,
@@ -2158,6 +2163,11 @@ impl Chains {
             };
             if let Some(end) = end {
                 chains.ends.insert(start, end);
+            }
+        }
+        for end in chains.ends.values_mut().filter(|end| end.joins) {
+            if chains.first_child[end.row] == end.until {
+                end.until = end.row;
             }
         }
         chains
@@ -2178,6 +2188,7 @@ impl Chains {
             Some(End {
                 row: parent,
                 joins: true,
+                until: parent,
             })
         }
     }
@@ -2194,47 +2205,24 @@ impl Chains {
             .and_then(|end| self.chain(end.row))
     }
 
-    /// The column for a new lane from the commit at `row` in `column` to
-    /// `parent`. Lanes that will open and end during this one, connected to
-    /// lanes on its left, would cross it, so leave gaps for them.
-    fn place(
+    /// How many gaps to leave after `row` for lanes that open and end before
+    /// `last`, connected to the chains in `left`, and the row where the first
+    /// of them opens. Those ending with a chain in `together` need none.
+    fn gaps(
         &self,
         projected: &[Vec<usize>],
-        lanes: &[Lane],
+        mut left: HashSet<usize>,
+        mut together: HashSet<usize>,
         row: usize,
-        column: usize,
-        parent: usize,
-    ) -> usize {
-        let end = self.end(parent);
-        let joined = self.joined(end);
-        // A lane that joins one further left goes between the two.
-        let base = lanes[..column]
-            .iter()
-            .position(|lane| {
-                joined.is_some() && lane.is_some_and(|(to, _)| self.chain(to) == joined)
-            })
-            .unwrap_or(column);
-        let mut left: HashSet<usize> = lanes[..=base]
-            .iter()
-            .flatten()
-            .filter_map(|&(to, _)| self.chain(to))
-            .collect();
-        left.extend(self.chain(row).filter(|_| base == column));
-        let last = end.map_or(usize::MAX, |end| end.row);
-        // This lane and the branches merged at its last commit that end with
-        // it, which open on its right.
-        let mut together: HashSet<usize> = self
-            .chain(parent)
-            .filter(|&c| c == parent)
-            .into_iter()
-            .collect();
+        last: usize,
+    ) -> (usize, Option<usize>) {
         let mut open: Vec<usize> = Vec::new();
         let mut gaps = 0;
         let mut first = None;
         let ahead = (row + 1)..self.openings.len().min(last).min(row + 1 + LOOKAHEAD);
         for opening in ahead {
             for &side in &self.openings[opening] {
-                let Some(side_end) = self.end(side).filter(|end| end.row <= last) else {
+                let Some(side_end) = self.end(side).filter(|end| end.until <= last) else {
                     continue;
                 };
                 if side_end.row == last
@@ -2264,17 +2252,78 @@ impl Chains {
                 }
                 first.get_or_insert(opening);
                 open.retain(|&end| end > opening);
-                open.push(side_end.row);
+                open.push(side_end.until);
                 gaps = gaps.max(open.len());
             }
         }
-        let mut gaps = gaps.min(MAX_GAPS);
+        (gaps.min(MAX_GAPS), first)
+    }
+
+    /// Whether the branch ending at `row` in `column` should join the lane to
+    /// `parent` on its right where it is, rather than bring it to `column`,
+    /// to leave room for later branches that would otherwise cross it.
+    fn joins_right(
+        &self,
+        projected: &[Vec<usize>],
+        lanes: &[Lane],
+        row: usize,
+        column: usize,
+        parent: usize,
+    ) -> bool {
+        if projected[row].len() != 1 || self.chain(row) == self.chain(parent) {
+            return false;
+        }
+        let left = lanes[..column]
+            .iter()
+            .flatten()
+            .filter_map(|&(to, _)| self.chain(to))
+            .collect();
+        let (gaps, _) = self.gaps(projected, left, HashSet::new(), row, parent);
+        gaps > lanes[..column].iter().filter(|lane| lane.is_none()).count()
+    }
+
+    /// The column for a new lane from the commit at `row` in `column` to
+    /// `parent`. Lanes that will open and end during this one, connected to
+    /// lanes on its left, would cross it, so leave gaps for them.
+    fn place(
+        &self,
+        projected: &[Vec<usize>],
+        lanes: &[Lane],
+        row: usize,
+        column: usize,
+        parent: usize,
+    ) -> usize {
+        let end = self.end(parent);
+        let joined = self.joined(end);
+        // A lane that joins one further left goes between the two.
+        let base = lanes[..column]
+            .iter()
+            .position(|lane| {
+                joined.is_some() && lane.is_some_and(|(to, _)| self.chain(to) == joined)
+            })
+            .unwrap_or(column);
+        let mut left: HashSet<usize> = lanes[..=base]
+            .iter()
+            .flatten()
+            .filter_map(|&(to, _)| self.chain(to))
+            .collect();
+        left.extend(self.chain(row).filter(|_| base == column));
+        // This lane and the branches merged at its last commit that end with
+        // it, which open on its right.
+        let together: HashSet<usize> = self
+            .chain(parent)
+            .filter(|&c| c == parent)
+            .into_iter()
+            .collect();
+        let last = end.map_or(usize::MAX, |end| end.until);
+        let (mut gaps, first) = self.gaps(projected, left, together, row, last);
         let mut lane = base + 1;
         while let Some(&occupant) = lanes.get(lane) {
             // A lane that ends before the first of them opens leaves its gap.
             let spare = occupant.is_none_or(|(to, _)| {
                 let end = self.chain(to).and_then(|chain| self.ends.get(&chain));
-                end.zip(first).is_some_and(|(end, first)| end.row <= first)
+                end.zip(first)
+                    .is_some_and(|(end, first)| end.until <= first)
             });
             if occupant.is_none() && gaps == 0 {
                 return lane;
@@ -2295,8 +2344,8 @@ struct Lanes {
     blocks: Vec<std::sync::OnceLock<Vec<Option<Vec<String>>>>>,
 }
 
-/// The row each lane leads to, and its colour, or `None` for a gap. A merge's
-/// lane kept beside another to its first parent leads to the merge's own row
+/// The row each lane leads to, and its colour, or `None` for a gap. A lane kept
+/// beside another to the same merge's first parent leads to the merge's own row
 /// instead, so that at most one lane leads to each row.
 type Lane = Option<(usize, usize)>;
 
@@ -2377,7 +2426,19 @@ impl Plan {
                 .any(|&side| lane_to(lanes, side).is_none() && self.chains.returns(side, first))
     }
 
-    /// Whether a branch that the merge at `merge` keeps its lane for is open.
+    /// Whether to keep the lane at `right`, which leads to the first parent of
+    /// the merge at `index`, beside the merge's own: when a branch it merged
+    /// starts at that parent and fits between them, so all end there together.
+    fn keeps_right_lane(&self, lanes: &[Lane], index: usize, column: usize, right: usize) -> bool {
+        let (&first, sides) = self.projected[index].split_first().unwrap();
+        lane_to(lanes, first) == Some(right)
+            && lanes[column + 1..right].iter().any(Option::is_none)
+            && sides
+                .iter()
+                .any(|&side| lane_to(lanes, side).is_none() && self.chains.returns(side, first))
+    }
+
+    /// Whether a branch that the merge at `merge` keeps a lane for is open.
     fn merged_open(&self, lanes: &[Lane], merge: usize) -> bool {
         let projected = &self.projected[merge];
         projected[1..]
@@ -2405,7 +2466,8 @@ impl Plan {
     /// parents without a lane to its left. That is usually the first parent,
     /// keeping the mainline straight, but when the first parent's lane is to
     /// the left, a side parent takes the column rather than leave a gap,
-    /// unless `keeps_lane`. `Chains::place` picks the columns of the other
+    /// unless `keeps_lane`. A parent's lane to the right moves to the column,
+    /// unless `Chains::joins_right`. `Chains::place` picks the columns of the other
     /// parents.
     fn step(&self, state: &mut State, index: usize, unicode: bool) -> Option<Row> {
         if !self.visible[index] || self.fixed.contains_key(&index) {
@@ -2443,8 +2505,19 @@ impl Plan {
         }
         for &parent in projected {
             let existing = lane_to(&next, parent);
-            if unicode && insert == column && existing.is_some_and(|lane| lane > column) {
-                next.swap(column, existing.unwrap());
+            if let Some(lane) =
+                existing.filter(|&lane| unicode && insert == column && lane > column)
+            {
+                if !self
+                    .chains
+                    .joins_right(&self.projected, &next, index, column, parent)
+                {
+                    let keeps = self.keeps_right_lane(&next, index, column, lane);
+                    next.swap(column, lane);
+                    if keeps {
+                        next[lane] = next[column].map(|(_, colour)| (index, colour));
+                    }
+                }
                 insert += 1;
             } else if existing.is_none() {
                 // Without Git's colour, the first new parent continues
@@ -4795,6 +4868,45 @@ mod tests {
                 "├─╯ │",
                 "│   ● last",
                 "├───╯",
+                "● base",
+            ]
+        );
+    }
+
+    #[test]
+    fn unicode_branches_from_one_commit_share_a_gap() {
+        let commits = [
+            commit("top", &["merge4", "long"]),
+            commit("long", &["base"]),
+            commit("merge4", &["merge3", "side4"]),
+            commit("side4", &["base"]),
+            commit("merge3", &["merge2", "side3b"]),
+            commit("side3b", &["side3a"]),
+            commit("side3a", &["base"]),
+            commit("merge2", &["merge1", "side2"]),
+            commit("side2", &["base"]),
+            commit("merge1", &["base", "side1"]),
+            commit("side1", &["base"]),
+            commit("base", &[]),
+        ];
+        assert_eq!(
+            drawn(&commits),
+            [
+                "●───╮ top",
+                "│   ● long",
+                "●─╮ │ merge4",
+                "│ ● │ side4",
+                "│ ╰─┤",
+                "●─╮ │ merge3",
+                "│ ● │ side3b",
+                "│ ● │ side3a",
+                "│ ╰─┤",
+                "●─╮ │ merge2",
+                "│ ● │ side2",
+                "│ ╰─┤",
+                "●─╮ │ merge1",
+                "│ ● │ side1",
+                "├─┴─╯",
                 "● base",
             ]
         );
