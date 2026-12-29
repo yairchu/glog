@@ -67,17 +67,68 @@ fn color_option(command: Command, args: &[String]) -> Result<(ColorWhen, Vec<Str
     Ok((color, rest))
 }
 
+/// The option asking Git to show changes with each commit, if any. As in Git,
+/// a later `--no-patch` cancels it.
+fn changes_option(command: Command, args: &[String]) -> Option<&str> {
+    let mut found = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if git::is_options_end(arg) {
+            break;
+        }
+        match shows_changes(arg) {
+            Some(true) => found = Some(arg.as_str()),
+            Some(false) => found = None,
+            None => {}
+        }
+        if command.git_options().takes_value(arg) {
+            args.next();
+        }
+    }
+    found
+}
+
+/// Whether `arg` turns showing changes on or off, if it does either.
+fn shows_changes(arg: &str) -> Option<bool> {
+    if let Some(long) = arg.strip_prefix("--") {
+        let name = long.split_once('=').map_or(long, |(name, _)| name);
+        return match name {
+            "no-patch" => Some(false),
+            "binary" | "cc" | "check" | "compact-summary" | "cumulative" | "dd" | "name-only"
+            | "name-status" | "numstat" | "raw" | "remerge-diff" | "shortstat" | "summary"
+            | "unified" => Some(true),
+            _ => ["patch", "stat", "dirstat"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+                .then_some(true),
+        };
+    }
+    let (flags, option) = crate::log_format::diff_bundle(arg)?;
+    if option == "c" || option.starts_with(['L', 'U', 'X']) {
+        return Some(true);
+    }
+    let last = flags.chars().rfind(|flag| "pus".contains(*flag))?;
+    Some(last != 's')
+}
+
 /// Print the view that the arguments name.
 pub fn print(args: &[String]) -> Result<(), String> {
     const UNSUPPORTED: &str =
         "only log, branch, reflog, and stash lists can be printed; other views need a terminal";
-    let (command, _) = parse_command(args);
+    let (command, command_args) = parse_command(args);
     // Checked before loading, which can be slow.
     if !matches!(
         command,
         Command::Log | Command::Branch | Command::Reflog | Command::Stash
     ) {
         return Err(UNSUPPORTED.into());
+    }
+    if command == Command::Log {
+        if let Some(option) = changes_option(command, command_args) {
+            return Err(format!(
+                "cannot print changes for {option}; add --no-patch to print only the commits"
+            ));
+        }
     }
     let (color, args) = color_option(command, args)?;
     let lines = match launch_in(&args, true, false, None, &git::Cancel::default())? {
@@ -124,5 +175,41 @@ pub fn print(args: &[String]) -> Result<(), String> {
         // The reader, such as head, has what it needs.
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         written => written.map_err(|error| format!("could not write output: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_showing_changes_are_found() {
+        let option = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(|&arg| arg.to_owned()).collect();
+            changes_option(Command::Log, &args).map(str::to_owned)
+        };
+        for arg in [
+            "-p",
+            "-wp",
+            "-U5",
+            "-L1,2:f",
+            "-c",
+            "--stat=80",
+            "--name-only",
+        ] {
+            assert_eq!(option(&["-n", "2", arg]).as_deref(), Some(arg));
+        }
+        assert_eq!(option(&["-L", "1,2:f"]).as_deref(), Some("-L"));
+        for args in [
+            &["-n", "2", "main"][..],
+            &["--grep", "-p"],
+            &["-S", "-p"],
+            &["-Sup"],
+            &["-L1,2:f", "-s"],
+            &["-p", "--no-patch"],
+            &["--", "-p"],
+        ] {
+            assert_eq!(option(args), None, "{args:?}");
+        }
     }
 }
