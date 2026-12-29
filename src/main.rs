@@ -35,6 +35,7 @@ mod pager;
 mod patch_options;
 mod path_groups;
 mod pins;
+mod print;
 mod prompt_history;
 mod prompt_operands;
 mod range_diff;
@@ -65,11 +66,21 @@ use ratatui::Terminal;
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    if let Some(information) = help::information(&args) {
+    let (no_pager, args) = print::no_pager_option(&args);
+    if let Some(information) = help::information(args) {
         println!("{information}");
         return ExitCode::SUCCESS;
     }
-    let mut app = match launch_or_fall_back(&args, true, &git::Cancel::default()) {
+    if no_pager || !io::stdout().is_terminal() {
+        return match print::print(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("glog: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let mut app = match launch_or_fall_back(args, true, &git::Cancel::default()) {
         Ok(Launch::Interactive(app)) => app,
         Ok(Launch::Print(text)) => {
             print!("{text}");
@@ -104,7 +115,7 @@ fn main() -> ExitCode {
     let restored = title_result.and(guard.restore());
     if app.restart && result.is_ok() && restored.is_ok() {
         let session = patch_options::session_args();
-        let args = restart_args(&app, launched, &args, &session);
+        let args = restart_args(&app, launched, args, &session);
         // Dropping the views cancels their background Git commands, which
         // would otherwise outlive this process or run beside the new glog.
         drop(app);

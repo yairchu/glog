@@ -9,6 +9,7 @@ use ratatui::{
 use crate::{
     app::App,
     git::{self, Annotation, Collaborators, Commit, CommitKind},
+    print::ColorWhen,
 };
 
 pub(crate) mod pull_requests;
@@ -103,10 +104,20 @@ pub fn summary(app: &App) -> Vec<Line<'static>> {
     lines
 }
 
+/// The branch list to print instead of opening it, and whether to color it.
+pub fn printed(args: &[String]) -> Result<(Vec<Line<'static>>, ColorWhen), String> {
+    let color = parse_args(args)?.color;
+    let lines = match load(args, false)? {
+        Launch::Print(text) => text.lines().map(|line| line.to_owned().into()).collect(),
+        Launch::Interactive(app) => summary(&app),
+    };
+    Ok((lines, color))
+}
+
 /// Unless `open_when_empty`, a list Git prints just as well, with no other
 /// branch to pick, is printed rather than opened.
 pub fn load(args: &[String], open_when_empty: bool) -> Result<Launch, String> {
-    let (watch, date) = parse_args(args)?;
+    let Options { watch, date, .. } = parse_args(args)?;
     let source = crate::app::WatchSource::Branches(args.to_vec());
     let snapshot = watch.then(|| source.snapshot(None));
     let tips = local_tips(None)?;
@@ -172,7 +183,7 @@ fn picker(
 
 /// Watch sessions keep the picker open even for empty and trivial lists.
 pub fn load_watched(args: &[String]) -> Result<Vec<Commit>, String> {
-    let (_, date) = parse_args(args)?;
+    let date = parse_args(args)?.date;
     rows(local_tips(None)?, date)
 }
 
@@ -222,23 +233,34 @@ pub(crate) fn containing_node(
         .find_map(|hash| shown.get(hash).copied())
 }
 
-/// Whether to watch, and the date style.
-fn parse_args(args: &[String]) -> Result<(bool, Option<String>), String> {
-    let mut watch = false;
-    let mut date = None;
+#[derive(Default)]
+struct Options {
+    watch: bool,
+    date: Option<String>,
+    /// Only used when printing the list.
+    color: ColorWhen,
+}
+
+fn parse_args(args: &[String]) -> Result<Options, String> {
+    let mut options = Options::default();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if arg == "--watch" {
-            watch = true;
+            options.watch = true;
         } else if arg == "--date" {
-            date = Some(args.next().ok_or("--date requires a value")?.clone());
+            options.date = Some(args.next().ok_or("--date requires a value")?.clone());
         } else if let Some(value) = arg.strip_prefix("--date=") {
-            date = Some(value.to_owned());
+            options.date = Some(value.to_owned());
+        } else if let Some(color) = ColorWhen::from_arg(arg) {
+            options.color = color?;
         } else {
-            return Err("use glog branch [--watch] [--date=STYLE] (lists local branches)".into());
+            return Err(
+                "use glog branch [--watch] [--date=STYLE] [--color=WHEN] (lists local branches)"
+                    .into(),
+            );
         }
     }
-    Ok((watch, date))
+    Ok(options)
 }
 
 fn local_tips(

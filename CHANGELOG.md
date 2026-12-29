@@ -14,6 +14,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   or splitting a commit, and when a `git am` patch is empty. It also shows the
   tag or branch a detached HEAD was checked out from, how much of a sparse
   checkout is present, and, with `status.showStash`, the number of stashes.
+- Print the branch graph without opening it, with `glog --no-pager branch` or by
+  piping or redirecting `glog branch`. `--color=always` keeps colors in a pipe.
 
 ### Changed
 
@@ -25,6 +27,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Fixed
 
+- Views opened with their output piped or redirected no longer write terminal
+  control codes into it. Those that can't be printed say so instead.
 - The Unicode log graph no longer leaves an empty column beside a branch whose
   oldest commit merges another branch from the same starting commit, or for a
   merged branch drawn in its merge's own column.

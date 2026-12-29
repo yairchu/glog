@@ -81,6 +81,8 @@ const OVERVIEW_TAIL: &str = "
 Common options:
   --exit-on-esc   Quit when Escape has nowhere to go back
                   Place immediately after the command or topic
+  --no-pager      Print to the terminal instead of opening the TUI
+                  Place before the command; only branch supports it
   --watch         Refresh automatically (W toggles)
   --date=STYLE    Format dates using Git (e.g. short, relative, iso)
   -h, --help      Print help
@@ -515,7 +517,7 @@ fn page(command: Command, topic: Option<&str>) -> Page {
             options: &[WATCH, DATE],
             patch_options: false,
             operands: NO_OPERANDS,
-            sections: &[("Branches", BRANCH), ("Comparing series", BRANCH_RANGE_DIFF)],
+            sections: &[("Branches", BRANCH), ("Printing", BRANCH_PRINT), ("Comparing series", BRANCH_RANGE_DIFF)],
         },
         (Bisect, _) => Page {
             usage: "glog bisect log [--watch] [--date=STYLE]",
@@ -796,6 +798,10 @@ them all, for an overview. Shift-Left/Right moves between commits.
 Scroll with the mouse wheel or paging keys; / and ? search.
 Git's other options work too.";
 
+const BRANCH_PRINT: &str = "\
+Use glog --no-pager branch, or redirect or pipe the output, to print the graph
+instead of opening it. Colors are for terminals unless --color=WHEN says
+otherwise (always, auto, or never).";
 const BRANCH_RANGE_DIFF: &str =
     "In Branches, r or the Range-diff button compares the selected branch with the
 remote branch git push sends it to, using its remote-tracking ref.

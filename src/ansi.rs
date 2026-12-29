@@ -42,6 +42,20 @@ pub fn write_lines(
     output.flush()
 }
 
+/// Write the text alone, without its styles.
+pub fn write_plain_lines(
+    mut output: impl std::io::Write,
+    lines: impl IntoIterator<Item = Line<'static>>,
+) -> std::io::Result<()> {
+    for line in lines {
+        for span in display_spans(line.spans) {
+            write!(output, "{}", span.content)?;
+        }
+        writeln!(output)?;
+    }
+    output.flush()
+}
+
 pub fn normalized_line(input: &str) -> Line<'static> {
     let parsed = parse_line(input);
     if parsed
