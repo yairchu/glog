@@ -424,6 +424,7 @@ fn flip(row: &str) -> String {
             '╰' => '╭',
             '╮' => '╯',
             '╯' => '╮',
+            '┴' => '┬',
             other => other,
         })
         .collect()
@@ -2170,6 +2171,12 @@ impl Chains {
         }
     }
 
+    /// Whether the side parent `side` starts a chain that ends at `parent`.
+    fn returns(&self, side: usize, parent: usize) -> bool {
+        self.end(side)
+            .is_some_and(|end| end.joins && end.row == parent)
+    }
+
     /// The chain a lane ending at `end` joins.
     fn joined(&self, end: Option<End>) -> Option<usize> {
         end.filter(|end| end.joins)
@@ -2245,7 +2252,9 @@ struct Lanes {
     blocks: Vec<std::sync::OnceLock<Vec<Option<Vec<String>>>>>,
 }
 
-/// The row each lane leads to, and its colour, or `None` for a gap.
+/// The row each lane leads to, and its colour, or `None` for a gap. A merge's
+/// lane kept beside another to its first parent leads to the merge's own row
+/// instead, so that at most one lane leads to each row.
 type Lane = Option<(usize, usize)>;
 
 /// The lane assignment before a row.
@@ -2312,6 +2321,33 @@ impl Plan {
         lanes
     }
 
+    /// Whether to keep the lane of the merge at `index` beside the one on its
+    /// left that already leads to its first parent: when a branch it merged
+    /// starts at that parent, so both can end there together.
+    fn keeps_lane(&self, lanes: &[Lane], index: usize, column: usize) -> bool {
+        let Some((&first, sides)) = self.projected[index].split_first() else {
+            return false;
+        };
+        lane_to(lanes, first).is_some_and(|lane| lane < column)
+            && sides
+                .iter()
+                .any(|&side| lane_to(lanes, side).is_none() && self.chains.returns(side, first))
+    }
+
+    /// Whether a branch that the merge at `merge` keeps its lane for is open.
+    fn merged_open(&self, lanes: &[Lane], merge: usize) -> bool {
+        let projected = &self.projected[merge];
+        projected[1..]
+            .iter()
+            .filter(|&&side| self.chains.returns(side, projected[0]))
+            .any(|&side| {
+                lanes
+                    .iter()
+                    .flatten()
+                    .any(|&(to, _)| self.chains.chain(to) == Some(side))
+            })
+    }
+
     fn palette(&self, state: &mut State) -> usize {
         state.palette += 1;
         (state.palette - 1) % PALETTE.len()
@@ -2325,8 +2361,9 @@ impl Plan {
     /// for a later one, and the commit's column passes to the first of its
     /// parents without a lane to its left. That is usually the first parent,
     /// keeping the mainline straight, but when the first parent's lane is to
-    /// the left, a side parent takes the column rather than leave a gap.
-    /// `Chains::place` picks the columns of the other parents.
+    /// the left, a side parent takes the column rather than leave a gap,
+    /// unless `keeps_lane`. `Chains::place` picks the columns of the other
+    /// parents.
     fn step(&self, state: &mut State, index: usize, unicode: bool) -> Option<Row> {
         if !self.visible[index] || self.fixed.contains_key(&index) {
             return None;
@@ -2357,6 +2394,10 @@ impl Plan {
         }
         .unwrap();
         let mut insert = column;
+        if unicode && self.keeps_lane(&next, index, column) {
+            next[column] = Some((index, colour));
+            insert += 1;
+        }
         for &parent in projected {
             let existing = lane_to(&next, parent);
             if unicode && insert == column && existing.is_some_and(|lane| lane > column) {
@@ -2387,9 +2428,22 @@ impl Plan {
                 insert += 1;
             }
         }
+        // Closing a kept lane can end the branch that another one waits for.
+        while let Some(ended) = next.iter().position(|lane| {
+            lane.is_some_and(|(to, _)| to <= index && !self.merged_open(&next, to))
+        }) {
+            next[ended] = None;
+        }
         while next.last() == Some(&None) {
             next.pop();
         }
+        let destination = |to: usize| {
+            if to <= index {
+                self.projected[to][0]
+            } else {
+                to
+            }
+        };
         // The lanes as they were above this row.
         let lanes = std::mem::take(&mut state.lanes);
         let mut edges = Vec::new();
@@ -2404,7 +2458,15 @@ impl Plan {
             };
             let ends: Vec<_> = targets
                 .iter()
-                .filter_map(|&target| lane_to(&next, target))
+                .filter_map(|&target| {
+                    let target = destination(target);
+                    let stays = next.get(from).copied().flatten();
+                    if stays.is_some_and(|(to, _)| destination(to) == target) {
+                        Some(from)
+                    } else {
+                        lane_to(&next, target)
+                    }
+                })
                 .collect();
             for &to in &ends {
                 // Like Git, an edge takes the colour of the lane it leads to.
@@ -2657,7 +2719,8 @@ pub fn unicode_node(node: char) -> char {
 /// Lane starts and ends use rounded elbows. When both lanes continue, the
 /// connection leaves the source at the top of the row and enters the
 /// destination at the bottom: diagonally between adjacent lanes, otherwise
-/// through elbows in the gaps beside them.
+/// through elbows in the gaps beside them. Lanes that end by joining the same
+/// one share a row, meeting at `┴`.
 fn connected_transitions(edges: &[(usize, usize, &str)], width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     route_moves(edges, width, |tracks, step| {
@@ -2667,6 +2730,7 @@ fn connected_transitions(edges: &[(usize, usize, &str)], width: usize) -> Vec<St
             colour,
             continuing,
             occupant,
+            ref joining,
         } = step;
         let size = (width.max(1) * 2)
             .max(to + 2)
@@ -2715,6 +2779,14 @@ fn connected_transitions(edges: &[(usize, usize, &str)], width: usize) -> Vec<St
                     ('─', colour)
                 };
             }
+            for &(lane, colour) in joining {
+                cells[lane] = ('┴', colour);
+                for cell in &mut cells[lane.min(to) + 1..lane.max(to)] {
+                    if cell.0 == '─' {
+                        cell.1 = colour;
+                    }
+                }
+            }
         }
         let used = cells
             .iter()
@@ -2744,6 +2816,8 @@ struct Move<'a> {
     continuing: Option<&'a str>,
     // The colour of a route already passing through `to`.
     occupant: Option<&'a str>,
+    // Lanes in between that also end at `to`, farthest first, and their colours.
+    joining: Vec<(usize, &'a str)>,
 }
 
 impl Move<'_> {
@@ -2807,6 +2881,22 @@ fn route_moves<'a>(
                 let spare = spare.max(tracks.last_key_value().map_or(0, |(&column, _)| column + 2));
                 (from, target, colour, spare)
             });
+        let mut ending: Vec<_> = tracks
+            .iter()
+            .filter(|&(&lane, routes)| {
+                (lane < to) == (from < to)
+                    && lane != to
+                    && routes.iter().all(|&(destination, _)| destination == to)
+            })
+            .map(|(&lane, routes)| (lane, routes[0].1))
+            .collect();
+        ending.sort_by_key(|&(lane, _)| std::cmp::Reverse(lane.abs_diff(to)));
+        let (from, colour, joining) = if ending.iter().any(|&(lane, _)| lane == from) {
+            let (farthest, colour) = ending.remove(0);
+            (farthest, colour, ending)
+        } else {
+            (from, colour, Vec::new())
+        };
         // Each track holds one route per target.
         let continuing = tracks[&from]
             .iter()
@@ -2821,8 +2911,12 @@ fn route_moves<'a>(
                 colour,
                 continuing,
                 occupant,
+                joining: joining.clone(),
             },
         );
+        for (lane, _) in joining {
+            tracks.remove(&lane);
+        }
         if continuing.is_some() {
             let routes = tracks.get_mut(&from).unwrap();
             routes.retain(|&(destination, _)| destination != target);
@@ -2860,6 +2954,18 @@ mod tests {
         commit.parents = parents.iter().map(|p| (*p).into()).collect();
         commit.graph = vec![format!("original graph {hash}")];
         commit
+    }
+
+    /// The Unicode graph as displayed, with each commit's hash beside its node.
+    fn drawn(commits: &[Commit]) -> Vec<String> {
+        let mut folds = LogFolds::default();
+        folds.refresh(commits).unwrap();
+        let mut drawn = Vec::new();
+        for (index, commit) in commits.iter().enumerate() {
+            drawn.extend(plain(&folds.display_graph(index, commit)));
+            drawn.last_mut().unwrap().push_str(&commit.hash);
+        }
+        drawn.iter().map(|row| row.trim_end().to_owned()).collect()
     }
 
     /// Folds whose omitted history comes from `ancestry`, failing when unset.
@@ -4201,6 +4307,7 @@ mod tests {
             (vec![(0, 0, "31"), (2, 2, "32"), (4, 2, "33")], "│ ├─╯ "),
             (vec![(0, 2, "31"), (2, 2, "32"), (4, 4, "33")], "╰─┤ │ "),
             (vec![(0, 0, "31"), (2, 2, "32"), (4, 0, "33")], "├─┼─╯ "),
+            (vec![(0, 0, "31"), (2, 0, "32"), (4, 0, "33")], "├─┴─╯ "),
         ] {
             assert_eq!(plain(&connected_transitions(&edges, 3)), [expected]);
         }
@@ -4333,6 +4440,7 @@ mod tests {
                             match glyph(x) {
                                 '╰' | '├' => todo.push((x + 1, y, 'l')),
                                 '╯' | '┤' => todo.push((x - 1, y, 'r')),
+                                '┴' => todo.extend([(x + 1, y, 'l'), (x - 1, y, 'r')]),
                                 _ => {}
                             }
                             // Lanes are even columns; gap elbows belong to
@@ -4351,7 +4459,7 @@ mod tests {
                             }
                         }
                         'l' => match glyph(x) {
-                            '─' | '┼' => todo.push((x + 1, y, 'l')),
+                            '─' | '┼' | '┴' => todo.push((x + 1, y, 'l')),
                             '╮' if x % 2 == 1 => todo.push((x + 1, y + 1, 'u')),
                             '┤' | '╮' => todo.push((x, y + 1, 'u')),
                             '╯' => {} // Following a join backwards ends at its source.
@@ -4360,7 +4468,7 @@ mod tests {
                             }
                         },
                         'r' => match glyph(x) {
-                            '─' | '┼' => todo.push((x - 1, y, 'r')),
+                            '─' | '┼' | '┴' => todo.push((x - 1, y, 'r')),
                             '╭' if x % 2 == 1 => todo.push((x - 1, y + 1, 'u')),
                             '├' | '╭' => todo.push((x, y + 1, 'u')),
                             '╰' => {} // Following a join backwards ends at its source.
@@ -4488,6 +4596,46 @@ mod tests {
         folds.refresh(&commits).unwrap();
         folds.toggle_merges(&commits).unwrap();
         assert_eq!(graph(&folds)[4], ["|/ / ", "| * "]);
+    }
+
+    #[test]
+    fn unicode_merge_of_a_branch_from_its_first_parent_keeps_its_lane() {
+        let mut commits = vec![
+            commit("feature", &["base"]),
+            commit("merge", &["base", "side2"]),
+            commit("side2", &["side1"]),
+            commit("side1", &["base"]),
+            commit("base", &["root"]),
+            commit("root", &[]),
+        ];
+        assert_eq!(
+            drawn(&commits),
+            [
+                "● feature",
+                "│ ●─╮ merge",
+                "│ │ ● side2",
+                "│ │ ● side1",
+                "├─┴─╯",
+                "● base",
+                "● root",
+            ]
+        );
+        // A lane between them that continues is crossed, not joined.
+        commits.insert(1, commit("other", &["root"]));
+        assert_eq!(
+            drawn(&commits),
+            [
+                "● feature",
+                "│ ● other",
+                "│ │ ●─╮ merge",
+                "│ │ │ ● side2",
+                "│ │ │ ● side1",
+                "├─┼─┴─╯",
+                "● │ base",
+                "├─╯",
+                "● root",
+            ]
+        );
     }
 
     #[test]
