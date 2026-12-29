@@ -26,7 +26,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 ### Fixed
 
 - The Unicode log graph no longer leaves an empty column beside a branch whose
-  oldest commit merges another branch from the same starting commit.
+  oldest commit merges another branch from the same starting commit, or for a
+  merged branch drawn in its merge's own column.
 
 ## 1.9.0 - 2026-12-28
 

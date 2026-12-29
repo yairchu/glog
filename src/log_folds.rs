@@ -2097,6 +2097,8 @@ struct Chains {
     ends: HashMap<usize, End>,
     // Each row's lanes to side parents that no earlier row leads to.
     openings: Vec<Vec<usize>>,
+    // The first row that leads to each row.
+    first_child: Vec<usize>,
 }
 
 /// The row where a lane ends, and whether it joins that row's lane there.
@@ -2113,12 +2115,15 @@ impl Chains {
             of: vec![None; rows],
             ends: HashMap::new(),
             openings: vec![Vec::new(); rows],
+            first_child: vec![usize::MAX; rows],
         };
-        let mut reached = vec![false; rows];
         for start in (0..rows).filter(|&row| shown(row)) {
             for (side, &parent) in projected[start].iter().enumerate() {
-                if parent < rows && !std::mem::replace(&mut reached[parent], true) && side > 0 {
-                    chains.openings[start].push(parent);
+                if parent < rows && chains.first_child[parent] == usize::MAX {
+                    chains.first_child[parent] = start;
+                    if side > 0 {
+                        chains.openings[start].push(parent);
+                    }
                 }
             }
             if chains.of[start].is_some() {
@@ -2239,6 +2244,17 @@ impl Chains {
                 }
                 if self.chain(side) == Some(side) {
                     left.insert(side);
+                }
+                // When the merge's first parent joins a lane on the left, the
+                // merged branch continues in the merge's column.
+                let parents = &projected[opening];
+                let joins = self
+                    .first_child
+                    .get(parents[0])
+                    .is_some_and(|&child| child < opening)
+                    && self.chain(parents[0]).is_some_and(|c| left.contains(&c));
+                if joins && parents[1] == side && !self.returns(side, parents[0]) {
+                    continue;
                 }
                 first.get_or_insert(opening);
                 open.retain(|&end| end > opening);
@@ -4773,6 +4789,40 @@ mod tests {
                 "├─╯ │",
                 "│   ● last",
                 "├───╯",
+                "● base",
+            ]
+        );
+    }
+
+    #[test]
+    fn unicode_lanes_leave_no_gap_for_branches_in_their_merges_column() {
+        let commits = [
+            commit("tip", &["fork"]),
+            commit("merge3", &["merge2", "side3"]),
+            commit("side3", &["base"]),
+            commit("merge2", &["merge1", "side2"]),
+            commit("side2", &["base"]),
+            commit("merge1", &["fork", "side1"]),
+            commit("side1", &["base"]),
+            commit("fork", &["base"]),
+            commit("base", &[]),
+        ];
+        // Only side2 needs the gap beside side3.
+        assert_eq!(
+            drawn(&commits),
+            [
+                "● tip",
+                "│ ●───╮ merge3",
+                "│ │   ● side3",
+                "│ ●─╮ │ merge2",
+                "│ │ ● │ side2",
+                "│ │ ├─╯",
+                "│ ● │ merge1",
+                "│╱│ │",
+                "│ ● │ side1",
+                "│ ├─╯",
+                "● │ fork",
+                "├─╯",
                 "● base",
             ]
         );
