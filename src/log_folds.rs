@@ -1944,7 +1944,9 @@ impl Layout {
             }
         }
         // A folded merge follows its first parent. Other edges pass
-        // through omitted commits to the shown row they lead to.
+        // through omitted commits to the shown row they lead to, except one
+        // above, as `--boundary` can list a commit before a child that leads
+        // to it: a lane never gets there.
         let projected: Vec<Vec<usize>> = (0..commits.len())
             .map(|index| {
                 let mut projected = Vec::new();
@@ -1953,7 +1955,7 @@ impl Layout {
                         continue;
                     }
                     for &row in &leads[parent] {
-                        if !projected.contains(&row) {
+                        if row > index && !projected.contains(&row) {
                             projected.push(row);
                         }
                     }
@@ -2349,8 +2351,7 @@ struct Lanes {
 /// Where a lane leads.
 #[derive(Clone, Copy, PartialEq)]
 enum Target {
-    /// To a row, which at most one lane leads to. It can be above the lane:
-    /// `--boundary` can list a commit before a child that leads to it.
+    /// To a row, which at most one lane leads to.
     Row(usize),
     /// To the first parent of the merge at this row, beside the lane that
     /// already leads there.
@@ -4985,6 +4986,26 @@ mod tests {
                 assert_eq!(rows, folds.display_height(index, commit));
             }
         }
+    }
+
+    #[test]
+    fn unicode_graph_draws_no_line_to_a_commit_already_listed() {
+        let commits = [
+            commit("tip", &["merge", "boundary"]),
+            commit("boundary", &[]),
+            commit("merge", &["main", "omitted"]),
+            commit("main", &[]),
+        ];
+        let ancestry = Ancestry::from([("omitted".into(), vec!["boundary".into()])]);
+        let mut folds = folds_with(Some(ancestry));
+        folds.ascii_graph = false;
+        folds.refresh(&commits).unwrap();
+        folds.settle(&commits);
+        let drawn: Vec<_> = (0..commits.len())
+            .flat_map(|index| plain(&folds.display_graph(index, &commits[index])))
+            .map(|row| row.trim_end().to_owned())
+            .collect();
+        assert_eq!(drawn, ["●─╮", "│ ●", "●", "●"]);
     }
 
     #[test]

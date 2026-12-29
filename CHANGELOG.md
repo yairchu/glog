@@ -36,6 +36,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 - The Unicode log graph no longer leaves an empty column beside a branch whose
   oldest commit merges another branch from the same starting commit, or for a
   merged branch drawn in its merge's own column.
+- The Unicode log graph no longer draws a line that leads nowhere when
+  `--boundary` lists a commit above another that descends from it.
 - Log no longer shows stray graph characters after some subjects when given options
   such as `-p` or `--stat`.
 
