@@ -11,7 +11,7 @@ pub(crate) enum View {
     Stashes,
     Reflog,
     Files,
-    /// Offered only while bisecting, or while it is the active view.
+    /// Offered only while bisecting, or once open.
     Bisect,
     Original,
     /// A command typed at the colon prompt, until Escape closes it.
@@ -142,7 +142,7 @@ impl Session {
             View::Reflog,
             View::Files,
         ];
-        if self.bisecting || self.active == View::Bisect {
+        if self.bisecting || self.active == View::Bisect || self.saved.contains_key(&View::Bisect) {
             options.push(View::Bisect);
         }
         if self.original_label.is_some() {
@@ -1473,6 +1473,21 @@ mod tests {
         }
         assert!(crate::stash::load_app(&["show".into(), "--watch".into()]).is_err());
         assert!(crate::git::load_reflog_app(&["--date".into(), "--watch".into()]).is_err());
+    }
+
+    #[test]
+    fn an_open_bisect_view_stays_in_the_menu_after_the_bisection_ends() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        repository();
+        git(&["commit", "-q", "--allow-empty", "-m", "bad"]);
+        git(&["bisect", "start", "HEAD", "HEAD~"]);
+        let mut app = View::Bisect.load().unwrap();
+        app.views.activate(View::Bisect);
+        git(&["bisect", "reset"]);
+        switch(&mut app, View::Reflog);
+        switch(&mut app, View::Bisect);
+        assert_eq!(app.context, "bisect log");
     }
 
     #[test]
