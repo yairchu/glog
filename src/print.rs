@@ -45,7 +45,7 @@ pub fn no_pager_option(args: &[String]) -> (bool, &[String]) {
 
 /// Split off the color options, which Git would otherwise apply to the output
 /// that glog reads.
-fn color_option(command: Command, args: &[String]) -> Result<(ColorWhen, Vec<String>), String> {
+pub fn color_option(command: Command, args: &[String]) -> Result<(ColorWhen, Vec<String>), String> {
     let mut color = ColorWhen::default();
     let mut rest = Vec::new();
     let mut args = args.iter();

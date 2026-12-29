@@ -343,7 +343,7 @@ fn read_reflog(
             _ if !arg.starts_with('-') && !arg.contains("@{") && reference.is_none() => {
                 reference = Some(arg.clone());
             }
-            _ => return Err(format!("unsupported reflog argument {arg:?}; use glog reflog [--watch] [ref] [--all] [-n COUNT] [--date=STYLE]")),
+            _ => return Err(format!("unsupported reflog argument {arg:?}; use glog reflog [--watch] [ref] [--all] [-n COUNT] [--date=STYLE] [--color=WHEN]")),
         }
     }
     let date = configured_log_date("format-local:%Y-%m-%d %H:%M:%S")?;

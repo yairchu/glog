@@ -9,7 +9,6 @@ use ratatui::{
 use crate::{
     app::App,
     git::{self, Annotation, Collaborators, Commit, CommitKind},
-    print::ColorWhen,
 };
 
 pub(crate) mod pull_requests;
@@ -235,9 +234,6 @@ fn parse_args(args: &[String]) -> Result<(bool, Option<String>), String> {
             date = Some(args.next().ok_or("--date requires a value")?.clone());
         } else if let Some(value) = arg.strip_prefix("--date=") {
             date = Some(value.to_owned());
-        } else if let Some(color) = ColorWhen::from_arg(arg) {
-            // Only matters when printing the list.
-            color?;
         } else {
             return Err(
                 "use glog branch [--watch] [--date=STYLE] [--color=WHEN] (lists local branches)"

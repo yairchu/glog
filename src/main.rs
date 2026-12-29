@@ -272,6 +272,14 @@ fn launch_in(
     } else {
         command.parse_patch_options(&command_args)?
     };
+    // Only matters when printing, which takes it before launching.
+    let command_args = match command {
+        Command::Stash if command_args.first().is_some_and(|arg| arg == "show") => command_args,
+        Command::Branch | Command::Reflog | Command::Stash => {
+            print::color_option(command, &command_args)?.1
+        }
+        _ => command_args,
+    };
     let blame_date = if command.has_literal_operands() {
         None
     } else {
@@ -1040,6 +1048,35 @@ mod tests {
             assert_eq!(reopen_args(&app, target, &args, &[]), args);
             app.mode = other;
             assert_eq!(reopen_args(&app, target, &args, &[]), expected);
+        }
+    }
+
+    #[test]
+    fn lists_that_print_take_color_options_when_opened() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "first\n").unwrap();
+        git(&["add", "file.txt"]);
+        git(&["commit", "-qm", "first"]);
+        std::fs::write("file.txt", "second\n").unwrap();
+        git(&["stash", "-q"]);
+        let open = |command: &[&str], option: &str| {
+            let args: Vec<_> = (command.iter().copied().chain([option]))
+                .map(str::to_owned)
+                .collect();
+            match launch(&args, false, None, &git::Cancel::default())? {
+                Launch::Interactive(mut app) => app.settle(),
+                _ => Ok(()),
+            }
+        };
+        for command in [&["log"][..], &["branch"], &["reflog"], &["stash", "list"]] {
+            assert_eq!(open(command, "--color=never"), Ok(()), "{command:?}");
+        }
+        for command in ["branch", "reflog", "stash"] {
+            let error = open(&[command], "--color=sometimes").unwrap_err();
+            assert!(error.contains("invalid --color value"), "{error}");
         }
     }
 
