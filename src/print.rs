@@ -4,8 +4,9 @@
 use crate::{
     ansi,
     app::{History, Mode},
-    branches, git, launch_in, parse_command, ui, Command, Launch,
+    branches, git, launch_in, parse_command, ui, Command, Launch, OPEN_WHEN_EMPTY,
 };
+use ratatui::text::Line;
 use std::io::{self, IsTerminal, Write};
 
 /// When to color printed output, as Git's `--color` sets it.
@@ -126,10 +127,11 @@ fn shows_changes(arg: &str) -> Option<bool> {
     Some(last != 's')
 }
 
+const UNSUPPORTED: &str =
+    "only log, branch, reflog, and stash lists can be printed; other views need a terminal";
+
 /// Print the view that the arguments name.
 pub fn print(args: &[String]) -> Result<(), String> {
-    const UNSUPPORTED: &str =
-        "only log, branch, reflog, and stash lists can be printed; other views need a terminal";
     let (command, command_args) = parse_command(args);
     // Checked before loading, which can be slow.
     if !matches!(
@@ -146,30 +148,7 @@ pub fn print(args: &[String]) -> Result<(), String> {
         }
     }
     let (color, args) = color_option(command, args)?;
-    let lines = match launch_in(&args, true, false, None, &git::Cancel::default())? {
-        Launch::Print(text) => text.lines().map(|line| line.to_owned().into()).collect(),
-        Launch::Empty(message) => {
-            eprintln!("glog: {message}");
-            return Ok(());
-        }
-        Launch::Interactive(mut app) => {
-            // Such as a stash's patch or a linked file.
-            if app.mode != Mode::Log {
-                return Err(UNSUPPORTED.into());
-            }
-            match app.history {
-                History::Branches => branches::summary(&app),
-                History::Log | History::Reflog | History::Stash => {
-                    app.settle()?;
-                    if let Some(error) = &app.status {
-                        eprintln!("glog: {error}");
-                    }
-                    ui::printed_log(&mut app)
-                }
-                _ => return Err(UNSUPPORTED.into()),
-            }
-        }
-    };
+    let lines = lines(command, args)?;
     let stdout = io::stdout();
     let styled = match color {
         ColorWhen::Auto => stdout.is_terminal(),
@@ -193,9 +172,58 @@ pub fn print(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// The rows of the list that `args`, without color options, name.
+fn lines(command: Command, mut args: Vec<String>) -> Result<Vec<Line<'static>>, String> {
+    if command == Command::Branch {
+        // Rather than Git's own output for a single branch, which has its
+        // format and configured colors.
+        args.insert(0, OPEN_WHEN_EMPTY.into());
+    }
+    let mut app = match launch_in(&args, true, false, None, &git::Cancel::default())? {
+        Launch::Interactive(app) => app,
+        Launch::Empty(message) => {
+            eprintln!("glog: {message}");
+            return Ok(Vec::new());
+        }
+        Launch::Print(_) => unreachable!("only Branches prints Git's output, unless told to open"),
+    };
+    // Such as a stash's patch or a linked file.
+    if app.mode != Mode::Log {
+        return Err(UNSUPPORTED.into());
+    }
+    match app.history {
+        History::Branches => Ok(branches::summary(&app)),
+        History::Log | History::Reflog | History::Stash => {
+            app.settle()?;
+            if let Some(error) = &app.status {
+                eprintln!("glog: {error}");
+            }
+            Ok(ui::printed_log(&mut app))
+        }
+        _ => Err(UNSUPPORTED.into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_single_branch_prints_with_glog_colors() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&["config", "color.ui", "always"]);
+        let lines = lines(Command::Branch, vec!["branch".into()]).unwrap();
+        let [line] = &lines[..] else {
+            panic!("expected one branch, got {lines:?}");
+        };
+        assert!(line.to_string().contains("main"), "{line:?}");
+        assert!(!line.to_string().contains('\u{1b}'), "{line:?}");
+        assert!(line.spans.iter().any(|span| span.style.fg.is_some()));
+    }
 
     #[test]
     fn options_showing_changes_are_found() {
