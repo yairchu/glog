@@ -432,6 +432,7 @@ fn flip(row: &str) -> String {
             '╮' => '╯',
             '╯' => '╮',
             '┴' => '┬',
+            '┬' => '┴',
             other => other,
         })
         .collect()
@@ -4994,6 +4995,12 @@ mod tests {
                 assert_eq!(rows, folds.display_height(index, commit));
             }
         }
+    }
+
+    #[test]
+    fn reversed_octopus_merges_join_the_branches_above_them() {
+        assert_eq!(flip("●─┬─┼─╮"), "●─┴─┼─╯");
+        assert_eq!(flip("├─┴─╯"), "├─┬─╮");
     }
 
     #[test]
