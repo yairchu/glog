@@ -4639,6 +4639,65 @@ mod tests {
     }
 
     #[test]
+    fn unicode_merge_of_another_branch_joins_its_first_parents_lane() {
+        // The merged branch starts below the merge's first parent.
+        let mut commits = vec![
+            commit("feature", &["fork"]),
+            commit("merge", &["fork", "side2"]),
+            commit("side2", &["side1"]),
+            commit("side1", &["root"]),
+            commit("fork", &["root"]),
+            commit("root", &[]),
+        ];
+        assert_eq!(
+            drawn(&commits),
+            [
+                "● feature",
+                "│ ● merge",
+                "│╱│",
+                "│ ● side2",
+                "│ ● side1",
+                "● │ fork",
+                "├─╯",
+                "● root",
+            ]
+        );
+        // As with `-n 4`, the commit where the lanes would meet is not loaded.
+        commits.truncate(4);
+        commits[3].parents = vec!["fork".into()];
+        commits[3].graph = vec!["| * ".into()];
+        assert_eq!(
+            drawn(&commits),
+            ["● feature", "│ ● merge", "│╱│", "│ ● side2", "│ ● side1"]
+        );
+    }
+
+    #[test]
+    fn unicode_lanes_leave_gaps_for_shorter_ones() {
+        let commits = vec![
+            commit("top", &["merge", "long"]),
+            commit("long", &["base"]),
+            commit("merge", &["main", "short"]),
+            commit("short", &["main"]),
+            commit("main", &["base"]),
+            commit("base", &[]),
+        ];
+        assert_eq!(
+            drawn(&commits),
+            [
+                "●───╮ top",
+                "│   ● long",
+                "●─╮ │ merge",
+                "│ ● │ short",
+                "├─╯ │",
+                "●   │ main",
+                "├───╯",
+                "● base",
+            ]
+        );
+    }
+
+    #[test]
     fn unicode_graph_connects_history_omitted_by_git_filters() {
         let commits = vec![
             commit("merge", &["main", "omitted"]),
