@@ -621,7 +621,7 @@ fn log_command(
         "--decorate=short",
         "--color=always",
         "--no-abbrev-commit",
-        "--pretty=format:%x1e%H%x1f%h%x1f%C(auto)%D%C(reset)%x1f%an%x1f%ae%x1f%ad%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1d)%x1f%P%x1f%m%S%x1f%s",
+        "--pretty=format:%x1e%H%x1f%h%x1f%C(auto)%D%C(reset)%x1f%an%x1f%ae%x1f%ad%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1d)%x1f%P%x1f%m%S%x1f%s%x1f",
     ]);
     command.args(
         (user_args.iter().enumerate())
@@ -1878,7 +1878,10 @@ fn parse_log_sources(output: &str) -> Result<(Vec<Commit>, HashSet<String>), Str
                     author_date: fields[5].to_owned(),
                     collaborators: Collaborators::parse(fields[6], fields[4]),
                     parents: fields[7].split_whitespace().map(str::to_owned).collect(),
-                    subject: fields[9].to_owned(),
+                    // With a patch, Git continues the graph after the subject.
+                    subject: (fields[9].rsplit_once(FIELD))
+                        .map_or(fields[9], |(subject, _)| subject)
+                        .to_owned(),
                     graph: std::mem::take(&mut pending_graph),
                     traversal: Traversal::default(),
                     graph_node: crate::ansi::plain(&line[..marker])
@@ -7194,6 +7197,25 @@ pub(crate) mod tests {
         ] {
             assert!(!shows(args), "{args:?}");
         }
+    }
+
+    #[test]
+    fn subjects_leave_out_the_graph_that_git_draws_before_a_patch() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&["checkout", "-qb", "side"]);
+        fs::write("side.txt", "side\n").unwrap();
+        git(&["add", "side.txt"]);
+        git(&["commit", "-qm", "side"]);
+        git(&["checkout", "-q", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "main"]);
+        git(&["merge", "-q", "-m", "merge", "side"]);
+        let commits = load_log(&["-p".into()]).unwrap();
+        let mut subjects: Vec<_> = commits.iter().map(|c| c.subject.as_str()).collect();
+        subjects.sort_unstable();
+        assert_eq!(subjects, ["base", "main", "merge", "side"]);
     }
 
     #[test]
