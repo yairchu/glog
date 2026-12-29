@@ -2186,7 +2186,14 @@ impl Chains {
     /// The column for a new lane from the commit at `row` in `column` to
     /// `parent`. Lanes that will open and end during this one, connected to
     /// lanes on its left, would cross it, so leave gaps for them.
-    fn place(&self, lanes: &[Lane], row: usize, column: usize, parent: usize) -> usize {
+    fn place(
+        &self,
+        projected: &[Vec<usize>],
+        lanes: &[Lane],
+        row: usize,
+        column: usize,
+        parent: usize,
+    ) -> usize {
         let end = self.end(parent);
         let joined = self.joined(end);
         // A lane that joins one further left goes between the two.
@@ -2203,6 +2210,13 @@ impl Chains {
             .collect();
         left.extend(self.chain(row).filter(|_| base == column));
         let last = end.map_or(usize::MAX, |end| end.row);
+        // This lane and the branches merged at its last commit that end with
+        // it, which open on its right.
+        let mut together: HashSet<usize> = self
+            .chain(parent)
+            .filter(|&c| c == parent)
+            .into_iter()
+            .collect();
         let mut open: Vec<usize> = Vec::new();
         let mut gaps = 0;
         let mut first = None;
@@ -2212,6 +2226,13 @@ impl Chains {
                 let Some(side_end) = self.end(side).filter(|end| end.row <= last) else {
                     continue;
                 };
+                if side_end.row == last
+                    && projected[opening].first() == Some(&last)
+                    && self.chain(opening).is_some_and(|c| together.contains(&c))
+                {
+                    together.insert(side);
+                    continue;
+                }
                 let connected = |chain: Option<usize>| chain.is_some_and(|c| left.contains(&c));
                 if !connected(self.chain(opening)) && !connected(self.joined(Some(side_end))) {
                     continue;
@@ -2416,7 +2437,8 @@ impl Plan {
                     let lane = if insert == column {
                         column
                     } else {
-                        self.chains.place(&next, index, column, parent)
+                        self.chains
+                            .place(&self.projected, &next, index, column, parent)
                     };
                     if lane >= next.len() {
                         next.resize(lane + 1, None);
@@ -4691,6 +4713,65 @@ mod tests {
                 "│ ● │ short",
                 "├─╯ │",
                 "●   │ main",
+                "├───╯",
+                "● base",
+            ]
+        );
+    }
+
+    #[test]
+    fn unicode_lanes_leave_no_gap_for_branches_that_end_with_them() {
+        let mut commits = vec![
+            commit("top", &["base", "long"]),
+            commit("long", &["merge"]),
+            commit("merge", &["base", "side"]),
+            commit("side", &["base"]),
+            commit("base", &[]),
+        ];
+        assert_eq!(
+            drawn(&commits),
+            [
+                "●─╮ top",
+                "│ ● long",
+                "│ ●─╮ merge",
+                "│ │ ● side",
+                "├─┴─╯",
+                "● base",
+            ]
+        );
+        // The merged branch can itself end with such a merge.
+        commits[3].parents.push("nested".into());
+        commits.insert(4, commit("nested", &["base"]));
+        assert_eq!(
+            drawn(&commits),
+            [
+                "●─╮ top",
+                "│ ● long",
+                "│ ●─╮ merge",
+                "│ │ ●─╮ side",
+                "│ │ │ ● nested",
+                "├─┴─┴─╯",
+                "● base",
+            ]
+        );
+        // A branch that ends before the lane does still needs its gap.
+        let commits = [
+            commit("top", &["base", "long"]),
+            commit("long", &["merge"]),
+            commit("merge", &["last", "side"]),
+            commit("side", &["base"]),
+            commit("last", &["base"]),
+            commit("base", &[]),
+        ];
+        assert_eq!(
+            drawn(&commits),
+            [
+                "●───╮ top",
+                "│   ● long",
+                "│ ╭─● merge",
+                "│ ● │ side",
+                "├─╯ │",
+                "│   ● last",
                 "├───╯",
                 "● base",
             ]

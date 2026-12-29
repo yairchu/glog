@@ -23,6 +23,11 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   when both start at a commit that another line leads to, instead of in its place.
   They end there together, as in `├─┴─╯`.
 
+### Fixed
+
+- The Unicode log graph no longer leaves an empty column beside a branch whose
+  oldest commit merges another branch from the same starting commit.
+
 ## 1.9.0 - 2026-12-28
 
 ### Added
