@@ -28,6 +28,8 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 - Branches from the same commit that were merged one after another share a column
   in the Unicode log graph, joining the line on their right as in `╰─┤`, instead
   of crossing it.
+- The Unicode log graph opens the new branches of an octopus merge on the merge's
+  own row, as in `●─┬─╮`, instead of on a row each below it.
 
 ### Fixed
 

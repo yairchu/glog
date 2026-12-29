@@ -2386,9 +2386,9 @@ struct Row {
     lanes: Vec<Lane>,
     above: Vec<(usize, usize, usize)>,
     above_width: usize,
-    // Destination column and colour of the fork drawn beside the node, on
+    // Destination columns and colours of the forks drawn beside the node, on
     // either side.
-    opening: Option<(usize, usize)>,
+    openings: Vec<(usize, usize)>,
 }
 
 fn lane_to(lanes: &[Lane], row: usize) -> Option<usize> {
@@ -2616,10 +2616,10 @@ impl Plan {
                 edges.push((2 * from, 2 * to, colour));
             }
         }
-        let opening = if unicode && self.merges[index] && self.trimmed.get(index) != Some(&true) {
-            inline_opening(&mut edges, 2 * column, &lanes)
+        let openings = if unicode && self.merges[index] && self.trimmed.get(index) != Some(&true) {
+            inline_openings(&mut edges, 2 * column, &lanes)
         } else {
-            None
+            Vec::new()
         };
         let width = lanes.len().max(next.len());
         state.lanes = next;
@@ -2630,7 +2630,7 @@ impl Plan {
             lanes,
             above,
             above_width,
-            opening,
+            openings,
         })
     }
 
@@ -2679,45 +2679,53 @@ impl Plan {
         }
         let column = 2 * row.column;
         cells[column] = (node, "");
-        if let Some((to, colour)) = row.opening {
+        // The farthest first, so that nearer ones branch off its line.
+        let mut openings = row.openings.clone();
+        openings.sort_by_key(|&(to, _)| std::cmp::Reverse(to.abs_diff(column)));
+        for (to, colour) in openings {
             let colour = &self.colours[colour];
             cells.resize(cells.len().max(to + 2), (' ', ""));
             for cell in &mut cells[column.min(to) + 1..column.max(to)] {
-                *cell = if cell.0 == '│' {
+                *cell = if matches!(cell.0, '│' | '┼') {
                     ('┼', cell.1)
                 } else {
                     ('─', colour)
                 };
             }
-            cells[to] = (if to > column { '╮' } else { '╭' }, colour);
+            let turn = match cells[to].0 {
+                '─' => '┬',
+                _ if to > column => '╮',
+                _ => '╭',
+            };
+            cells[to] = (turn, colour);
         }
         render_cells(&cells)
     }
 }
 
-/// Move a simple Unicode fork onto its merge node. The next row
-/// receives the new lane vertically, so its route count and text agree.
-fn inline_opening(
+/// Move the forks that open new Unicode lanes onto their merge node. The next
+/// row receives those lanes vertically, so its route count and text agree, and
+/// draws the forks that join existing lanes.
+fn inline_openings(
     edges: &mut [(usize, usize, usize)],
     column: usize,
     lanes: &[Lane],
-) -> Option<(usize, usize)> {
-    let mut moving = edges
+) -> Vec<(usize, usize)> {
+    if !edges
         .iter()
-        .enumerate()
-        .filter(|(_, (from, to, _))| from != to);
-    let (edge, &(from, to, colour)) = moving.next()?;
-    if from != column
-        || moving.next().is_some()
-        || lanes.get(to / 2).is_some_and(Option::is_some)
-        || !edges
-            .iter()
-            .any(|&(from, to, _)| from == column && to == column)
+        .any(|&(from, to, _)| from == column && to == column)
     {
-        return None;
+        return Vec::new();
     }
-    edges[edge].0 = to;
-    Some((to, colour))
+    let mut openings = Vec::new();
+    for (from, to, colour) in edges {
+        let opens = !lanes.get(*to / 2).is_some_and(Option::is_some);
+        if *from == column && opens {
+            *from = *to;
+            openings.push((*to, *colour));
+        }
+    }
+    openings
 }
 
 fn render_cells(cells: &[(char, &str)]) -> String {
@@ -4986,6 +4994,60 @@ mod tests {
                 assert_eq!(rows, folds.display_height(index, commit));
             }
         }
+    }
+
+    #[test]
+    fn unicode_octopus_merges_open_their_branches_beside_the_node() {
+        let commits = [
+            commit("tip", &["octopus", "other"]),
+            commit("octopus", &["main", "side1", "side2", "side3"]),
+            commit("side3", &["base"]),
+            commit("side2", &["base"]),
+            commit("side1", &["base"]),
+            commit("other", &["base"]),
+            commit("main", &["base"]),
+            commit("base", &[]),
+        ];
+        assert_eq!(
+            drawn(&commits),
+            [
+                "●─────╮ tip",
+                "●─┬─┬─┼─╮ octopus",
+                "│ │ │ │ ● side3",
+                "│ │ ● │ │ side2",
+                "│ │ ├─┼─╯",
+                "│ ● │ │ side1",
+                "│ ├─╯ │",
+                "│ │   ● other",
+                "│ ├───╯",
+                "● │ main",
+                "├─╯",
+                "● base",
+            ]
+        );
+        // Joining a line that is already there takes a row below.
+        let commits = [
+            commit("wip", &["topic"]),
+            commit("octopus", &["main", "side", "topic"]),
+            commit("topic", &["base"]),
+            commit("side", &["base"]),
+            commit("main", &["base"]),
+            commit("base", &[]),
+        ];
+        assert_eq!(
+            drawn(&commits),
+            [
+                "● wip",
+                "│ ●─╮ octopus",
+                "│╱│ │",
+                "● │ │ topic",
+                "│ │ ● side",
+                "├─┼─╯",
+                "│ ● main",
+                "├─╯",
+                "● base",
+            ]
+        );
     }
 
     #[test]
