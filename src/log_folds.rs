@@ -211,6 +211,14 @@ impl LogFolds {
         self.folds.marker(self.row(index))
     }
 
+    /// Whether the commit stands for others folded under it.
+    pub fn folded(&self, index: usize) -> bool {
+        matches!(
+            self.folds.fold(self.row(index)),
+            Fold::Folded(_) | Fold::Pending
+        )
+    }
+
     /// Whether `toggle_at` would fold a merge around this commit, as far as
     /// the current layout tells.
     pub fn in_merge(&self, index: usize, commits: &[Commit]) -> bool {
@@ -303,7 +311,6 @@ impl LogFolds {
     }
 
     /// Wait for a background read, as if `poll` ran once it completed.
-    #[cfg(test)]
     pub fn settle(&mut self, commits: &[Commit]) -> Option<Result<(), String>> {
         self.folds.settle(Rows::new(commits))
     }
@@ -947,7 +954,6 @@ impl Folds {
     }
 
     /// Wait for a background read, as if `poll` ran once it completed.
-    #[cfg(test)]
     fn settle(&mut self, commits: Rows<'_>) -> Option<Result<(), String>> {
         let Read::Running(reading) = &mut self.read else {
             return None;

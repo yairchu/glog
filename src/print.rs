@@ -1,7 +1,11 @@
 //! Printing a view as ordinary output instead of opening it, as Git does
 //! when it skips its pager.
 
-use crate::{ansi, branches, exit_on_esc_option, parse_command, Command};
+use crate::{
+    ansi,
+    app::{History, Mode},
+    branches, git, launch_in, parse_command, ui, Command, Launch,
+};
 use std::io::{self, IsTerminal, Write};
 
 /// When to color printed output, as Git's `--color` sets it.
@@ -39,16 +43,67 @@ pub fn no_pager_option(args: &[String]) -> (bool, &[String]) {
     }
 }
 
+/// Split off the color options, which Git would otherwise apply to the output
+/// that glog reads.
+fn color_option(command: Command, args: &[String]) -> Result<(ColorWhen, Vec<String>), String> {
+    let mut color = ColorWhen::default();
+    let mut rest = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if git::is_options_end(arg) {
+            rest.push(arg.clone());
+            rest.extend(args.cloned());
+            break;
+        }
+        if command.git_options().takes_value(arg) {
+            rest.push(arg.clone());
+            rest.extend(args.next().cloned());
+        } else if let Some(when) = ColorWhen::from_arg(arg) {
+            color = when?;
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    Ok((color, rest))
+}
+
 /// Print the view that the arguments name.
 pub fn print(args: &[String]) -> Result<(), String> {
-    let (command, args) = parse_command(args);
+    const UNSUPPORTED: &str =
+        "only log, branch, reflog, and stash lists can be printed; other views need a terminal";
+    let (command, _) = parse_command(args);
     // Checked before loading, which can be slow.
-    if command != Command::Branch {
-        return Err("only glog branch can be printed; other views need a terminal".into());
+    if !matches!(
+        command,
+        Command::Log | Command::Branch | Command::Reflog | Command::Stash
+    ) {
+        return Err(UNSUPPORTED.into());
     }
-    let (_, args) = exit_on_esc_option(command, args);
-    let (_, args) = command.parse_patch_options(&args)?;
-    let (lines, color) = branches::printed(&args)?;
+    let (color, args) = color_option(command, args)?;
+    let lines = match launch_in(&args, true, false, None, &git::Cancel::default())? {
+        Launch::Print(text) => text.lines().map(|line| line.to_owned().into()).collect(),
+        Launch::Empty(message) => {
+            eprintln!("glog: {message}");
+            return Ok(());
+        }
+        Launch::Interactive(mut app) => {
+            // Such as a stash's patch or a linked file.
+            if app.mode != Mode::Log {
+                return Err(UNSUPPORTED.into());
+            }
+            match app.history {
+                History::Branches => branches::summary(&app),
+                History::Log | History::Reflog | History::Stash => {
+                    app.settle()?;
+                    if let Some(error) = &app.status {
+                        eprintln!("glog: {error}");
+                    }
+                    ui::printed_log(&mut app)
+                }
+                _ => return Err(UNSUPPORTED.into()),
+            }
+        }
+    };
     let stdout = io::stdout();
     let styled = match color {
         ColorWhen::Auto => stdout.is_terminal(),

@@ -253,7 +253,6 @@ impl Pending {
         self.result.take()
     }
 
-    #[cfg(test)]
     pub fn settle(mut self, commits: &mut [Commit]) -> Option<Arc<Bases>> {
         self.start();
         let bases = self.read.as_ref().unwrap().receiver.recv().ok();

@@ -723,9 +723,10 @@ fn draw_choice_menu_at(
     (inner, state.offset())
 }
 
-fn fold_label(app: &App, index: usize) -> String {
+/// What a fold hides, with the key for its next step if `hint`.
+fn fold_label(app: &App, index: usize, hint: bool) -> String {
     let mut label = app.log_folds.label(index);
-    if let Some(next) = app.log_folds.next_fold(index) {
+    if let Some(next) = app.log_folds.next_fold(index).filter(|_| hint) {
         let key = app.keys.hint(&[Action::Fold]);
         if !key.is_empty() {
             label.push_str(&format!(" · {key}: {next}"));
@@ -1811,20 +1812,7 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         return;
     }
-    let separator_before = app
-        .commits
-        .iter()
-        .enumerate()
-        .filter(|_| app.history == History::Log)
-        .find(|(i, commit)| {
-            app.log_folds.graph_visible(*i) && commit.kind == crate::git::CommitKind::Revision
-        })
-        .map(|(i, _)| i)
-        .filter(|index| {
-            app.commits[..*index]
-                .iter()
-                .any(|c| c.kind != crate::git::CommitKind::Revision)
-        });
+    let separator_before = log_separator(app);
     let selected_start_row: usize = app
         .commits
         .iter()
@@ -1850,23 +1838,99 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
         app.log_offset = selected_subject_row + 1 - height.max(1);
     }
     let date_column = app.log_date_column();
-    let selection = app.selected;
+    let rows = log_rows(
+        app,
+        date_column,
+        Some(app.selected),
+        app.log_offset,
+        height,
+        area.width as usize,
+    );
+    app.visible_log_rows = rows.owners;
+    for (row, range, link) in rows.links {
+        if let Some(rect) = log_link_rect(&rows.lines[row], row, range, area) {
+            app.visible_log_links.push((rect, link));
+        }
+    }
+    for (row, range, url) in rows.urls {
+        if let Some(rect) = log_link_rect(&rows.lines[row], row, range, area) {
+            app.visible_log_urls.push((rect, url));
+        }
+    }
+    for (row, range, fork) in rows.forks {
+        if let Some(rect) = log_link_rect(&rows.lines[row], row, range, area) {
+            app.visible_log_forks.push((rect, fork));
+        }
+    }
+    frame.render_widget(Paragraph::new(Text::from(rows.lines)), area);
+}
+
+/// Every row of a Log-like list, without its cursor or key hints.
+pub fn printed_log(app: &mut App) -> Vec<Line<'static>> {
+    const SEPARATOR_WIDTH: usize = 40;
+    let date_column = app.log_date_column();
+    log_rows(app, date_column, None, 0, usize::MAX, SEPARATOR_WIDTH).lines
+}
+
+/// The first commit, when it follows the working tree's entries.
+fn log_separator(app: &App) -> Option<usize> {
+    app.commits
+        .iter()
+        .enumerate()
+        .filter(|_| app.history == History::Log)
+        .find(|(i, commit)| {
+            app.log_folds.graph_visible(*i) && commit.kind == crate::git::CommitKind::Revision
+        })
+        .map(|(i, _)| i)
+        .filter(|index| {
+            app.commits[..*index]
+                .iter()
+                .any(|c| c.kind != crate::git::CommitKind::Revision)
+        })
+}
+
+/// Drawn rows of a Log-like list. Links are given by their line and the
+/// bytes they span.
+struct LogRows {
+    lines: Vec<Line<'static>>,
+    /// The commit each line belongs to.
+    owners: Vec<Option<usize>>,
+    links: Vec<(usize, std::ops::Range<usize>, crate::app::LogLink)>,
+    urls: Vec<(usize, std::ops::Range<usize>, String)>,
+    forks: Vec<(usize, std::ops::Range<usize>, crate::git::Fork)>,
+}
+
+/// Up to `height` rows from `offset`. Without a `selection` they are for
+/// printing, leaving out what only helps when browsing.
+fn log_rows(
+    app: &App,
+    date_column: Option<crate::log_format::DateColumn>,
+    selection: Option<usize>,
+    offset: usize,
+    height: usize,
+    width: usize,
+) -> LogRows {
+    let separator_before = log_separator(app);
     let fixups = &app.fixups;
     let fixup = |index: usize| fixups.get(index).copied().flatten();
     let label =
         |index: usize| fixup(index).map(|target| target.label(&app.commits[index], &app.commits));
     let related = |index: usize| {
-        fixup(selection) == Some(crate::fixups::Target::Commit(index))
-            || fixup(index) == Some(crate::fixups::Target::Commit(selection))
+        selection.is_some_and(|selection| {
+            fixup(selection) == Some(crate::fixups::Target::Commit(index))
+                || fixup(index) == Some(crate::fixups::Target::Commit(selection))
+        })
     };
     let mut log_links = Vec::new();
     let mut log_urls = Vec::new();
     let mut log_forks = Vec::new();
     let mut lines = Vec::new();
+    let mut owners = Vec::new();
     let show_hash = app.log_format.shows(crate::log_format::Field::Hash);
     let hash_style = |index: usize| {
         if app.history == History::Reflog
-            && app.commits[index].hash == app.commits[app.selected].hash
+            && selection
+                .is_some_and(|selection| app.commits[index].hash == app.commits[selection].hash)
         {
             Style::default()
                 .fg(Color::Magenta)
@@ -1902,23 +1966,23 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
             continue;
         }
         if separator_before == Some(index) {
-            if graph_row >= app.log_offset {
+            if graph_row >= offset {
                 if lines.len() >= height {
                     break;
                 }
                 let label = " committed history ";
-                let suffix = "─".repeat((area.width as usize).saturating_sub(label.len() + 2));
+                let suffix = "─".repeat(width.saturating_sub(label.len() + 2));
                 lines.push(
                     ratatui::text::Line::from(format!("──{label}{suffix}"))
                         .style(Style::default().fg(Color::DarkGray)),
                 );
-                app.visible_log_rows.push(None);
+                owners.push(None);
             }
             graph_row += 1;
         }
         // Rows above the screen are counted without drawing them.
         let rows = app.log_folds.display_height(index, commit);
-        if graph_row + rows <= app.log_offset {
+        if graph_row + rows <= offset {
             graph_row += rows;
             continue;
         }
@@ -1933,7 +1997,7 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
         };
         let graph_rows = app.log_folds.display_graph(index, commit);
         for (part, graph) in graph_rows.iter().enumerate() {
-            if graph_row < app.log_offset {
+            if graph_row < offset {
                 graph_row += 1;
                 continue;
             }
@@ -1952,17 +2016,19 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
             if commit_row {
                 let deferred =
                     date_column.is_some() && commit.kind == crate::git::CommitKind::Revision;
+                // Printed rows only mark what a fold hides.
                 let marker = app
                     .log_folds
                     .marker(index)
-                    .filter(|_| app.history != History::Bisect);
+                    .filter(|_| app.history != History::Bisect)
+                    .filter(|_| selection.is_some() || app.log_folds.folded(index));
                 // Reflog keeps its own nodes. Its fold control follows the
                 // hash in aligned columns, otherwise it leads the row.
                 let reflog = commit.reflog().is_some();
                 let reflog_marker = marker.filter(|_| reflog);
                 let hash_marker = reflog_marker.filter(|_| deferred && show_hash);
                 if let Some(node) = commit.branch() {
-                    line = node.style_graph(line, commit.graph_node, index == app.selected);
+                    line = node.style_graph(line, commit.graph_node, Some(index) == selection);
                 } else if reflog && !(deferred && show_hash) {
                     // Every row reserves the control's slot to keep text aligned.
                     line.spans.push(Span::styled(
@@ -1993,7 +2059,7 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
                         None,
                         hash_style(index),
                         label(index).as_ref(),
-                        index == selection,
+                        Some(index) == selection,
                     );
                     log_links.extend(placed_links(row.links, index, lines.len(), start));
                     log_forks.extend(row.forks.into_iter().map(|(range, fork)| {
@@ -2005,7 +2071,7 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
                     line.spans.extend(row.spans);
                     stand_ins = row.stand_ins.shifted(start);
                     line.spans.push(Span::styled(
-                        fold_label(app, index),
+                        fold_label(app, index, selection.is_some()),
                         Style::default().fg(Color::Yellow),
                     ));
                 }
@@ -2014,13 +2080,13 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
                 let current = app.search_match == Some((Mode::Log, index));
                 line = stand_ins.highlight(line, query, current);
             }
-            if owner == Some(app.selected) {
+            if owner.is_some() && owner == selection {
                 line.style = Style::default()
                     .bg(dark_gray_background())
                     .add_modifier(Modifier::BOLD);
             }
             lines.push(line);
-            app.visible_log_rows.push(owner);
+            owners.push(owner);
             graph_row += 1;
         }
     }
@@ -2060,7 +2126,7 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
                 Some(&columns),
                 hash_style(index),
                 label(index).as_ref(),
-                index == selection,
+                Some(index) == selection,
             );
             log_links.extend(placed_links(metadata.links, index, row, start));
             log_forks.extend(
@@ -2071,7 +2137,7 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
             );
             line.spans.extend(metadata.spans);
             line.spans.push(Span::styled(
-                fold_label(app, index),
+                fold_label(app, index, selection.is_some()),
                 Style::default().fg(Color::Yellow),
             ));
             if let Some(query) = &app.search {
@@ -2081,22 +2147,13 @@ fn draw_log(frame: &mut Frame, app: &mut App, area: Rect) {
             }
         }
     }
-    for (row, range, link) in log_links {
-        if let Some(rect) = log_link_rect(&lines[row], row, range, area) {
-            app.visible_log_links.push((rect, link));
-        }
+    LogRows {
+        lines,
+        owners,
+        links: log_links,
+        urls: log_urls,
+        forks: log_forks,
     }
-    for (row, range, url) in log_urls {
-        if let Some(rect) = log_link_rect(&lines[row], row, range, area) {
-            app.visible_log_urls.push((rect, url));
-        }
-    }
-    for (row, range, fork) in log_forks {
-        if let Some(rect) = log_link_rect(&lines[row], row, range, area) {
-            app.visible_log_forks.push((rect, fork));
-        }
-    }
-    frame.render_widget(Paragraph::new(Text::from(lines)), area);
 }
 
 fn log_link_rect(

@@ -82,7 +82,7 @@ Common options:
   --exit-on-esc   Quit when Escape has nowhere to go back
                   Place immediately after the command or topic
   --no-pager      Print to the terminal instead of opening the TUI
-                  Place before the command; only branch supports it
+                  Place before the command; log, branch, reflog, and stash support it
   --watch         Refresh automatically (W toggles)
   --date=STYLE    Format dates using Git (e.g. short, relative, iso)
   -h, --help      Print help
@@ -510,14 +510,14 @@ fn page(command: Command, topic: Option<&str>) -> Page {
             options: &[LOG_OPTIONS, DATE, WATCH, UNIFIED],
             patch_options: true,
             operands: Operands { pattern: false, kinds: &[Kind::Revision, Kind::Path], pathspecs: true },
-            sections: &[("History", LOG), ("Graph", GRAPH)],
+            sections: &[("History", LOG), ("Graph", GRAPH), ("Printing", PRINT)],
         },
         (Branch, _) => Page {
             usage: "glog branch [--watch] [--date=STYLE]",
             options: &[WATCH, DATE],
             patch_options: false,
             operands: NO_OPERANDS,
-            sections: &[("Branches", BRANCH), ("Printing", BRANCH_PRINT), ("Comparing series", BRANCH_RANGE_DIFF)],
+            sections: &[("Branches", BRANCH), ("Printing", PRINT), ("Comparing series", BRANCH_RANGE_DIFF)],
         },
         (Bisect, _) => Page {
             usage: "glog bisect log [--watch] [--date=STYLE]",
@@ -531,7 +531,7 @@ fn page(command: Command, topic: Option<&str>) -> Page {
             options: &[WATCH, DATE, &[Opt { usage: "--all", text: "Show updates across all refs" }, Opt { usage: "-n COUNT", text: "Limit the number of entries" }]],
             patch_options: false,
             operands: Operands { pattern: false, kinds: &[Kind::Revision], pathspecs: false },
-            sections: &[("Ref updates", REFLOG)],
+            sections: &[("Ref updates", REFLOG), ("Printing", PRINT)],
         },
         (Blame, _) => Page {
             usage: "glog blame [-L LINE] [--date=STYLE] [revision] [--] file",
@@ -552,14 +552,14 @@ fn page(command: Command, topic: Option<&str>) -> Page {
             options: &[WATCH, DATE, &[Opt { usage: "-n COUNT", text: "Limit the number of stashes" }]],
             patch_options: false,
             operands: NO_OPERANDS,
-            sections: &[("Saved work", STASH_LIST)],
+            sections: &[("Saved work", STASH_LIST), ("Printing", PRINT)],
         },
         (Stash, _) => Page {
             usage: "glog stash [list [--watch] [-n COUNT] [--date=STYLE]]\n       glog stash show [--stat] [stash]",
             options: &[WATCH, DATE, &[Opt { usage: "-n COUNT", text: "Limit the number of stashes (stash list)" }]],
             patch_options: false,
             operands: NO_OPERANDS,
-            sections: &[("Saved work", STASH_LIST), ("Saved changes", STASH_SHOW)],
+            sections: &[("Saved work", STASH_LIST), ("Printing", PRINT), ("Saved changes", STASH_SHOW)],
         },
         (Show, _) => Page {
             usage: "glog show [--stat] [commit] [-- pathspec...]\n       glog show REV:path",
@@ -798,10 +798,10 @@ them all, for an overview. Shift-Left/Right moves between commits.
 Scroll with the mouse wheel or paging keys; / and ? search.
 Git's other options work too.";
 
-const BRANCH_PRINT: &str = "\
-Use glog --no-pager branch, or redirect or pipe the output, to print the graph
-instead of opening it. Colors are for terminals unless --color=WHEN says
-otherwise (always, auto, or never).";
+const PRINT: &str = "\
+Use glog --no-pager before the command, or redirect or pipe the output, to print
+the list instead of opening it. Folded entries stay folded. Colors
+are for terminals unless --color=WHEN says otherwise (always, auto, or never).";
 const BRANCH_RANGE_DIFF: &str =
     "In Branches, r or the Range-diff button compares the selected branch with the
 remote branch git push sends it to, using its remote-tracking ref.

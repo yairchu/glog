@@ -80,6 +80,14 @@ glog --since="2 weeks ago"
 glog main -- src/
 ```
 
+Log, Branches, Reflog, and Stashes print as plain text when piped or redirected,
+as in `glog -n 20 > log.txt`. Use `glog --no-pager` to print them in the terminal:
+
+```bash
+glog --no-pager -n 20
+glog --no-pager branch
+```
+
 Press `V` to switch between Status and Log, Branches, Stashes, Reflog, and
 Files. Each view keeps your place, so you can check branches and return to your
 review.
@@ -95,9 +103,6 @@ ancestor; Backspace or Escape returns to the graph.
 Use `glog branch --watch`, or press `W` in the picker, to refresh it as you
 clean up branches in another terminal. `W` toggles watching off again.
 After quitting, the full branch graph stays in the terminal so you can copy branch names.
-
-Use `glog --no-pager branch` to print the graph without opening it, or pipe it,
-as in `glog branch | grep feature`.
 
 With GitHub CLI (`gh`) authenticated, PR badges show each branch's PR number and
 state. Click a badge or press `e` to open its PR on GitHub.

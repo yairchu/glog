@@ -14,8 +14,9 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   or splitting a commit, and when a `git am` patch is empty. It also shows the
   tag or branch a detached HEAD was checked out from, how much of a sparse
   checkout is present, and, with `status.showStash`, the number of stashes.
-- Print the branch graph without opening it, with `glog --no-pager branch` or by
-  piping or redirecting `glog branch`. `--color=always` keeps colors in a pipe.
+- Print Log, Branches, Reflog, and Stashes without opening them, with
+  `glog --no-pager` or by piping or redirecting the output, as in
+  `glog -n 20 | cat`. `--color=always` keeps colors in a pipe.
 
 ### Changed
 

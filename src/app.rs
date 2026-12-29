@@ -1959,7 +1959,6 @@ impl App {
     }
 
     /// Wait for omitted history, as if `poll_log` ran once it was read.
-    #[cfg(test)]
     pub fn settle_log(&mut self) {
         if let Some(pending) = self.pending_interchanges.take() {
             self.interchanges = pending.settle(&mut self.commits);
@@ -1980,6 +1979,16 @@ impl App {
         if self.mode == Mode::Log {
             self.ensure_log_selection();
         }
+    }
+
+    /// Wait for everything still loading in the background.
+    pub fn settle(&mut self) -> Result<(), String> {
+        while let Some(pending) = &self.pending_reflog {
+            let (snapshot, update) = pending.result.recv().map_err(|_| "reflog reader stopped")?;
+            self.apply_reflog(snapshot, update)?;
+        }
+        self.settle_log();
+        Ok(())
     }
 
     pub fn toggle_watch(&mut self) {
