@@ -308,8 +308,8 @@ struct Cache {
     /// The last operations described, with the detached HEAD they were
     /// and changes they were described for.
     described: Option<(Operations, Option<String>, Changes, State)>,
-    /// The detached HEAD's origin, with the commit and reflog it was read for.
-    origin: Option<(String, [Stamp; 2], Option<Origin>)>,
+    /// HEAD's last checkout, with the reflog it was read from.
+    checked_out: Option<([Stamp; 2], Option<CheckedOut>)>,
     /// The sparse checkout, with the index it was read for.
     sparse: Option<(Stamp, Option<Sparse>)>,
 }
@@ -376,14 +376,15 @@ impl Reader {
             .and_then(|head| {
                 let log =
                     ["logs/HEAD", "reftable/tables.list"].map(|name| stamp(&directory.join(name)));
-                match &cache.origin {
-                    Some((at, read, origin)) if at == head && *read == log => origin.clone(),
+                let checked_out = match &cache.checked_out {
+                    Some((read, checked_out)) if *read == log => checked_out.clone(),
                     _ => {
-                        let origin = read_origin(&self.root, head);
-                        cache.origin = Some((head.to_owned(), log, origin.clone()));
-                        origin
+                        let checked_out = read_checked_out(&self.root);
+                        cache.checked_out = Some((log, checked_out.clone()));
+                        checked_out
                     }
-                }
+                };
+                Some(checked_out?.origin(&self.root, head))
             });
         // Enabling or disabling a sparse checkout rewrites the index.
         let index = stamp(&directory.join("index"));
@@ -470,9 +471,17 @@ fn output(root: &Path, args: &[&str]) -> Option<String> {
     (output.status.success()).then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// What the reflog says the detached `head` was checked out from, as
-/// `git status` reads it.
-fn read_origin(root: &Path, head: &str) -> Option<Origin> {
+/// A checkout as the reflog recorded it.
+#[derive(Clone)]
+struct CheckedOut {
+    hash: String,
+    short: String,
+    /// The revision given to Git.
+    target: String,
+}
+
+/// HEAD's last checkout, which `git status` tells a detached HEAD's origin by.
+fn read_checked_out(root: &Path) -> Option<CheckedOut> {
     let entry = output(
         root,
         &[
@@ -481,6 +490,8 @@ fn read_origin(root: &Path, head: &str) -> Option<Origin> {
             "--max-count=1",
             "--no-show-signature",
             "--no-color",
+            // Rather than what grep.patternType configures.
+            "--basic-regexp",
             "--grep-reflog=^checkout: moving from ",
             "--format=%H %h %gs",
             "HEAD",
@@ -490,25 +501,37 @@ fn read_origin(root: &Path, head: &str) -> Option<Origin> {
     let mut fields = entry.trim_end().splitn(3, ' ');
     let (hash, short, message) = (fields.next()?, fields.next()?, fields.next()?);
     let (_, target) = message.split_once(" to ")?;
-    // HEAD is relative to when it was checked out.
-    let name = Some(target)
-        .filter(|target| *target != "HEAD" && !target.starts_with('-'))
-        .and_then(|target| output(root, &["rev-parse", "--symbolic-full-name", target]))
-        .and_then(|name| {
-            let name = name.trim_end();
-            let commit = format!("{name}^{{commit}}");
-            // The name may since have moved to another commit.
-            let at = output(root, &["rev-parse", "--verify", "--quiet", &commit])?;
-            let short = ["refs/tags/", "refs/remotes/", "refs/heads/"]
-                .iter()
-                .find_map(|prefix| name.strip_prefix(prefix))?;
-            (at.trim_end() == hash).then(|| short.to_owned())
-        });
-    Some(Origin {
-        named: name.is_some(),
-        name: name.unwrap_or_else(|| short.to_owned()),
-        moved: hash != head,
+    Some(CheckedOut {
+        hash: hash.to_owned(),
+        short: short.to_owned(),
+        target: target.to_owned(),
     })
+}
+
+impl CheckedOut {
+    /// What the detached `head` was checked out from. Refs can move without
+    /// changing HEAD or its reflog, so this looks the name up each time.
+    fn origin(self, root: &Path, head: &str) -> Origin {
+        // HEAD is relative to when it was checked out.
+        let name = Some(self.target.as_str())
+            .filter(|target| *target != "HEAD" && !target.starts_with('-'))
+            .and_then(|target| output(root, &["rev-parse", "--symbolic-full-name", target]))
+            .and_then(|name| {
+                let name = name.trim_end();
+                let commit = format!("{name}^{{commit}}");
+                // The name may since have moved to another commit.
+                let at = output(root, &["rev-parse", "--verify", "--quiet", &commit])?;
+                let short = ["refs/tags/", "refs/remotes/", "refs/heads/"]
+                    .iter()
+                    .find_map(|prefix| name.strip_prefix(prefix))?;
+                (at.trim_end() == self.hash).then(|| short.to_owned())
+            });
+        Origin {
+            named: name.is_some(),
+            name: name.unwrap_or(self.short),
+            moved: self.hash != head,
+        }
+    }
 }
 
 /// How much of a sparse checkout is present, counted as `git status` does.
@@ -985,6 +1008,24 @@ mod tests {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{stdout}");
         assert!(stdout.contains("1 passed"), "{stdout}");
+    }
+
+    #[test]
+    fn origin_follows_its_ref_and_ignores_the_configured_pattern_type() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["config", "grep.patternType", "fixed"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&["branch", "topic"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+        git(&["checkout", "-q", "--detach", "topic"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let reader = Reader::new(directory.path().to_owned());
+        let origin = || reader.checkout(Some(&head)).origin.unwrap();
+        assert_eq!(origin().name, "topic");
+        git(&["branch", "-qf", "topic", "main"]);
+        assert!(!origin().named);
     }
 
     // Windows file names cannot contain newlines.
