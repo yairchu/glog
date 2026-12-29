@@ -759,7 +759,6 @@ fn wrapped_blame(app: &App) -> bool {
     blame(app) && app.blame_wrap.enabled
 }
 
-/// Navigation shared by history, patches, and the range-diff text pager.
 /// Move a menu's selection up or down, wrapping around its ends.
 fn step_menu(selected: &mut usize, entries: usize, action: Action) {
     let last = entries - 1;
@@ -770,6 +769,7 @@ fn step_menu(selected: &mut usize, entries: usize, action: Action) {
     };
 }
 
+/// Navigation shared by history, patches, and the range-diff text pager.
 fn pager_action(action: Action, app: &mut App) {
     match action {
         Action::Up => app.move_by(-1, 1),
