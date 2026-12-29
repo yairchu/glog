@@ -19,6 +19,15 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 - `↑` at the top of a menu goes to its last entry, and `↓` at the bottom to the
   first.
+- The Unicode log graph draws a merged branch beside the line it was merged into
+  when both start at a commit that another line leads to, instead of in its place.
+  They end there together, as in `├─┴─╯`.
+
+### Fixed
+
+- The Unicode log graph no longer leaves an empty column beside a branch whose
+  oldest commit merges another branch from the same starting commit, or for a
+  merged branch drawn in its merge's own column.
 
 ## 1.9.0 - 2026-12-28
 

@@ -253,7 +253,7 @@ pub(crate) fn diverged(
         .filter(|(tip, branch)| *tip == hash || refnames.contains(&branch.refname().as_str()))
         .filter(|(tip, branch)| {
             branch.counterpart.as_ref().is_some_and(|remote| {
-                let base = super::merge_base(&[], &[tip, &remote.hash], repository);
+                let base = super::merge_base(&[], &[*tip, &remote.hash], repository);
                 base.is_some_and(|base| base != **tip && base != remote.hash)
             })
         })
