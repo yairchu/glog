@@ -68,9 +68,11 @@ fn color_option(command: Command, args: &[String]) -> Result<(ColorWhen, Vec<Str
 }
 
 /// The option asking Git to show changes with each commit, if any. As in Git,
-/// a later `--no-patch` cancels it.
+/// a later `--no-patch` cancels it, and one anywhere cancels `--diff-merges`.
 fn changes_option(command: Command, args: &[String]) -> Option<&str> {
     let mut found = None;
+    let mut merges = None;
+    let mut no_patch = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if git::is_options_end(arg) {
@@ -78,14 +80,27 @@ fn changes_option(command: Command, args: &[String]) -> Option<&str> {
         }
         match shows_changes(arg) {
             Some(true) => found = Some(arg.as_str()),
-            Some(false) => found = None,
+            Some(false) => {
+                found = None;
+                no_patch = true;
+            }
             None => {}
         }
-        if command.git_options().takes_value(arg) {
-            args.next();
+        let value = if command.git_options().takes_value(arg) {
+            args.next().map(String::as_str)
+        } else {
+            None
+        };
+        let format = match arg.as_str() {
+            "--diff-merges" => value,
+            "--no-diff-merges" => Some("off"),
+            _ => arg.strip_prefix("--diff-merges="),
+        };
+        if let Some(format) = format {
+            merges = (!matches!(format, "off" | "none")).then_some(arg.as_str());
         }
     }
-    found
+    found.or(merges.filter(|_| !no_patch))
 }
 
 /// Whether `arg` turns showing changes on or off, if it does either.
@@ -196,10 +211,16 @@ mod tests {
             "-c",
             "--stat=80",
             "--name-only",
+            "--diff-merges=on",
         ] {
             assert_eq!(option(&["-n", "2", arg]).as_deref(), Some(arg));
         }
         assert_eq!(option(&["-L", "1,2:f"]).as_deref(), Some("-L"));
+        assert_eq!(
+            option(&["--diff-merges", "on"]).as_deref(),
+            Some("--diff-merges")
+        );
+        assert_eq!(option(&["-p", "--diff-merges=off"]).as_deref(), Some("-p"));
         for args in [
             &["-n", "2", "main"][..],
             &["--grep", "-p"],
@@ -207,6 +228,10 @@ mod tests {
             &["-Sup"],
             &["-L1,2:f", "-s"],
             &["-p", "--no-patch"],
+            &["--diff-merges=off"],
+            &["--diff-merges", "none"],
+            &["--diff-merges=on", "--no-diff-merges"],
+            &["-s", "--diff-merges=on"],
             &["--", "-p"],
         ] {
             assert_eq!(option(args), None, "{args:?}");
