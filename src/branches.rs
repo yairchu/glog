@@ -117,12 +117,9 @@ pub fn load(args: &[String], open_when_empty: bool, color: ColorWhen) -> Result<
         // Match Git's own empty/unborn and single-current-branch output.
         return git_list(color).map(Launch::Print);
     }
-    Ok(Launch::Interactive(Box::new(picker(
-        rows(tips, date)?,
-        watch,
-        source,
-        snapshot,
-    ))))
+    let mut app = picker(rows(tips, date)?, watch, source, snapshot);
+    app.branch_color = color;
+    Ok(Launch::Interactive(Box::new(app)))
 }
 
 /// Git's own list, which shows a detached HEAD even without any branches.

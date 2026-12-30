@@ -36,6 +36,14 @@ impl ColorWhen {
         })
     }
 
+    /// This setting, or `fallback` if there is none.
+    pub fn or(self, fallback: Self) -> Self {
+        match self {
+            Self::Unspecified => fallback,
+            set => set,
+        }
+    }
+
     /// Whether to color what `command` prints on a terminal. As in Git, an
     /// explicit setting overrides the configured one.
     pub fn colors_terminal(self, command: Command) -> bool {
@@ -222,6 +230,19 @@ pub fn print(args: &[String], color: ColorWhen) -> Result<(), String> {
     }
     let (color, args) = color_option(command, args, color)?;
     let lines = lines(command, args, true)?;
+    match write_lines(command, color, lines) {
+        // The reader, such as head, has what it needs.
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        written => written.map_err(|error| format!("could not write output: {error}")),
+    }
+}
+
+/// Write the rows of `command` to the standard output, colored as `color` says.
+pub fn write_lines(
+    command: Command,
+    color: ColorWhen,
+    lines: Vec<Line<'static>>,
+) -> io::Result<()> {
     let stdout = io::stdout();
     let styled = match color {
         ColorWhen::Unspecified | ColorWhen::Auto => {
@@ -235,16 +256,12 @@ pub fn print(args: &[String], color: ColorWhen) -> Result<(), String> {
         ColorWhen::Never => false,
     };
     let mut output = io::BufWriter::new(stdout.lock());
-    let written = if styled {
-        ansi::write_lines(&mut output, lines)
+    if styled {
+        ansi::write_lines(&mut output, lines)?;
     } else {
-        ansi::write_plain_lines(&mut output, lines)
-    };
-    match written.and_then(|()| output.flush()) {
-        // The reader, such as head, has what it needs.
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        written => written.map_err(|error| format!("could not write output: {error}")),
+        ansi::write_plain_lines(&mut output, lines)?;
     }
+    output.flush()
 }
 
 /// The rows of the list that `args`, without color options, name. `startup`

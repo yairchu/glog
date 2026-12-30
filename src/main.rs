@@ -90,7 +90,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    let args = &with_log_color(args, color);
+    let args = &with_leading_color(args, color);
     let mut app = match launch_or_fall_back(args, color, true, &git::Cancel::default()) {
         Ok(Launch::Interactive(app)) => app,
         Ok(Launch::Print(text)) => {
@@ -135,7 +135,11 @@ fn main() -> ExitCode {
     let result = result.and_then(|message| {
         restored?;
         if let Some(picker) = app.branch_picker() {
-            ansi::write_lines(io::stdout().lock(), branches::summary(picker))?;
+            print::write_lines(
+                Command::Branch,
+                picker.branch_color.or(color),
+                branches::summary(picker),
+            )?;
         }
         Ok(message)
     });
@@ -237,11 +241,12 @@ fn launch(
     )
 }
 
-/// Pass a color option from before the command on to Git for Log, which keeps
-/// it when refreshing and restarting. It goes first, so that one after the
-/// command overrides it. Automatic color is what Log does on a terminal anyway,
-/// but Git would turn it off, as it writes to a pipe.
-fn with_log_color(args: &[String], color: print::ColorWhen) -> Vec<String> {
+/// Move a color option from before the command into the arguments of Log, which
+/// passes it to Git, and of Branches, so that they keep it when restarting. It
+/// goes first, so that one after the command overrides it. Automatic color is
+/// what Log does on a terminal anyway, but Git would turn it off, as it writes
+/// to a pipe.
+fn with_leading_color(args: &[String], color: print::ColorWhen) -> Vec<String> {
     let mut args = args.to_vec();
     let option = match color {
         print::ColorWhen::Unspecified | print::ColorWhen::Auto => return args,
@@ -249,7 +254,7 @@ fn with_log_color(args: &[String], color: print::ColorWhen) -> Vec<String> {
         print::ColorWhen::Never => "--color=never",
     };
     let (command, rest) = parse_command(&args);
-    if command == Command::Log && github_link_args(&args).is_none() {
+    if matches!(command, Command::Log | Command::Branch) && github_link_args(&args).is_none() {
         args.insert(args.len() - rest.len(), option.to_owned());
     }
     args
@@ -1401,7 +1406,7 @@ mod tests {
     }
 
     #[test]
-    fn color_before_the_command_reaches_log() {
+    fn color_before_the_command_reaches_log_and_branches() {
         for (args, expected) in [
             (&["--color=never", "-n2"][..], &["--color=never", "-n2"][..]),
             (
@@ -1410,7 +1415,8 @@ mod tests {
             ),
             (&["--color=never"], &["--color=never"]),
             (&["--color=auto", "log"], &["log"]),
-            (&["--color=never", "branch"], &["branch"]),
+            (&["--color=never", "branch"], &["branch", "--color=never"]),
+            (&["--color=never", "reflog"], &["reflog"]),
             (
                 &["--color=never", "https://github.com/yairchu/glog/pull/13"],
                 &["https://github.com/yairchu/glog/pull/13"],
@@ -1418,7 +1424,7 @@ mod tests {
         ] {
             let args: Vec<_> = args.iter().map(|&arg| arg.to_owned()).collect();
             let leading = print::leading_options(&args).unwrap();
-            assert_eq!(with_log_color(leading.args, leading.color), expected);
+            assert_eq!(with_leading_color(leading.args, leading.color), expected);
         }
     }
 
@@ -1447,6 +1453,24 @@ mod tests {
             };
             assert_eq!(text, "* main\n", "{args:?}");
         }
+    }
+
+    #[test]
+    fn opened_branches_keep_their_color_option() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&["branch", "other"]);
+
+        let args = ["branch", "--color=never"].map(str::to_owned);
+        let Ok(Launch::Interactive(app)) = launch(&args, false, None, &git::Cancel::default())
+        else {
+            panic!("{args:?} did not open");
+        };
+        let picker = app.branch_picker().unwrap();
+        assert_eq!(picker.branch_color, print::ColorWhen::Never);
     }
 
     #[test]
