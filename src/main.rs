@@ -1460,7 +1460,8 @@ mod tests {
         assert_eq!(branch_text(&["branch"]), "* main\n");
         let text = branch_text(&["--color=never", "branch", "--color=auto"]);
         assert_eq!(ansi::plain(&text), "* main\n");
-        assert!(text.contains("\x1b[32m"), "{text:?}");
+        let colored = print::ColorWhen::Auto.colors_terminal(Command::Branch);
+        assert_eq!(text.contains("\x1b[32m"), colored, "{text:?}");
     }
 
     #[test]

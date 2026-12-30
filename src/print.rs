@@ -35,6 +35,30 @@ impl ColorWhen {
             },
         })
     }
+
+    /// Whether to color what `command` prints on a terminal. As in Git, an
+    /// explicit setting overrides the configured one.
+    pub fn colors_terminal(self, command: Command) -> bool {
+        match self {
+            Self::Unspecified => configured_color(command),
+            Self::Auto => std::env::var_os("TERM").is_none_or(|term| term != "dumb"),
+            Self::Always => true,
+            Self::Never => false,
+        }
+    }
+}
+
+/// Whether Git would color `command` on a terminal, going by its configuration
+/// and `TERM`.
+fn configured_color(command: Command) -> bool {
+    let slot = match command {
+        Command::Branch => "color.branch",
+        _ => "color.diff",
+    };
+    git::read_command()
+        .args(["config", "--get-colorbool", slot, "true"])
+        .output()
+        .map_or(true, |output| output.stdout.trim_ascii() != b"false")
 }
 
 /// The options before the command, in any order.
@@ -197,7 +221,9 @@ pub fn print(args: &[String], color: ColorWhen) -> Result<(), String> {
     let lines = lines(command, args, true)?;
     let stdout = io::stdout();
     let styled = match color {
-        ColorWhen::Unspecified | ColorWhen::Auto => stdout.is_terminal(),
+        ColorWhen::Unspecified | ColorWhen::Auto => {
+            stdout.is_terminal() && color.colors_terminal(command)
+        }
         ColorWhen::Always => {
             // An explicit request takes precedence over NO_COLOR.
             crossterm::style::force_color_output(true);
@@ -301,6 +327,19 @@ mod tests {
         assert!(line.to_string().contains("main"), "{line:?}");
         assert!(!line.to_string().contains('\u{1b}'), "{line:?}");
         assert!(line.spans.iter().any(|span| span.style.fg.is_some()));
+    }
+
+    #[test]
+    fn printing_follows_configured_color() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["config", "color.ui", "false"]);
+        git(&["config", "color.branch", "always"]);
+        assert!(!ColorWhen::Unspecified.colors_terminal(Command::Log));
+        assert!(ColorWhen::Unspecified.colors_terminal(Command::Branch));
+        assert!(ColorWhen::Always.colors_terminal(Command::Log));
     }
 
     #[test]

@@ -130,8 +130,8 @@ pub fn load(args: &[String], open_when_empty: bool, color: ColorWhen) -> Result<
 pub fn git_list(color: ColorWhen) -> Result<String, String> {
     let color = match color {
         ColorWhen::Unspecified => None,
-        ColorWhen::Auto | ColorWhen::Always => Some("--color=always"),
-        ColorWhen::Never => Some("--color=never"),
+        _ if color.colors_terminal(crate::Command::Branch) => Some("--color=always"),
+        _ => Some("--color=never"),
     };
     let output = git::read_command()
         .args(["--no-pager", "branch", "--list", "--no-column"])
