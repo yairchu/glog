@@ -122,14 +122,16 @@ fn changes_option(command: Command, args: &[String]) -> Option<&str> {
         } else {
             None
         };
-        let format = match arg.as_str() {
-            "--diff-merges" => value,
-            "--no-diff-merges" => Some("off"),
-            "-c" | "--cc" | "--dd" | "--remerge-diff" => Some("on"),
-            _ => arg.strip_prefix("--diff-merges="),
+        let implies_patch = |format| !matches!(format, "off" | "none");
+        let merge_patch = match arg.as_str() {
+            // -m selects Git's default merge diff mode without implying -p.
+            "-m" | "--no-diff-merges" => Some(false),
+            "-c" | "--cc" | "--dd" | "--remerge-diff" => Some(true),
+            "--diff-merges" => value.map(implies_patch),
+            _ => arg.strip_prefix("--diff-merges=").map(implies_patch),
         };
-        if let Some(format) = format {
-            merges = (!matches!(format, "off" | "none")).then_some(arg.as_str());
+        if let Some(merge_patch) = merge_patch {
+            merges = merge_patch.then_some(arg.as_str());
         }
     }
     found.or(line_history.or(merges).filter(|_| !no_patch))
