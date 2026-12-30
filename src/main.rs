@@ -90,6 +90,7 @@ fn main() -> ExitCode {
             }
         };
     }
+    let args = &with_log_color(args, color);
     let mut app = match launch_or_fall_back(args, color, true, &git::Cancel::default()) {
         Ok(Launch::Interactive(app)) => app,
         Ok(Launch::Print(text)) => {
@@ -234,6 +235,24 @@ fn launch(
         inherited_blame_date,
         cancel,
     )
+}
+
+/// Pass a color option from before the command on to Git for Log, which keeps
+/// it when refreshing and restarting. It goes first, so that one after the
+/// command overrides it. Automatic color is what Log does on a terminal anyway,
+/// but Git would turn it off, as it writes to a pipe.
+fn with_log_color(args: &[String], color: print::ColorWhen) -> Vec<String> {
+    let mut args = args.to_vec();
+    let option = match color {
+        print::ColorWhen::Unspecified | print::ColorWhen::Auto => return args,
+        print::ColorWhen::Always => "--color=always",
+        print::ColorWhen::Never => "--color=never",
+    };
+    let (command, rest) = parse_command(&args);
+    if command == Command::Log && github_link_args(&args).is_none() {
+        args.insert(args.len() - rest.len(), option.to_owned());
+    }
+    args
 }
 
 /// [`launch`] at startup. A restart whose command line no longer loads, as
@@ -1365,6 +1384,28 @@ mod tests {
                 matches!(reopened, Ok(Launch::Interactive(_))),
                 "{restart:?} did not reopen"
             );
+        }
+    }
+
+    #[test]
+    fn color_before_the_command_reaches_log() {
+        for (args, expected) in [
+            (&["--color=never", "-n2"][..], &["--color=never", "-n2"][..]),
+            (
+                &["--no-color", "log", "--color=always"],
+                &["log", "--color=never", "--color=always"],
+            ),
+            (&["--color=never"], &["--color=never"]),
+            (&["--color=auto", "log"], &["log"]),
+            (&["--color=never", "branch"], &["branch"]),
+            (
+                &["--color=never", "https://github.com/yairchu/glog/pull/13"],
+                &["https://github.com/yairchu/glog/pull/13"],
+            ),
+        ] {
+            let args: Vec<_> = args.iter().map(|&arg| arg.to_owned()).collect();
+            let leading = print::leading_options(&args).unwrap();
+            assert_eq!(with_log_color(leading.args, leading.color), expected);
         }
     }
 
