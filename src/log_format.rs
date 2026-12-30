@@ -1083,6 +1083,11 @@ pub fn parse_args(args: &[String]) -> Result<(LogFormat, LogOptions, Vec<String>
         let Some(arg) = &without_nul_option(arg) else {
             continue;
         };
+        if arg == "--output" || arg.starts_with("--output=") {
+            return Err(
+                "glog log does not support --output; redirect standard output instead".into(),
+            );
+        }
         if takes_git_value(arg) {
             let value = args
                 .next()

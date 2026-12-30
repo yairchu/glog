@@ -303,7 +303,6 @@ fn launch_in(
         blame::date_style(&command_args, command.git_options())
     };
     let blame_date = blame_date.or_else(|| inherited_blame_date.map(str::to_owned));
-    initialize_session(settings, startup)?;
     let command_args = command_args.as_slice();
     let (log_format, mut log_options, git_args) = if command == Command::Log {
         log_format::parse_args(command_args)?
@@ -314,6 +313,7 @@ fn launch_in(
             command_args.to_vec(),
         )
     };
+    initialize_session(settings, startup)?;
     let watch = log_options.watch || command == Command::Status;
     let watch_source = match command {
         Command::Status => Some(app::WatchSource::log(Vec::new())),
