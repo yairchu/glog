@@ -96,12 +96,14 @@ pub fn color_option(
 
 /// The option asking Git to show changes with each commit, if any. As in Git,
 /// a later `--no-patch` cancels it, and one anywhere suppresses the patch
-/// implied by line history or a merge diff mode.
+/// implied by line history or a merge diff mode. Quiet mode also suppresses
+/// those implicit patches while leaving explicit output formats in effect.
 fn changes_option(command: Command, args: &[String]) -> Option<&str> {
     let mut found = None;
     let mut merges = None;
     let mut line_history = None;
     let mut no_patch = false;
+    let mut quiet = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if git::is_options_end(arg) {
@@ -109,6 +111,11 @@ fn changes_option(command: Command, args: &[String]) -> Option<&str> {
         }
         if arg.starts_with("-L") {
             line_history = Some(arg.as_str());
+        }
+        match arg.as_str() {
+            "-q" | "--quiet" => quiet = true,
+            "--no-quiet" => quiet = false,
+            _ => {}
         }
         match shows_changes(arg) {
             Some(true) => found = Some(arg.as_str()),
@@ -135,7 +142,7 @@ fn changes_option(command: Command, args: &[String]) -> Option<&str> {
             merges = merge_patch.then_some(arg.as_str());
         }
     }
-    found.or(line_history.or(merges).filter(|_| !no_patch))
+    found.or(line_history.or(merges).filter(|_| !no_patch && !quiet))
 }
 
 /// Whether `arg` turns showing changes on or off, if it does either.
