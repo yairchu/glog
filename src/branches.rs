@@ -126,10 +126,11 @@ pub fn load(args: &[String], open_when_empty: bool, color: ColorWhen) -> Result<
 }
 
 /// Git's own list, which shows a detached HEAD even without any branches.
+/// Automatic color uses the caller's terminal, since Git writes to a pipe.
 pub fn git_list(color: ColorWhen) -> Result<String, String> {
     let color = match color {
-        ColorWhen::Auto => None,
-        ColorWhen::Always => Some("--color=always"),
+        ColorWhen::Unspecified => None,
+        ColorWhen::Auto | ColorWhen::Always => Some("--color=always"),
         ColorWhen::Never => Some("--color=never"),
     };
     let output = git::read_command()
@@ -1359,7 +1360,7 @@ mod tests {
     }
 
     fn interactive() -> Box<App> {
-        match load(&[], false, ColorWhen::Auto).unwrap() {
+        match load(&[], false, ColorWhen::Unspecified).unwrap() {
             Launch::Interactive(app) => app,
             Launch::Print(text) => panic!("expected interactive branches, got {text:?}"),
         }
@@ -1593,7 +1594,7 @@ mod tests {
         let Launch::Interactive(mut app) = load(
             &["--watch".into(), "--date=iso-strict".into()],
             false,
-            ColorWhen::Auto,
+            ColorWhen::Unspecified,
         )
         .unwrap() else {
             panic!("watch must keep the empty picker open");
@@ -1932,7 +1933,7 @@ mod tests {
         git(&["update-ref", "refs/remotes/origin/main", &base]);
         // Keep the single-local-branch fast path even with a tracking ref.
         assert!(matches!(
-            load(&[], false, ColorWhen::Auto).unwrap(),
+            load(&[], false, ColorWhen::Unspecified).unwrap(),
             Launch::Print(_)
         ));
         git(&["update-ref", "refs/heads/feature", &feature]);
@@ -2180,7 +2181,7 @@ mod tests {
             .text(&app.commits[app.selected])
             .contains("HEAD -> main"));
         let Launch::Interactive(app) =
-            load(&["--date=iso-strict".into()], false, ColorWhen::Auto).unwrap()
+            load(&["--date=iso-strict".into()], false, ColorWhen::Unspecified).unwrap()
         else {
             panic!("expected graph")
         };
@@ -2190,11 +2191,11 @@ mod tests {
         assert!(updated(&app, &base)
             .unwrap()
             .starts_with("1999-01-01T00:00:00"));
-        assert!(load(&["--date=format:%n".into()], false, ColorWhen::Auto).is_err());
+        assert!(load(&["--date=format:%n".into()], false, ColorWhen::Unspecified).is_err());
         assert!(load(
             &["--date=invalid-date-style".into()],
             false,
-            ColorWhen::Auto
+            ColorWhen::Unspecified
         )
         .is_err());
     }
@@ -2205,13 +2206,13 @@ mod tests {
         let _cwd = CurrentDirGuard::enter(directory.path());
         git(&["init", "-qb", "main"]);
         assert!(
-            matches!(load(&[], false, ColorWhen::Auto).unwrap(), Launch::Print(text) if text.is_empty())
+            matches!(load(&[], false, ColorWhen::Unspecified).unwrap(), Launch::Print(text) if text.is_empty())
         );
         let tree = git(&["write-tree"]);
         let root = commit(&tree, "root", &[]);
         git(&["update-ref", "refs/heads/main", &root]);
         assert!(
-            matches!(load(&[], false, ColorWhen::Auto).unwrap(), Launch::Print(text) if text.trim() == git(&["branch", "--list"]))
+            matches!(load(&[], false, ColorWhen::Unspecified).unwrap(), Launch::Print(text) if text.trim() == git(&["branch", "--list"]))
         );
         git(&["branch", "alias"]);
         assert_eq!(interactive().commits.len(), 1);
@@ -2224,7 +2225,7 @@ mod tests {
             assert!(load(
                 &args.into_iter().map(str::to_owned).collect::<Vec<_>>(),
                 false,
-                ColorWhen::Auto,
+                ColorWhen::Unspecified,
             )
             .is_err());
         }

@@ -228,7 +228,7 @@ fn launch(
     let background_reflog = startup && io::stdout().is_terminal();
     launch_in(
         args,
-        print::ColorWhen::Auto,
+        print::ColorWhen::Unspecified,
         startup,
         background_reflog,
         inherited_blame_date,
@@ -1414,7 +1414,7 @@ mod tests {
         let args = ["--open-when-empty", "log", "refs/heads/deleted", "--"].map(str::to_owned);
         let Ok(Launch::Interactive(app)) = launch_or_fall_back(
             &args,
-            print::ColorWhen::Auto,
+            print::ColorWhen::Unspecified,
             false,
             &git::Cancel::default(),
         ) else {
@@ -1437,7 +1437,7 @@ mod tests {
         let args = ["--open-when-empty", "reflog", "unlogged"].map(str::to_owned);
         let Ok(Launch::Interactive(mut app)) = launch_in(
             &args,
-            print::ColorWhen::Auto,
+            print::ColorWhen::Unspecified,
             false,
             true,
             None,

@@ -13,6 +13,7 @@ use std::io::{self, IsTerminal, Write};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ColorWhen {
     #[default]
+    Unspecified,
     Auto,
     Always,
     Never,
@@ -184,7 +185,7 @@ pub fn print(args: &[String], color: ColorWhen) -> Result<(), String> {
     let lines = lines(command, args, true)?;
     let stdout = io::stdout();
     let styled = match color {
-        ColorWhen::Auto => stdout.is_terminal(),
+        ColorWhen::Unspecified | ColorWhen::Auto => stdout.is_terminal(),
         ColorWhen::Always => {
             // An explicit request takes precedence over NO_COLOR.
             crossterm::style::force_color_output(true);
@@ -219,7 +220,7 @@ fn lines(
     }
     let mut app = match launch_in(
         &args,
-        ColorWhen::Auto,
+        ColorWhen::Unspecified,
         startup,
         false,
         None,
@@ -294,7 +295,8 @@ mod tests {
     fn options_before_a_command_keep_it_in_any_order() {
         let args = |args: &[&str]| -> Vec<_> { args.iter().map(|&arg| arg.to_owned()).collect() };
         for (options, no_pager, color) in [
-            (&["--no-pager"][..], true, ColorWhen::Auto),
+            (&["--no-pager"][..], true, ColorWhen::Unspecified),
+            (&["--color=auto"], false, ColorWhen::Auto),
             (&["--color=never"], false, ColorWhen::Never),
             (&["--no-pager", "--color=never"], true, ColorWhen::Never),
             (&["--color=never", "--no-pager"], true, ColorWhen::Never),
@@ -363,7 +365,7 @@ mod tests {
                 let args = [option, format, "--color=always"].map(str::to_owned);
                 assert_eq!(changes_option(Command::Log, &args), None, "{args:?}");
                 assert_eq!(
-                    color_option(Command::Log, &args, ColorWhen::Auto),
+                    color_option(Command::Log, &args, ColorWhen::Unspecified),
                     Ok((ColorWhen::Always, args[..2].to_vec())),
                     "{args:?}"
                 );
