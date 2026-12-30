@@ -225,12 +225,12 @@ fn launch(
     inherited_blame_date: Option<&str>,
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
-    let background_reflog = startup && io::stdout().is_terminal();
+    let output = LaunchOutput::interactive(startup);
     launch_in(
         args,
         print::ColorWhen::Unspecified,
         startup,
-        background_reflog,
+        output,
         inherited_blame_date,
         cancel,
     )
@@ -245,8 +245,8 @@ fn launch_or_fall_back(
     startup: bool,
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
-    let background_reflog = startup && io::stdout().is_terminal();
-    let error = match launch_in(args, color, startup, background_reflog, None, cancel) {
+    let output = LaunchOutput::interactive(startup);
+    let error = match launch_in(args, color, startup, output, None, cancel) {
         Err(error) if args.first().is_some_and(|first| first == OPEN_WHEN_EMPTY) => error,
         launched => return launched,
     };
@@ -259,13 +259,29 @@ fn launch_or_fall_back(
     launched
 }
 
-/// [`launch`], loading a Reflog in the background when `background_reflog`,
-/// as on a terminal, where its first entries show while the rest load.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LaunchOutput {
+    Interactive,
+    InteractiveWithBackgroundReflog,
+    Print,
+}
+
+impl LaunchOutput {
+    fn interactive(startup: bool) -> Self {
+        if startup && io::stdout().is_terminal() {
+            Self::InteractiveWithBackgroundReflog
+        } else {
+            Self::Interactive
+        }
+    }
+}
+
+/// Load a view for interactive use or printing.
 fn launch_in(
     args: &[String],
     color: print::ColorWhen,
     startup: bool,
-    background_reflog: bool,
+    output: LaunchOutput,
     inherited_blame_date: Option<&str>,
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
@@ -313,6 +329,9 @@ fn launch_in(
             command_args.to_vec(),
         )
     };
+    if output == LaunchOutput::Print && command == Command::Log {
+        print::validate_log_options(&git_args)?;
+    }
     initialize_session(settings, startup)?;
     let watch = log_options.watch || command == Command::Status;
     let watch_source = match command {
@@ -333,7 +352,9 @@ fn launch_in(
         Command::LsFiles => grep::load_files(command_args, cancel),
         Command::GithubSearch => github_search::load_app(command_args, cancel),
         Command::GithubReadFile => github_search::load_file_app(command_args, cancel),
-        Command::Reflog if background_reflog => Ok(git::start_reflog_app(command_args)),
+        Command::Reflog if output == LaunchOutput::InteractiveWithBackgroundReflog => {
+            Ok(git::start_reflog_app(command_args))
+        }
         Command::Reflog => git::load_reflog_app(command_args),
         Command::Stash => stash::load_app(command_args),
         Command::Bisect => bisect::load_app(command_args),
@@ -1439,7 +1460,7 @@ mod tests {
             &args,
             print::ColorWhen::Unspecified,
             false,
-            true,
+            LaunchOutput::InteractiveWithBackgroundReflog,
             None,
             &git::Cancel::default(),
         ) else {

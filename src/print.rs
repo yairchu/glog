@@ -4,7 +4,7 @@
 use crate::{
     ansi,
     app::{App, History, Mode},
-    branches, git, launch_in, parse_command, ui, Command, Launch, OPEN_WHEN_EMPTY,
+    branches, git, launch_in, parse_command, ui, Command, Launch, LaunchOutput, OPEN_WHEN_EMPTY,
 };
 use ratatui::text::Line;
 use std::io::{self, IsTerminal, Write};
@@ -167,26 +167,29 @@ fn shows_changes(arg: &str) -> Option<bool> {
     Some(last != 's')
 }
 
+/// Reject patch output after Log has consumed its own options.
+pub(crate) fn validate_log_options(git_args: &[String]) -> Result<(), String> {
+    if let Some(option) = changes_option(Command::Log, git_args) {
+        return Err(format!(
+            "cannot print changes for {option}; add --no-patch to print only the commits"
+        ));
+    }
+    Ok(())
+}
+
 const UNSUPPORTED: &str =
     "only log, branch, reflog, and stash lists can be printed; other views need a terminal";
 
 /// Print the view that the arguments name, colored as `color` says unless they
 /// set it too.
 pub fn print(args: &[String], color: ColorWhen) -> Result<(), String> {
-    let (command, command_args) = parse_command(args);
+    let (command, _) = parse_command(args);
     // Checked before loading, which can be slow.
     if !matches!(
         command,
         Command::Log | Command::Branch | Command::Reflog | Command::Stash
     ) {
         return Err(UNSUPPORTED.into());
-    }
-    if command == Command::Log {
-        if let Some(option) = changes_option(command, command_args) {
-            return Err(format!(
-                "cannot print changes for {option}; add --no-patch to print only the commits"
-            ));
-        }
     }
     let (color, args) = color_option(command, args, color)?;
     let lines = lines(command, args, true)?;
@@ -229,7 +232,7 @@ fn lines(
         &args,
         ColorWhen::Unspecified,
         startup,
-        false,
+        LaunchOutput::Print,
         None,
         &git::Cancel::default(),
     )? {
@@ -403,6 +406,28 @@ mod tests {
             );
             let error = result.unwrap_err();
             assert!(error.contains("--output"), "{error}");
+        }
+    }
+
+    #[test]
+    fn printing_log_validates_changes_after_consuming_context_options() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+
+        for context in ["-U", "--unified"] {
+            let args = ["log", "-1", "--no-patch", context].map(str::to_owned);
+            let printed = lines(Command::Log, args.to_vec(), false).unwrap();
+            assert!(printed
+                .iter()
+                .any(|line| line.to_string().contains("first")));
+
+            let mut args = args.to_vec();
+            args.push("-p".to_owned());
+            let error = lines(Command::Log, args, false).unwrap_err();
+            assert!(error.contains("cannot print changes for -p"), "{error}");
         }
     }
 
