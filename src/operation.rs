@@ -310,7 +310,7 @@ struct Cache {
     described: Option<(Operations, Option<String>, Changes, State)>,
     /// HEAD's last checkout, with the reflog it was read from.
     checked_out: Option<([Stamp; 2], Option<CheckedOut>)>,
-    /// The sparse checkout, with the index it was read for.
+    /// The sparse checkout when enabled, with the index it was counted in.
     sparse: Option<(Stamp, Option<Sparse>)>,
 }
 
@@ -386,13 +386,14 @@ impl Reader {
                 };
                 Some(checked_out?.origin(&self.root, head))
             });
-        // Enabling or disabling a sparse checkout rewrites the index.
         let index = stamp(&directory.join("index"));
         let sparse = match &cache.sparse {
             _ if !directory.join("info/sparse-checkout").exists() => None,
+            // Not cached, as the setting can change without the index.
+            _ if !sparse_enabled(&self.root) => None,
             Some((read, sparse)) if *read == index => *sparse,
             _ => {
-                let sparse = read_sparse(&self.root);
+                let sparse = count_sparse(&self.root);
                 cache.sparse = Some((index, sparse));
                 sparse
             }
@@ -534,12 +535,13 @@ impl CheckedOut {
     }
 }
 
+fn sparse_enabled(root: &Path) -> bool {
+    output(root, &["config", "--type=bool", "core.sparseCheckout"])
+        .is_some_and(|enabled| enabled.trim_end() == "true")
+}
+
 /// How much of a sparse checkout is present, counted as `git status` does.
-fn read_sparse(root: &Path) -> Option<Sparse> {
-    let enabled = output(root, &["config", "--type=bool", "core.sparseCheckout"])?;
-    if enabled.trim_end() != "true" {
-        return None;
-    }
+fn count_sparse(root: &Path) -> Option<Sparse> {
     let files = output(root, &["ls-files", "--sparse", "-t", "-z"])
         // Git before 2.36 has no sparse index to list.
         .or_else(|| output(root, &["ls-files", "-t", "-z"]))?;
@@ -1008,6 +1010,23 @@ mod tests {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{stdout}");
         assert!(stdout.contains("1 passed"), "{stdout}");
+    }
+
+    #[test]
+    fn sparse_checkout_follows_its_setting_when_the_index_is_unchanged() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("file.txt", "text\n").unwrap();
+        git(&["add", "file.txt"]);
+        git(&["commit", "-qm", "first"]);
+        git(&["config", "core.sparseCheckout", "true"]);
+        fs::create_dir_all(".git/info").unwrap();
+        fs::write(".git/info/sparse-checkout", "/*\n").unwrap();
+        let reader = Reader::new(directory.path().to_owned());
+        assert!(reader.checkout(None).sparse.is_some());
+        git(&["config", "core.sparseCheckout", "false"]);
+        assert!(reader.checkout(None).sparse.is_none());
     }
 
     #[test]
