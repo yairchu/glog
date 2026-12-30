@@ -94,7 +94,8 @@ pub fn color_option(
 }
 
 /// The option asking Git to show changes with each commit, if any. As in Git,
-/// a later `--no-patch` cancels it, and one anywhere cancels `--diff-merges`.
+/// a later `--no-patch` cancels it, and one anywhere suppresses the patch
+/// implied by a merge diff mode.
 fn changes_option(command: Command, args: &[String]) -> Option<&str> {
     let mut found = None;
     let mut merges = None;
@@ -120,6 +121,7 @@ fn changes_option(command: Command, args: &[String]) -> Option<&str> {
         let format = match arg.as_str() {
             "--diff-merges" => value,
             "--no-diff-merges" => Some("off"),
+            "-c" | "--cc" | "--dd" | "--remerge-diff" => Some("on"),
             _ => arg.strip_prefix("--diff-merges="),
         };
         if let Some(format) = format {
@@ -135,9 +137,8 @@ fn shows_changes(arg: &str) -> Option<bool> {
         let name = long.split_once('=').map_or(long, |(name, _)| name);
         return match name {
             "no-patch" => Some(false),
-            "binary" | "cc" | "check" | "compact-summary" | "cumulative" | "dd" | "name-only"
-            | "name-status" | "numstat" | "raw" | "remerge-diff" | "shortstat" | "summary"
-            | "unified" => Some(true),
+            "binary" | "check" | "compact-summary" | "cumulative" | "name-only" | "name-status"
+            | "numstat" | "raw" | "shortstat" | "summary" | "unified" => Some(true),
             _ => ["patch", "stat", "dirstat"]
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
@@ -145,7 +146,7 @@ fn shows_changes(arg: &str) -> Option<bool> {
         };
     }
     let (flags, option) = crate::log_format::diff_bundle(arg)?;
-    if option == "c" || option.starts_with(['L', 'U', 'X']) {
+    if option.starts_with(['L', 'U', 'X']) {
         return Some(true);
     }
     let last = flags.chars().rfind(|flag| "pus".contains(*flag))?;
@@ -341,6 +342,9 @@ mod tests {
             "-U5",
             "-L1,2:f",
             "-c",
+            "--cc",
+            "--dd",
+            "--remerge-diff",
             "--stat=80",
             "--name-only",
             "--diff-merges=on",
@@ -353,6 +357,7 @@ mod tests {
             Some("--diff-merges")
         );
         assert_eq!(option(&["-p", "--diff-merges=off"]).as_deref(), Some("-p"));
+        assert_eq!(option(&["--no-patch", "--cc", "-p"]).as_deref(), Some("-p"));
         for args in [
             &["-n", "2", "main"][..],
             &["--grep", "-p"],
@@ -364,6 +369,10 @@ mod tests {
             &["--diff-merges", "none"],
             &["--diff-merges=on", "--no-diff-merges"],
             &["-s", "--diff-merges=on"],
+            &["--no-patch", "-c"],
+            &["--no-patch", "--cc"],
+            &["--no-patch", "--dd"],
+            &["--no-patch", "--remerge-diff"],
             &["--", "-p"],
         ] {
             assert_eq!(option(args), None, "{args:?}");
