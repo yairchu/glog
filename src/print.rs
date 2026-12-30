@@ -374,6 +374,32 @@ mod tests {
     }
 
     #[test]
+    fn printing_log_rejects_output_redirection_without_touching_the_file() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        std::fs::write("report.txt", "existing report\n").unwrap();
+
+        for args in [
+            &["log", "--output=report.txt"][..],
+            &["log", "--output", "report.txt"],
+        ] {
+            let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let result = print(&args, ColorWhen::Never);
+
+            assert_eq!(
+                std::fs::read_to_string("report.txt").unwrap(),
+                "existing report\n",
+                "{args:?}"
+            );
+            let error = result.unwrap_err();
+            assert!(error.contains("--output"), "{error}");
+        }
+    }
+
+    #[test]
     fn options_showing_changes_are_found() {
         let option = |args: &[&str]| {
             let args: Vec<_> = args.iter().map(|&arg| arg.to_owned()).collect();
