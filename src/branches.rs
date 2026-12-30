@@ -127,7 +127,7 @@ pub fn load(args: &[String], open_when_empty: bool) -> Result<Launch, String> {
 /// Git's own list, which shows a detached HEAD even without any branches.
 pub fn git_list() -> Result<String, String> {
     let output = git::read_command()
-        .args(["--no-pager", "branch", "--list"])
+        .args(["--no-pager", "branch", "--list", "--no-column"])
         .output()
         .map_err(|error| format!("could not list branches: {error}"))?;
     if !output.status.success() {

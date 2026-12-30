@@ -281,6 +281,7 @@ mod tests {
         git(&["checkout", "-q", "--detach"]);
         git(&["commit", "-q", "--allow-empty", "-m", "second"]);
         git(&["config", "color.ui", "always"]);
+        git(&["config", "column.ui", "always"]);
         let printed = || -> Vec<_> {
             let lines = lines(Command::Branch, vec!["branch".into()], false).unwrap();
             lines.iter().map(Line::to_string).collect()
@@ -289,7 +290,7 @@ mod tests {
         assert_eq!(with_branch.len(), 2, "{with_branch:?}");
         assert!(with_branch[1].contains("main"), "{with_branch:?}");
         git(&["branch", "-qD", "main"]);
-        let expected = git(&["branch", "--list", "--no-color"]);
+        let expected = git(&["branch", "--list", "--no-color", "--no-column"]);
         assert_eq!(printed(), [expected.trim_end()]);
         assert_eq!(with_branch[0], expected.trim_end());
     }
