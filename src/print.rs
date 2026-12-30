@@ -381,6 +381,14 @@ mod tests {
             Some("--diff-merges")
         );
         assert_eq!(option(&["-p", "--diff-merges=off"]).as_deref(), Some("-p"));
+        assert_eq!(
+            option(&["-p", "--diff-merges=on", "-m"]).as_deref(),
+            Some("-p")
+        );
+        assert_eq!(
+            option(&["-m", "--diff-merges=on"]).as_deref(),
+            Some("--diff-merges=on")
+        );
         assert_eq!(option(&["--no-patch", "--cc", "-p"]).as_deref(), Some("-p"));
         for args in [
             &["-n", "2", "main"][..],
@@ -394,6 +402,8 @@ mod tests {
             &["--diff-merges=off"],
             &["--diff-merges", "none"],
             &["--diff-merges=on", "--no-diff-merges"],
+            &["--diff-merges=on", "-m"],
+            &["--cc", "-m"],
             &["-s", "--diff-merges=on"],
             &["--no-patch", "-c"],
             &["--no-patch", "--cc"],
