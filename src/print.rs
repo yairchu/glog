@@ -249,11 +249,10 @@ fn detached_head(app: &App) -> Result<Vec<Line<'static>>, String> {
     if on_branch {
         return Ok(Vec::new());
     }
-    Ok(branches::git_list()?
+    Ok(branches::git_list(&["--color=always"])?
         .lines()
-        .map(ansi::plain)
-        .filter(|line| line.starts_with("* "))
-        .map(Line::raw)
+        .filter(|line| ansi::plain(line).starts_with("* "))
+        .map(ansi::parse_line)
         .collect())
 }
 
@@ -328,6 +327,20 @@ mod tests {
         let expected = git(&["branch", "--list", "--no-color", "--no-column"]);
         assert_eq!(printed(), [expected.trim_end()]);
         assert_eq!(with_branch[0], expected.trim_end());
+
+        git(&["config", "color.ui", "never"]);
+        git(&["config", "color.branch.current", "green"]);
+        let lines = lines(Command::Branch, vec!["branch".into()], false).unwrap();
+        assert!(lines[0]
+            .spans
+            .iter()
+            .any(|span| span.style.fg == Some(ratatui::style::Color::Green)));
+        let mut plain = Vec::new();
+        ansi::write_plain_lines(&mut plain, lines).unwrap();
+        assert_eq!(
+            String::from_utf8(plain).unwrap(),
+            format!("{}\n", expected.trim_end())
+        );
     }
 
     #[test]

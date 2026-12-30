@@ -114,7 +114,7 @@ pub fn load(args: &[String], open_when_empty: bool) -> Result<Launch, String> {
     let current = tips.values().flatten().any(|branch| branch.current);
     if !watch && !open_when_empty && (count == 0 || (count == 1 && current)) {
         // Match Git's own empty/unborn and single-current-branch output.
-        return git_list().map(Launch::Print);
+        return git_list(&[]).map(Launch::Print);
     }
     Ok(Launch::Interactive(Box::new(picker(
         rows(tips, date)?,
@@ -125,9 +125,10 @@ pub fn load(args: &[String], open_when_empty: bool) -> Result<Launch, String> {
 }
 
 /// Git's own list, which shows a detached HEAD even without any branches.
-pub fn git_list() -> Result<String, String> {
+pub fn git_list(options: &[&str]) -> Result<String, String> {
     let output = git::read_command()
         .args(["--no-pager", "branch", "--list", "--no-column"])
+        .args(options)
         .output()
         .map_err(|error| format!("could not list branches: {error}"))?;
     if !output.status.success() {
