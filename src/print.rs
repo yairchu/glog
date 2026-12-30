@@ -3,7 +3,7 @@
 
 use crate::{
     ansi,
-    app::{History, Mode},
+    app::{App, History, Mode},
     branches, git, launch_in, parse_command, ui, Command, Launch, OPEN_WHEN_EMPTY,
 };
 use ratatui::text::Line;
@@ -148,7 +148,7 @@ pub fn print(args: &[String]) -> Result<(), String> {
         }
     }
     let (color, args) = color_option(command, args)?;
-    let lines = lines(command, args)?;
+    let lines = lines(command, args, true)?;
     let stdout = io::stdout();
     let styled = match color {
         ColorWhen::Auto => stdout.is_terminal(),
@@ -172,14 +172,19 @@ pub fn print(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// The rows of the list that `args`, without color options, name.
-fn lines(command: Command, mut args: Vec<String>) -> Result<Vec<Line<'static>>, String> {
+/// The rows of the list that `args`, without color options, name. `startup`
+/// sets the session's options, which a process can do only once.
+fn lines(
+    command: Command,
+    mut args: Vec<String>,
+    startup: bool,
+) -> Result<Vec<Line<'static>>, String> {
     if command == Command::Branch {
         // Rather than Git's own output for a single branch, which has its
         // format and configured colors.
         args.insert(0, OPEN_WHEN_EMPTY.into());
     }
-    let mut app = match launch_in(&args, true, false, None, &git::Cancel::default())? {
+    let mut app = match launch_in(&args, startup, false, None, &git::Cancel::default())? {
         Launch::Interactive(app) => app,
         Launch::Empty(message) => {
             eprintln!("glog: {message}");
@@ -192,7 +197,11 @@ fn lines(command: Command, mut args: Vec<String>) -> Result<Vec<Line<'static>>, 
         return Err(UNSUPPORTED.into());
     }
     match app.history {
-        History::Branches => Ok(branches::summary(&app)),
+        History::Branches => {
+            let mut lines = detached_head(&app)?;
+            lines.extend(branches::summary(&app));
+            Ok(lines)
+        }
         History::Log | History::Reflog | History::Stash => {
             app.settle()?;
             if let Some(error) = &app.status {
@@ -202,6 +211,23 @@ fn lines(command: Command, mut args: Vec<String>) -> Result<Vec<Line<'static>>, 
         }
         _ => Err(UNSUPPORTED.into()),
     }
+}
+
+/// Git's line for a detached HEAD, such as `* (HEAD detached at 1a2b3c4)`,
+/// which no branch in the list stands for.
+fn detached_head(app: &App) -> Result<Vec<Line<'static>>, String> {
+    let on_branch = (app.commits.iter())
+        .filter_map(|commit| commit.branch())
+        .any(|node| node.branches.iter().any(|branch| branch.current));
+    if on_branch {
+        return Ok(Vec::new());
+    }
+    Ok(branches::git_list()?
+        .lines()
+        .map(ansi::plain)
+        .filter(|line| line.starts_with("* "))
+        .map(Line::raw)
+        .collect())
 }
 
 #[cfg(test)]
@@ -216,13 +242,36 @@ mod tests {
         git(&["init", "-qb", "main"]);
         git(&["commit", "-q", "--allow-empty", "-m", "first"]);
         git(&["config", "color.ui", "always"]);
-        let lines = lines(Command::Branch, vec!["branch".into()]).unwrap();
+        let lines = lines(Command::Branch, vec!["branch".into()], false).unwrap();
         let [line] = &lines[..] else {
             panic!("expected one branch, got {lines:?}");
         };
         assert!(line.to_string().contains("main"), "{line:?}");
         assert!(!line.to_string().contains('\u{1b}'), "{line:?}");
         assert!(line.spans.iter().any(|span| span.style.fg.is_some()));
+    }
+
+    #[test]
+    fn a_detached_head_prints_as_in_git() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&["checkout", "-q", "--detach"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+        git(&["config", "color.ui", "always"]);
+        let printed = || -> Vec<_> {
+            let lines = lines(Command::Branch, vec!["branch".into()], false).unwrap();
+            lines.iter().map(Line::to_string).collect()
+        };
+        let with_branch = printed();
+        assert_eq!(with_branch.len(), 2, "{with_branch:?}");
+        assert!(with_branch[1].contains("main"), "{with_branch:?}");
+        git(&["branch", "-qD", "main"]);
+        let expected = git(&["branch", "--list", "--no-color"]);
+        assert_eq!(printed(), [expected.trim_end()]);
+        assert_eq!(with_branch[0], expected.trim_end());
     }
 
     #[test]

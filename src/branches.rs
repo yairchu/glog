@@ -114,19 +114,7 @@ pub fn load(args: &[String], open_when_empty: bool) -> Result<Launch, String> {
     let current = tips.values().flatten().any(|branch| branch.current);
     if !watch && !open_when_empty && (count == 0 || (count == 1 && current)) {
         // Match Git's own empty/unborn and single-current-branch output.
-        let output = git::read_command()
-            .args(["--no-pager", "branch", "--list"])
-            .output()
-            .map_err(|error| format!("could not list branches: {error}"))?;
-        if !output.status.success() {
-            return Err(git::stderr_message(
-                "could not list branches",
-                &output.stderr,
-            ));
-        }
-        return Ok(Launch::Print(
-            String::from_utf8_lossy(&output.stdout).into(),
-        ));
+        return git_list().map(Launch::Print);
     }
     Ok(Launch::Interactive(Box::new(picker(
         rows(tips, date)?,
@@ -134,6 +122,21 @@ pub fn load(args: &[String], open_when_empty: bool) -> Result<Launch, String> {
         source,
         snapshot,
     ))))
+}
+
+/// Git's own list, which shows a detached HEAD even without any branches.
+pub fn git_list() -> Result<String, String> {
+    let output = git::read_command()
+        .args(["--no-pager", "branch", "--list"])
+        .output()
+        .map_err(|error| format!("could not list branches: {error}"))?;
+    if !output.status.success() {
+        return Err(git::stderr_message(
+            "could not list branches",
+            &output.stderr,
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into())
 }
 
 /// Internal view switching stays interactive even for a single branch.
