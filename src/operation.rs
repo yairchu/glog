@@ -335,8 +335,6 @@ struct Cache {
     described: Option<(Operations, Option<String>, Changes, State)>,
     /// HEAD's last checkout, with the reflog it was read from.
     checked_out: Option<([Stamp; 2], Option<CheckedOut>)>,
-    /// The sparse checkout when enabled, with the index it was counted in.
-    sparse: Option<(Stamp, Option<Sparse>)>,
 }
 
 /// Changes whenever the file does.
@@ -411,18 +409,12 @@ impl Reader {
                 };
                 Some(checked_out?.origin(&self.root, head))
             });
-        let index = stamp(&directory.join("index"));
-        let sparse = match &cache.sparse {
-            _ if !directory.join("info/sparse-checkout").exists() => None,
-            // Not cached, as the setting can change without the index.
-            _ if !config_enabled(&self.root, "core.sparseCheckout") => None,
-            Some((read, sparse)) if *read == index => *sparse,
-            _ => {
-                let sparse = count_sparse(&self.root);
-                cache.sparse = Some((index, sparse));
-                sparse
-            }
-        };
+        // Git clears skip-worktree bits in memory for restored files, so
+        // the count can change even when the index on disk is unchanged.
+        let sparse = (directory.join("info/sparse-checkout").exists()
+            && config_enabled(&self.root, "core.sparseCheckout"))
+        .then(|| count_sparse(&self.root))
+        .flatten();
         let sparse = sparse.map(|mut sparse| {
             if sparse.percentage.is_some()
                 && config_enabled(&self.root, "core.sparseCheckoutCone")
