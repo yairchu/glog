@@ -95,15 +95,19 @@ pub fn color_option(
 
 /// The option asking Git to show changes with each commit, if any. As in Git,
 /// a later `--no-patch` cancels it, and one anywhere suppresses the patch
-/// implied by a merge diff mode.
+/// implied by line history or a merge diff mode.
 fn changes_option(command: Command, args: &[String]) -> Option<&str> {
     let mut found = None;
     let mut merges = None;
+    let mut line_history = None;
     let mut no_patch = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if git::is_options_end(arg) {
             break;
+        }
+        if arg.starts_with("-L") {
+            line_history = Some(arg.as_str());
         }
         match shows_changes(arg) {
             Some(true) => found = Some(arg.as_str()),
@@ -128,7 +132,7 @@ fn changes_option(command: Command, args: &[String]) -> Option<&str> {
             merges = (!matches!(format, "off" | "none")).then_some(arg.as_str());
         }
     }
-    found.or(merges.filter(|_| !no_patch))
+    found.or(line_history.or(merges).filter(|_| !no_patch))
 }
 
 /// Whether `arg` turns showing changes on or off, if it does either.
@@ -146,7 +150,7 @@ fn shows_changes(arg: &str) -> Option<bool> {
         };
     }
     let (flags, option) = crate::log_format::diff_bundle(arg)?;
-    if option.starts_with(['L', 'U', 'X']) {
+    if option.starts_with(['U', 'X']) {
         return Some(true);
     }
     let last = flags.chars().rfind(|flag| "pus".contains(*flag))?;
@@ -377,6 +381,8 @@ mod tests {
             &["-S", "-p"],
             &["-Sup"],
             &["-L1,2:f", "-s"],
+            &["--no-patch", "-L1,2:f"],
+            &["-s", "-L", "1,2:f"],
             &["-p", "--no-patch"],
             &["--diff-merges=off"],
             &["--diff-merges", "none"],
