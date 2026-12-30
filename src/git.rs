@@ -343,7 +343,7 @@ fn read_reflog(
             _ if !arg.starts_with('-') && !arg.contains("@{") && reference.is_none() => {
                 reference = Some(arg.clone());
             }
-            _ => return Err(format!("unsupported reflog argument {arg:?}; use glog reflog [--watch] [ref] [--all] [-n COUNT] [--date=STYLE]")),
+            _ => return Err(format!("unsupported reflog argument {arg:?}; use glog reflog [--watch] [ref] [--all] [-n COUNT] [--date=STYLE] [--color=WHEN]")),
         }
     }
     let date = configured_log_date("format-local:%Y-%m-%d %H:%M:%S")?;
@@ -619,7 +619,7 @@ fn log_command(
     command.args([
         "--graph",
         "--decorate=short",
-        "--color=always",
+        crate::print::session_color().view_arg(),
         "--no-abbrev-commit",
         "--pretty=format:%x1e%H%x1f%h%x1f%C(auto)%D%C(reset)%x1f%an%x1f%ae%x1f%ad%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1d)%x1f%P%x1f%m%S%x1f%s%x1f",
     ]);

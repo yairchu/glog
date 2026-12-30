@@ -13,7 +13,7 @@ use crate::{
 };
 
 const USAGE: &str =
-    "use glog stash [list [--watch] [-n COUNT] [--date=STYLE] | show [--stat] [stash]]";
+    "use glog stash [list [--watch] [-n COUNT] [--date=STYLE] [--color=WHEN] | show [--stat] [stash]]";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StashEntry {

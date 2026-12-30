@@ -106,7 +106,7 @@ pub fn summary(app: &App) -> Vec<Line<'static>> {
 
 /// Unless `open_when_empty`, a list Git prints just as well, with no other
 /// branch to pick, is printed rather than opened.
-pub fn load(args: &[String], open_when_empty: bool) -> Result<Launch, String> {
+pub fn load(args: &[String], open_when_empty: bool, color: ColorWhen) -> Result<Launch, String> {
     let (watch, date) = parse_args(args)?;
     let source = crate::app::WatchSource::Branches(args.to_vec());
     let snapshot = watch.then(|| source.snapshot(None));
@@ -115,26 +115,33 @@ pub fn load(args: &[String], open_when_empty: bool) -> Result<Launch, String> {
     let current = tips.values().flatten().any(|branch| branch.current);
     if !watch && !open_when_empty && (count == 0 || (count == 1 && current)) {
         // Match Git's own empty/unborn and single-current-branch output.
-        let output = git::read_command()
-            .args(["--no-pager", "branch", "--list"])
-            .output()
-            .map_err(|error| format!("could not list branches: {error}"))?;
-        if !output.status.success() {
-            return Err(git::stderr_message(
-                "could not list branches",
-                &output.stderr,
-            ));
-        }
-        return Ok(Launch::Print(
-            String::from_utf8_lossy(&output.stdout).into(),
+        return git_list(color).map(Launch::Print);
+    }
+    let mut app = picker(rows(tips, date)?, watch, source, snapshot);
+    app.branch_color = color;
+    Ok(Launch::Interactive(Box::new(app)))
+}
+
+/// Git's own list, which shows a detached HEAD even without any branches.
+/// Automatic color uses the caller's terminal, since Git writes to a pipe.
+pub fn git_list(color: ColorWhen) -> Result<String, String> {
+    let color = match color {
+        ColorWhen::Unspecified => None,
+        _ if color.colors_terminal(crate::Command::Branch) => Some("--color=always"),
+        _ => Some("--color=never"),
+    };
+    let output = git::read_command()
+        .args(["--no-pager", "branch", "--list", "--no-column"])
+        .args(color)
+        .output()
+        .map_err(|error| format!("could not list branches: {error}"))?;
+    if !output.status.success() {
+        return Err(git::stderr_message(
+            "could not list branches",
+            &output.stderr,
         ));
     }
-    Ok(Launch::Interactive(Box::new(picker(
-        rows(tips, date)?,
-        watch,
-        source,
-        snapshot,
-    ))))
+    Ok(String::from_utf8_lossy(&output.stdout).into())
 }
 
 /// Internal view switching stays interactive even for a single branch.
@@ -235,9 +242,6 @@ fn parse_args(args: &[String]) -> Result<(bool, Option<String>), String> {
             date = Some(args.next().ok_or("--date requires a value")?.clone());
         } else if let Some(value) = arg.strip_prefix("--date=") {
             date = Some(value.to_owned());
-        } else if let Some(color) = ColorWhen::from_arg(arg) {
-            // Only matters when printing the list.
-            color?;
         } else {
             return Err(
                 "use glog branch [--watch] [--date=STYLE] [--color=WHEN] (lists local branches)"
@@ -1353,7 +1357,7 @@ mod tests {
     }
 
     fn interactive() -> Box<App> {
-        match load(&[], false).unwrap() {
+        match load(&[], false, ColorWhen::Unspecified).unwrap() {
             Launch::Interactive(app) => app,
             Launch::Print(text) => panic!("expected interactive branches, got {text:?}"),
         }
@@ -1584,9 +1588,12 @@ mod tests {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
         git(&["init", "-qb", "main"]);
-        let Launch::Interactive(mut app) =
-            load(&["--watch".into(), "--date=iso-strict".into()], false).unwrap()
-        else {
+        let Launch::Interactive(mut app) = load(
+            &["--watch".into(), "--date=iso-strict".into()],
+            false,
+            ColorWhen::Unspecified,
+        )
+        .unwrap() else {
             panic!("watch must keep the empty picker open");
         };
         assert_eq!(app.history, History::Branches);
@@ -1922,7 +1929,10 @@ mod tests {
         git(&["update-ref", "refs/heads/main", &main]);
         git(&["update-ref", "refs/remotes/origin/main", &base]);
         // Keep the single-local-branch fast path even with a tracking ref.
-        assert!(matches!(load(&[], false).unwrap(), Launch::Print(_)));
+        assert!(matches!(
+            load(&[], false, ColorWhen::Unspecified).unwrap(),
+            Launch::Print(_)
+        ));
         git(&["update-ref", "refs/heads/feature", &feature]);
         // Recognize origin/main even in a repository lacking origin/HEAD.
         let mut app = interactive();
@@ -2167,7 +2177,9 @@ mod tests {
             .log_format
             .text(&app.commits[app.selected])
             .contains("HEAD -> main"));
-        let Launch::Interactive(app) = load(&["--date=iso-strict".into()], false).unwrap() else {
+        let Launch::Interactive(app) =
+            load(&["--date=iso-strict".into()], false, ColorWhen::Unspecified).unwrap()
+        else {
             panic!("expected graph")
         };
         assert!(updated(&app, &root)
@@ -2176,8 +2188,13 @@ mod tests {
         assert!(updated(&app, &base)
             .unwrap()
             .starts_with("1999-01-01T00:00:00"));
-        assert!(load(&["--date=format:%n".into()], false).is_err());
-        assert!(load(&["--date=invalid-date-style".into()], false).is_err());
+        assert!(load(&["--date=format:%n".into()], false, ColorWhen::Unspecified).is_err());
+        assert!(load(
+            &["--date=invalid-date-style".into()],
+            false,
+            ColorWhen::Unspecified
+        )
+        .is_err());
     }
 
     #[test]
@@ -2185,12 +2202,14 @@ mod tests {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
         git(&["init", "-qb", "main"]);
-        assert!(matches!(load(&[], false).unwrap(), Launch::Print(text) if text.is_empty()));
+        assert!(
+            matches!(load(&[], false, ColorWhen::Unspecified).unwrap(), Launch::Print(text) if text.is_empty())
+        );
         let tree = git(&["write-tree"]);
         let root = commit(&tree, "root", &[]);
         git(&["update-ref", "refs/heads/main", &root]);
         assert!(
-            matches!(load(&[], false).unwrap(), Launch::Print(text) if text.trim() == git(&["branch", "--list"]))
+            matches!(load(&[], false, ColorWhen::Unspecified).unwrap(), Launch::Print(text) if text.trim() == git(&["branch", "--list"]))
         );
         git(&["branch", "alias"]);
         assert_eq!(interactive().commits.len(), 1);
@@ -2202,7 +2221,8 @@ mod tests {
         for args in [vec!["-d", "main"], vec!["new-branch"], vec!["--all"]] {
             assert!(load(
                 &args.into_iter().map(str::to_owned).collect::<Vec<_>>(),
-                false
+                false,
+                ColorWhen::Unspecified,
             )
             .is_err());
         }

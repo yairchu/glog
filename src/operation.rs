@@ -218,7 +218,24 @@ impl Commands {
     const NEAREST: usize = 2;
 
     /// Read the commands from an interactive rebase's `state` directory.
-    fn read(state: &Path) -> Option<Self> {
+    fn read(root: &Path, state: &Path) -> Option<Self> {
+        // These are aliases. Git applies the last one in config order.
+        let config = output(
+            root,
+            &[
+                "config",
+                "--null",
+                "--get-regexp",
+                r"^core\.comment(char|string)$",
+            ],
+        );
+        let comment = config
+            .as_deref()
+            .and_then(|config| config.split_terminator('\0').next_back())
+            .and_then(|entry| entry.split_once('\n'))
+            .map(|(_, value)| value)
+            .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("auto"))
+            .unwrap_or("#");
         // Subjects can be in any encoding. Before a rebase starts, or once
         // only its last command is left, a file can be missing.
         let lines = |name| -> Vec<String> {
@@ -226,8 +243,7 @@ impl Commands {
             String::from_utf8_lossy(&bytes)
                 .lines()
                 .map(str::trim)
-                // Commands are words, unlike any core.commentChar.
-                .filter(|line| line.starts_with(|c: char| c.is_ascii_alphabetic()))
+                .filter(|line| !line.is_empty() && !line.starts_with(comment))
                 .map(str::to_owned)
                 .collect()
         };
@@ -282,12 +298,21 @@ impl Commands {
 /// names. Git keeps their hashes whole in the rebase's state.
 fn command_commit(line: &str) -> Option<&str> {
     let mut words = line.split_whitespace();
-    if matches!(words.next()?, "exec" | "x") {
-        return None;
-    }
-    words
-        .find(|word| !matches!(*word, "-C" | "-c"))
-        .filter(|word| is_hash(word))
+    let operand = match words.next()? {
+        "pick" | "p" | "reword" | "r" | "edit" | "e" | "squash" | "s" | "drop" | "d" => {
+            words.next()
+        }
+        "fixup" | "f" => match words.next()? {
+            "-C" | "-c" => words.next(),
+            hash => Some(hash),
+        },
+        "merge" | "m" => match words.next()? {
+            "-C" | "-c" => words.next(),
+            _ => None,
+        },
+        _ => None,
+    };
+    operand.filter(|word| is_hash(word))
 }
 
 /// Reads the operations in progress in one worktree. Status and watched
@@ -310,8 +335,6 @@ struct Cache {
     described: Option<(Operations, Option<String>, Changes, State)>,
     /// HEAD's last checkout, with the reflog it was read from.
     checked_out: Option<([Stamp; 2], Option<CheckedOut>)>,
-    /// The sparse checkout, with the index it was read for.
-    sparse: Option<(Stamp, Option<Sparse>)>,
 }
 
 /// Changes whenever the file does.
@@ -386,17 +409,22 @@ impl Reader {
                 };
                 Some(checked_out?.origin(&self.root, head))
             });
-        // Enabling or disabling a sparse checkout rewrites the index.
-        let index = stamp(&directory.join("index"));
-        let sparse = match &cache.sparse {
-            _ if !directory.join("info/sparse-checkout").exists() => None,
-            Some((read, sparse)) if *read == index => *sparse,
-            _ => {
-                let sparse = read_sparse(&self.root);
-                cache.sparse = Some((index, sparse));
-                sparse
+        // Git clears skip-worktree bits in memory for restored files, so
+        // the count can change even when the index on disk is unchanged.
+        let sparse = (directory.join("info/sparse-checkout").exists()
+            && config_enabled(&self.root, "core.sparseCheckout"))
+        .then(|| count_sparse(&self.root))
+        .flatten();
+        let sparse = sparse.map(|mut sparse| {
+            if sparse.percentage.is_some()
+                && config_enabled(&self.root, "core.sparseCheckoutCone")
+                && config_enabled(&self.root, "index.sparse")
+            {
+                // Git can use a sparse index without any directory entries to collapse.
+                sparse.percentage = None;
             }
-        };
+            sparse
+        });
         Checkout { origin, sparse }
     }
 
@@ -420,7 +448,7 @@ impl Reader {
             return Operations::default();
         };
         let pseudo_refs = self.pseudo_refs(&directory, &mut cache.pseudo_refs);
-        Operations(operations(&directory, pseudo_refs))
+        Operations(operations(&self.root, &directory, pseudo_refs))
     }
 
     fn git_dir(&self, cache: &mut Cache) -> Option<PathBuf> {
@@ -534,12 +562,13 @@ impl CheckedOut {
     }
 }
 
+fn config_enabled(root: &Path, key: &str) -> bool {
+    output(root, &["config", "--type=bool", key])
+        .is_some_and(|enabled| enabled.trim_end() == "true")
+}
+
 /// How much of a sparse checkout is present, counted as `git status` does.
-fn read_sparse(root: &Path) -> Option<Sparse> {
-    let enabled = output(root, &["config", "--type=bool", "core.sparseCheckout"])?;
-    if enabled.trim_end() != "true" {
-        return None;
-    }
+fn count_sparse(root: &Path) -> Option<Sparse> {
     let files = output(root, &["ls-files", "--sparse", "-t", "-z"])
         // Git before 2.36 has no sparse index to list.
         .or_else(|| output(root, &["ls-files", "-t", "-z"]))?;
@@ -736,7 +765,7 @@ fn absolute_git_dir(mut command: std::process::Command) -> Result<PathBuf, Strin
 
 /// The operations in progress in the Git directory `directory`, whose
 /// `PSEUDO_REFS` point to `pseudo_refs`, in the order Status describes them.
-fn operations(directory: &Path, pseudo_refs: PseudoRefs) -> Vec<Operation> {
+fn operations(root: &Path, directory: &Path, pseudo_refs: PseudoRefs) -> Vec<Operation> {
     let [merge_head, todo, bisect_log, bisect_start] =
         ["MERGE_HEAD", "sequencer/todo", "BISECT_LOG", "BISECT_START"]
             .map(|name| directory.join(name));
@@ -759,7 +788,7 @@ fn operations(directory: &Path, pseudo_refs: PseudoRefs) -> Vec<Operation> {
         onto: read(&state.join("onto")),
         step: step(state, interactive),
         stopped: rebase_head.clone(),
-        commands: interactive.then(|| Commands::read(state)).flatten(),
+        commands: interactive.then(|| Commands::read(root, state)).flatten(),
         stop: Box::new(Stop {
             applying: !interactive || directory.join("MERGE_MSG").exists(),
             amend: read(&state.join("amend")),
@@ -1008,6 +1037,109 @@ mod tests {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{stdout}");
         assert!(stdout.contains("1 passed"), "{stdout}");
+    }
+
+    #[test]
+    fn rebase_steps_link_only_commit_operands() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        for (command, expected) in [
+            ("label", None),
+            ("reset", None),
+            ("merge", None),
+            ("exec", None),
+            ("pick", Some(hash)),
+            ("d", Some(hash)),
+            ("fixup", Some(hash)),
+            ("f -c", Some(hash)),
+            ("merge -C", Some(hash)),
+            ("m -c", Some(hash)),
+        ] {
+            let line = format!("{command} {hash}");
+            assert_eq!(command_commit(&line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn rebase_steps_skip_comments_with_a_configured_prefix() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        git(&["config", "core.commentString", "NOTE"]);
+        let rebase = Path::new(".git/rebase-merge");
+        fs::create_dir(rebase).unwrap();
+        fs::write(
+            rebase.join("git-rebase-todo"),
+            "NOTE later\nexec echo next\nbreak\n",
+        )
+        .unwrap();
+        let reader = Reader::new(directory.path().to_owned());
+        let steps = reader.state(None, Changes::default()).steps.unwrap();
+        assert_eq!(steps.remaining, 2);
+        assert_eq!(steps.nearest[0].label.to_string(), "Next: exec echo next");
+        assert_eq!(steps.nearest[1].label.to_string(), "Next: break");
+    }
+
+    #[test]
+    fn sparse_index_without_sparse_directories_omits_the_percentage() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("file.txt", "text\n").unwrap();
+        git(&["add", "file.txt"]);
+        git(&["commit", "-qm", "first"]);
+        git(&["sparse-checkout", "set", "--sparse-index"]);
+        let reader = Reader::new(directory.path().to_owned());
+        assert_eq!(
+            reader.checkout(None).sparse,
+            Some(Sparse { percentage: None })
+        );
+        git(&["config", "--worktree", "index.sparse", "false"]);
+        assert_eq!(
+            reader.checkout(None).sparse,
+            Some(Sparse {
+                percentage: Some(100)
+            })
+        );
+    }
+
+    #[test]
+    fn sparse_checkout_counts_restored_files_without_an_index_write() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        for folder in ["included", "excluded"] {
+            fs::create_dir(folder).unwrap();
+            fs::write(format!("{folder}/file.txt"), "text\n").unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        git(&["sparse-checkout", "set", "--no-sparse-index", "included"]);
+        let reader = Reader::new(directory.path().to_owned());
+        assert_eq!(reader.checkout(None).sparse.unwrap().percentage, Some(50));
+
+        let index = git_dir(directory.path()).unwrap().join("index");
+        let before = stamp(&index);
+        fs::create_dir_all("excluded").unwrap();
+        fs::write("excluded/file.txt", "text\n").unwrap();
+        assert_eq!(stamp(&index), before);
+        assert_eq!(reader.checkout(None).sparse.unwrap().percentage, Some(100));
+    }
+
+    #[test]
+    fn sparse_checkout_follows_its_setting_when_the_index_is_unchanged() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("file.txt", "text\n").unwrap();
+        git(&["add", "file.txt"]);
+        git(&["commit", "-qm", "first"]);
+        git(&["config", "core.sparseCheckout", "true"]);
+        fs::create_dir_all(".git/info").unwrap();
+        fs::write(".git/info/sparse-checkout", "/*\n").unwrap();
+        let reader = Reader::new(directory.path().to_owned());
+        assert!(reader.checkout(None).sparse.is_some());
+        git(&["config", "core.sparseCheckout", "false"]);
+        assert!(reader.checkout(None).sparse.is_none());
     }
 
     #[test]

@@ -66,13 +66,23 @@ use ratatui::Terminal;
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    let (no_pager, args) = print::no_pager_option(&args);
+    let print::LeadingOptions {
+        no_pager,
+        color,
+        args,
+    } = match print::leading_options(&args) {
+        Ok(leading) => leading,
+        Err(error) => {
+            eprintln!("glog: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     if let Some(information) = help::information(args) {
         println!("{information}");
         return ExitCode::SUCCESS;
     }
     if no_pager || !io::stdout().is_terminal() {
-        return match print::print(args) {
+        return match print::print(args, color) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("glog: {error}");
@@ -80,7 +90,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    let mut app = match launch_or_fall_back(args, true, &git::Cancel::default()) {
+    let mut app = match launch_or_fall_back(args, color, true, &git::Cancel::default()) {
         Ok(Launch::Interactive(app)) => app,
         Ok(Launch::Print(text)) => {
             print!("{text}");
@@ -124,7 +134,11 @@ fn main() -> ExitCode {
     let result = result.and_then(|message| {
         restored?;
         if let Some(picker) = app.branch_picker() {
-            ansi::write_lines(io::stdout().lock(), branches::summary(picker))?;
+            print::write_lines(
+                Command::Branch,
+                picker.branch_color.or(print::session_color()),
+                branches::summary(picker),
+            )?;
         }
         Ok(message)
     });
@@ -215,11 +229,12 @@ fn launch(
     inherited_blame_date: Option<&str>,
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
-    let background_reflog = startup && io::stdout().is_terminal();
+    let output = LaunchOutput::interactive(startup);
     launch_in(
         args,
+        print::ColorWhen::Unspecified,
         startup,
-        background_reflog,
+        output,
         inherited_blame_date,
         cancel,
     )
@@ -230,35 +245,55 @@ fn launch(
 /// error instead, as restarts must not quit.
 fn launch_or_fall_back(
     args: &[String],
+    color: print::ColorWhen,
     startup: bool,
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
-    let error = match launch(args, startup, None, cancel) {
+    let output = LaunchOutput::interactive(startup);
+    let error = match launch_in(args, color, startup, output, None, cancel) {
         Err(error) if args.first().is_some_and(|first| first == OPEN_WHEN_EMPTY) => error,
         launched => return launched,
     };
     // The failed launch may have already set this session's options.
     let startup = startup && !patch_options::initialized();
-    let mut launched = launch(&[OPEN_WHEN_EMPTY.to_owned()], startup, None, cancel);
+    let default_view = [OPEN_WHEN_EMPTY.to_owned()];
+    let mut launched = launch_in(&default_view, color, startup, output, None, cancel);
     if let Ok(Launch::Interactive(app)) = &mut launched {
         app.status = Some(error);
     }
     launched
 }
 
-/// [`launch`], loading a Reflog in the background when `background_reflog`,
-/// as on a terminal, where its first entries show while the rest load.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LaunchOutput {
+    Interactive,
+    InteractiveWithBackgroundReflog,
+    Print,
+}
+
+impl LaunchOutput {
+    fn interactive(startup: bool) -> Self {
+        if startup && io::stdout().is_terminal() {
+            Self::InteractiveWithBackgroundReflog
+        } else {
+            Self::Interactive
+        }
+    }
+}
+
+/// Load a view for interactive use or printing.
 fn launch_in(
     args: &[String],
+    color: print::ColorWhen,
     startup: bool,
-    background_reflog: bool,
+    output: LaunchOutput,
     inherited_blame_date: Option<&str>,
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
     let (args, open_when_empty, resume) = split_restart_args(args);
     if let Some((settings, link)) = github_link_args(args) {
         let link = link?;
-        initialize_session(settings, startup)?;
+        initialize_session(settings, color, startup)?;
         let (command, mut app) = link.open(inherited_blame_date, cancel)?;
         cancel.check()?;
         app.blame_date = inherited_blame_date.map(str::to_owned);
@@ -272,13 +307,14 @@ fn launch_in(
     } else {
         command.parse_patch_options(&command_args)?
     };
+    let (own_color, command_args) = command.color_option(command_args)?;
+    let color = own_color.or(color);
     let blame_date = if command.has_literal_operands() {
         None
     } else {
         blame::date_style(&command_args, command.git_options())
     };
     let blame_date = blame_date.or_else(|| inherited_blame_date.map(str::to_owned));
-    initialize_session(settings, startup)?;
     let command_args = command_args.as_slice();
     let (log_format, mut log_options, git_args) = if command == Command::Log {
         log_format::parse_args(command_args)?
@@ -289,6 +325,10 @@ fn launch_in(
             command_args.to_vec(),
         )
     };
+    if output == LaunchOutput::Print && command == Command::Log {
+        print::validate_log_options(&git_args)?;
+    }
+    initialize_session(settings, color, startup)?;
     let watch = log_options.watch || command == Command::Status;
     let watch_source = match command {
         Command::Status => Some(app::WatchSource::log(Vec::new())),
@@ -308,11 +348,13 @@ fn launch_in(
         Command::LsFiles => grep::load_files(command_args, cancel),
         Command::GithubSearch => github_search::load_app(command_args, cancel),
         Command::GithubReadFile => github_search::load_file_app(command_args, cancel),
-        Command::Reflog if background_reflog => Ok(git::start_reflog_app(command_args)),
+        Command::Reflog if output == LaunchOutput::InteractiveWithBackgroundReflog => {
+            Ok(git::start_reflog_app(command_args))
+        }
         Command::Reflog => git::load_reflog_app(command_args),
         Command::Stash => stash::load_app(command_args),
         Command::Bisect => bisect::load_app(command_args),
-        Command::Branch => match branches::load(command_args, open_when_empty) {
+        Command::Branch => match branches::load(command_args, open_when_empty, color) {
             Ok(branches::Launch::Print(text)) => return Ok(Launch::Print(text)),
             Ok(branches::Launch::Interactive(app)) => Ok(*app),
             Err(error) => Err(error),
@@ -344,7 +386,12 @@ fn launch_in(
     if let Some(query) = log_options.search.take().and_then(search::Seed::query) {
         app.search = Some(query.for_patch());
     }
-    initialize_log_filters(&mut app, log_options);
+    if output == LaunchOutput::Print {
+        // Without a cursor to keep in view, every fold stays folded.
+        apply_log_filters(&mut app, log_options);
+    } else {
+        initialize_log_filters(&mut app, log_options);
+    }
 
     if command == Command::Log {
         app.log_format = log_format;
@@ -371,8 +418,15 @@ fn github_link_args(
     Some((settings, github_link::from_args(&rest)?))
 }
 
-fn initialize_session(settings: patch_options::Options, startup: bool) -> Result<(), String> {
+/// `color` is the setting of the command that starts the session, which later
+/// commands use unless they have their own.
+fn initialize_session(
+    settings: patch_options::Options,
+    color: print::ColorWhen,
+    startup: bool,
+) -> Result<(), String> {
     if startup {
+        print::initialize_session_color(color);
         patch_options::initialize(settings);
     } else if settings != patch_options::Options::default() {
         return Err("Set --color-moved, --context, and -U options when starting glog".into());
@@ -493,6 +547,10 @@ fn restart_args(
 ) -> Vec<String> {
     let mut args = reopen_args(app, launched, launch_args, session);
     args.insert(0, OPEN_WHEN_EMPTY.to_owned());
+    // Before the command, where it applies whichever view reopens.
+    if let Some(color) = print::session_color().arg() {
+        args.insert(0, color.to_owned());
+    }
     args
 }
 
@@ -608,7 +666,19 @@ fn initialize_views(app: &mut App, command: Command, git_args: &[String]) {
     app.views.activate(view);
 }
 
+/// Fold and filter the Log, keeping its cursor on a visible row.
 fn initialize_log_filters(app: &mut App, options: log_format::LogOptions) {
+    if app.history != app::History::Log {
+        return;
+    }
+    apply_log_filters(app, options);
+    app.log_folds.reveal(app.selected, &app.commits);
+    if app.mode == app::Mode::Log {
+        app.top();
+    }
+}
+
+fn apply_log_filters(app: &mut App, options: log_format::LogOptions) {
     if app.history != app::History::Log {
         return;
     }
@@ -618,10 +688,6 @@ fn initialize_log_filters(app: &mut App, options: log_format::LogOptions) {
     app.log_folds.hide_merges = options.hide_merges;
     // As on watch refreshes, a failure leaves the Log unfolded and says why.
     app.refresh_log_folds();
-    app.log_folds.reveal(app.selected, &app.commits);
-    if app.mode == app::Mode::Log {
-        app.top();
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -660,6 +726,30 @@ impl Command {
         match self {
             Command::Log | Command::Show => patch_options::parse_commit_args(args),
             _ => patch_options::parse_command_args(args, self.git_options()),
+        }
+    }
+
+    /// The command's own color setting, and the arguments to load it with.
+    /// Every command is listed, so that a new one has to choose.
+    fn color_option(self, args: Vec<String>) -> Result<(print::ColorWhen, Vec<String>), String> {
+        use Command::*;
+        let unspecified = print::ColorWhen::Unspecified;
+        match self {
+            Stash if args.first().is_some_and(|arg| arg == "show") => Ok((unspecified, args)),
+            // Git's output has to remain parseable.
+            Branch | Reflog | Stash => print::color_option(self, &args, unspecified),
+            Log | RangeDiff => {
+                let (color, mut args) = print::color_option(self, &args, unspecified)?;
+                if color != unspecified {
+                    // Git would resolve automatic color for a pipe.
+                    args.insert(0, color.view_arg().to_owned());
+                }
+                Ok((color, args))
+            }
+            Grep => Ok((grep::color_option(&args)?, args)),
+            // These have no color option.
+            Blame | Bisect | Show | Diff | LsFiles | OpenFile | GithubSearch | GithubReadFile
+            | Status => Ok((unspecified, args)),
         }
     }
 
@@ -1044,6 +1134,35 @@ mod tests {
     }
 
     #[test]
+    fn lists_that_print_take_color_options_when_opened() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        std::fs::write("file.txt", "first\n").unwrap();
+        git(&["add", "file.txt"]);
+        git(&["commit", "-qm", "first"]);
+        std::fs::write("file.txt", "second\n").unwrap();
+        git(&["stash", "-q"]);
+        let open = |command: &[&str], option: &str| {
+            let args: Vec<_> = (command.iter().copied().chain([option]))
+                .map(str::to_owned)
+                .collect();
+            match launch(&args, false, None, &git::Cancel::default())? {
+                Launch::Interactive(mut app) => app.settle(),
+                _ => Ok(()),
+            }
+        };
+        for command in [&["log"][..], &["branch"], &["reflog"], &["stash", "list"]] {
+            assert_eq!(open(command, "--color=never"), Ok(()), "{command:?}");
+        }
+        for command in ["branch", "reflog", "stash"] {
+            let error = open(&[command], "--color=sometimes").unwrap_err();
+            assert!(error.contains("invalid --color value"), "{error}");
+        }
+    }
+
+    #[test]
     fn restart_round_trips_log_and_show_modes() {
         use git::tests::{git, CurrentDirGuard, TestDirectory};
         let directory = TestDirectory::new();
@@ -1294,6 +1413,178 @@ mod tests {
     }
 
     #[test]
+    fn a_color_option_holds_for_the_session_wherever_it_is_given() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        // A process has one session, so each start runs this test in a child.
+        const CHILD: &str = "GLOG_TEST_SESSION_COLOR_CHILD";
+        const STARTS: &[&[&str]] = &[
+            &["--color=never"],
+            &["--no-color", "log"],
+            &["log", "--color=never"],
+            &["--color=always", "log", "--color=never"],
+            &["--color=never", "show"],
+            &["--color=never", "range-diff", "main...side"],
+            &["range-diff", "--color=never", "main...side"],
+            &["--color=never", "grep", "file"],
+            &["grep", "--color=never", "file"],
+            &["--color=NEVER", "branch"],
+            &["branch", "--no-color"],
+            &["reflog", "--color=never"],
+            &["--color=never", "--open-when-empty", "status"],
+        ];
+        if let Some(start) = env::var_os(CHILD) {
+            let start: usize = start.to_str().unwrap().parse().unwrap();
+            let open = |args: &[&str], startup| {
+                let args: Vec<_> = args.iter().map(|&arg| arg.to_owned()).collect();
+                let leading = print::leading_options(&args).unwrap();
+                let launched = launch_in(
+                    leading.args,
+                    leading.color,
+                    startup,
+                    LaunchOutput::Interactive,
+                    None,
+                    &git::Cancel::default(),
+                );
+                match launched {
+                    Ok(Launch::Interactive(app)) => app,
+                    Ok(_) => panic!("{args:?} did not open"),
+                    Err(error) => panic!("{args:?}: {error}"),
+                }
+            };
+            let colored = |app: &App| {
+                if let Some(view) = &app.grep_view {
+                    return view.color;
+                }
+                match &app.range_diff_view {
+                    Some(view) => view.lines.concat().contains('\x1b'),
+                    None => app
+                        .commits
+                        .iter()
+                        .any(|c| c.graph.concat().contains('\x1b')),
+                }
+            };
+            let first = open(STARTS[start], true);
+            assert_eq!(print::session_color(), print::ColorWhen::Never);
+            let restart = restart_args(&first, restart_target(&first), &["log".into()], &[]);
+            let restart = print::leading_options(&restart).unwrap();
+            assert_eq!(restart.color, print::ColorWhen::Never);
+            assert_eq!(restart.args[0], OPEN_WHEN_EMPTY);
+            for (command, rest) in [
+                ("log", &["--all"][..]),
+                ("range-diff", &["main...side"]),
+                ("grep", &["file"]),
+            ] {
+                let plain = open(&[&[command], rest].concat(), false);
+                assert!(!colored(&plain), "{command}");
+                for own in ["--color=always", "--color=auto"] {
+                    let own = open(&[&[command, own], rest].concat(), false);
+                    assert!(colored(&own), "{command}");
+                }
+            }
+            return;
+        }
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&["checkout", "-qb", "side"]);
+        std::fs::write("side.txt", "file\n").unwrap();
+        git(&["add", "side.txt"]);
+        git(&["commit", "-qm", "side"]);
+        git(&["checkout", "-q", "main"]);
+        std::fs::write("main.txt", "file\n").unwrap();
+        git(&["add", "main.txt"]);
+        git(&["commit", "-qm", "main"]);
+        for (index, start) in STARTS.iter().enumerate() {
+            let output = std::process::Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::a_color_option_holds_for_the_session_wherever_it_is_given",
+                ])
+                .current_dir(directory.path())
+                .env(CHILD, index.to_string())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{start:?}: {stdout}");
+            assert!(stdout.contains("1 passed"), "{start:?}: {stdout}");
+        }
+    }
+
+    #[test]
+    fn terminal_branch_fallback_honors_explicit_color() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&["config", "color.ui", "always"]);
+        git(&["config", "color.branch.current", "green"]);
+
+        for args in [
+            &["--color=never", "branch"][..],
+            &["branch", "--color=never"],
+            &["--color=always", "branch", "--color=never"],
+        ] {
+            let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let leading = print::leading_options(&args).unwrap();
+            let Launch::Print(text) =
+                launch_or_fall_back(leading.args, leading.color, false, &git::Cancel::default())
+                    .unwrap()
+            else {
+                panic!("expected the branch list for {args:?}");
+            };
+            assert_eq!(text, "* main\n", "{args:?}");
+        }
+    }
+
+    #[test]
+    fn opened_branches_keep_their_color_option() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&["branch", "other"]);
+
+        let args = ["branch", "--color=never"].map(str::to_owned);
+        let Ok(Launch::Interactive(app)) = launch(&args, false, None, &git::Cancel::default())
+        else {
+            panic!("{args:?} did not open");
+        };
+        let picker = app.branch_picker().unwrap();
+        assert_eq!(picker.branch_color, print::ColorWhen::Never);
+    }
+
+    #[test]
+    fn terminal_branch_fallback_resolves_explicit_auto() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&["config", "color.branch", "never"]);
+        git(&["config", "color.branch.current", "green"]);
+
+        let branch_text = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let leading = print::leading_options(&args).unwrap();
+            let Launch::Print(text) =
+                launch_or_fall_back(leading.args, leading.color, false, &git::Cancel::default())
+                    .unwrap()
+            else {
+                panic!("expected the branch list for {args:?}");
+            };
+            text
+        };
+        assert_eq!(branch_text(&["branch"]), "* main\n");
+        let text = branch_text(&["--color=never", "branch", "--color=auto"]);
+        assert_eq!(ansi::plain(&text), "* main\n");
+        let colored = print::ColorWhen::Auto.colors_terminal(Command::Branch);
+        assert_eq!(text.contains("\x1b[32m"), colored, "{text:?}");
+    }
+
+    #[test]
     fn restart_opens_the_default_view_when_its_branch_is_gone() {
         use git::tests::{git, CurrentDirGuard, TestDirectory};
         let directory = TestDirectory::new();
@@ -1304,9 +1595,12 @@ mod tests {
         git(&["commit", "-qm", "initial"]);
 
         let args = ["--open-when-empty", "log", "refs/heads/deleted", "--"].map(str::to_owned);
-        let Ok(Launch::Interactive(app)) =
-            launch_or_fall_back(&args, false, &git::Cancel::default())
-        else {
+        let Ok(Launch::Interactive(app)) = launch_or_fall_back(
+            &args,
+            print::ColorWhen::Unspecified,
+            false,
+            &git::Cancel::default(),
+        ) else {
             panic!("{args:?} did not open");
         };
         assert!(app.status.is_some(), "{args:?} did not report its error");
@@ -1324,9 +1618,14 @@ mod tests {
         git(&["tag", "unlogged"]);
 
         let args = ["--open-when-empty", "reflog", "unlogged"].map(str::to_owned);
-        let Ok(Launch::Interactive(mut app)) =
-            launch_in(&args, false, true, None, &git::Cancel::default())
-        else {
+        let Ok(Launch::Interactive(mut app)) = launch_in(
+            &args,
+            print::ColorWhen::Unspecified,
+            false,
+            LaunchOutput::InteractiveWithBackgroundReflog,
+            None,
+            &git::Cancel::default(),
+        ) else {
             panic!("{args:?} did not open");
         };
         while app.pending_reflog.is_some() {

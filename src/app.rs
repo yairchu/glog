@@ -656,6 +656,8 @@ pub struct App {
     /// configured one. Views opened from this one inherit it unless their
     /// command requests another.
     pub(crate) blame_date: Option<String>,
+    /// When to color the branch list printed on quitting, if its command says.
+    pub(crate) branch_color: crate::print::ColorWhen,
     followed_show_reference: bool,
     log_back: Vec<LogBookmark>,
     pub visible_log_links: Vec<(ratatui::layout::Rect, LogLink)>,
@@ -837,6 +839,7 @@ impl App {
             reference_back: None,
             followed_args: None,
             blame_date: None,
+            branch_color: crate::print::ColorWhen::default(),
             followed_show_reference: false,
             log_back: Vec::new(),
             visible_log_links: Vec::new(),
@@ -1981,14 +1984,15 @@ impl App {
         }
     }
 
-    /// Wait for everything still loading in the background.
+    /// Wait for everything still loading in the background, failing if the
+    /// view cannot be shown as requested.
     pub fn settle(&mut self) -> Result<(), String> {
         while let Some(pending) = &self.pending_reflog {
             let (snapshot, update) = pending.result.recv().map_err(|_| "reflog reader stopped")?;
             self.apply_reflog(snapshot, update)?;
         }
         self.settle_log();
-        Ok(())
+        self.log_folds.status()
     }
 
     pub fn toggle_watch(&mut self) {

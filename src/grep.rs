@@ -6,6 +6,7 @@ use crate::{
     github_search::Location,
     keys::{self, Keymap},
     pager::PagerView,
+    print::{self, ColorWhen},
 };
 use ratatui::{
     layout::Rect,
@@ -145,7 +146,7 @@ pub struct View {
     directories: BTreeMap<(usize, Vec<u8>), usize>,
     /// Each file's index and header node, by source and path.
     file_nodes: HashMap<(usize, Vec<u8>), (usize, usize)>,
-    color: bool,
+    pub(crate) color: bool,
     /// Files whose syntax colors were requested.
     highlighted: usize,
     highlighting: Option<Highlighting>,
@@ -182,17 +183,32 @@ enum PatternOption {
     File,
 }
 
-/// Keep matching options and patterns intact, but reserve the output layout
-/// for the tree. Pin commit revisions before grep so later ref moves cannot
-/// make a result open a different version of its file.
-fn arguments(args: &[String]) -> Result<Arguments, String> {
+/// The options before the pattern or revisions.
+struct Options {
+    git: Vec<String>,
+    /// How many arguments they take up.
+    len: usize,
+    cached: bool,
+    has_pattern: bool,
+    restricted: bool,
+    query: Option<String>,
+    fixed: Option<bool>,
+    color: ColorWhen,
+}
+
+/// The color setting among the arguments, which can also name patterns.
+pub fn color_option(args: &[String]) -> Result<ColorWhen, String> {
+    Ok(options(args)?.color)
+}
+
+fn options(args: &[String]) -> Result<Options, String> {
     let mut output = Vec::new();
-    let mut sources = vec![Source::Worktree];
+    let mut cached = false;
     let mut has_pattern = false;
     let mut restricted = false;
     let mut query = None;
     let mut fixed = None;
-    let mut color = true;
+    let mut color = ColorWhen::Unspecified;
     let mut index = 0;
     // Like Git, stop reading options at the first non-option argument.
     while let Some(arg) = args.get(index) {
@@ -203,15 +219,17 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
             let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
             match name {
                 "--max-depth" | "--max-count" | "--threads" => takes_value = !arg.contains('='),
-                "--cached" => sources[0] = Source::Index,
+                "--cached" => cached = true,
                 "--untracked" | "--exclude-standard" | "--no-exclude-standard" |
                 "--recursive" | "--no-recursive" | "--all-match" | "--and" | "--or" |
                 "--line-number" | "--null" | "--full-name" => {}
                 "--not" | "--word-regexp" | "--invert-match" | "--ignore-case" => restricted = true,
                 "--extended-regexp" | "--perl-regexp" | "--basic-regexp" => fixed = Some(false),
                 "--fixed-strings" => fixed = Some(true),
-                "--color" => color = !arg.eq_ignore_ascii_case("--color=never"),
-                "--no-color" => color = false,
+                "--color" | "--no-color" => {
+                    color = ColorWhen::from_arg(arg)
+                        .ok_or_else(|| format!("unsupported grep option {arg:?}"))??;
+                }
                 _ => return Err(format!("unsupported grep option {arg:?}; use matching options such as -i, -w, -F, -e, --cached, or --untracked; glog supplies the results layout")),
             }
         } else if arg.starts_with('-') && arg != "-" && arg != "--" {
@@ -261,7 +279,37 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
             has_pattern = true;
         }
     }
-    let mut rest = &args[index..];
+    Ok(Options {
+        git: output,
+        len: index,
+        cached,
+        has_pattern,
+        restricted,
+        query,
+        fixed,
+        color,
+    })
+}
+
+/// Keep matching options and patterns intact, but reserve the output layout
+/// for the tree. Pin commit revisions before grep so later ref moves cannot
+/// make a result open a different version of its file.
+fn arguments(args: &[String]) -> Result<Arguments, String> {
+    let Options {
+        git: mut output,
+        len,
+        cached,
+        has_pattern,
+        restricted,
+        mut query,
+        fixed,
+        color,
+    } = options(args)?;
+    let mut sources = vec![match cached {
+        true => Source::Index,
+        false => Source::Worktree,
+    }];
+    let mut rest = &args[len..];
     if !has_pattern {
         // Before the positional pattern, -- only ends options.
         if let Some((separator, after)) = rest.split_first().filter(|(arg, _)| *arg == "--") {
@@ -315,7 +363,7 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
     Ok(Arguments {
         git: output,
         sources,
-        color,
+        color: color.or(print::session_color()).colors_view(),
         // Regexes can depend on source boundaries, and Git's case folding
         // depends on its locale. Both can diverge from pager searches.
         query: query.filter(|pattern| {

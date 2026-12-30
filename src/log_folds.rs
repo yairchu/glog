@@ -310,6 +310,12 @@ impl LogFolds {
         self.folds.poll(Rows::new(commits))
     }
 
+    /// Why the requested folds and filters are not shown, if reading the
+    /// history they need failed.
+    pub fn status(&self) -> Result<(), String> {
+        self.folds.status()
+    }
+
     /// Wait for a background read, as if `poll` ran once it completed.
     pub fn settle(&mut self, commits: &[Commit]) -> Option<Result<(), String>> {
         self.folds.settle(Rows::new(commits))
@@ -432,6 +438,7 @@ fn flip(row: &str) -> String {
             '╮' => '╯',
             '╯' => '╮',
             '┴' => '┬',
+            '┬' => '┴',
             other => other,
         })
         .collect()
@@ -3125,6 +3132,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn settling_fails_when_filters_cannot_be_applied() {
+        let commits = vec![commit("a", &["omitted"]), commit("b", &[])];
+        for (ancestry, settled) in [
+            (None, Err("no Git".to_owned())),
+            (
+                Some(Ancestry::from([("omitted".into(), vec!["b".into()])])),
+                Ok(()),
+            ),
+        ] {
+            let mut app = crate::app::App::new(commits.clone());
+            app.log_folds = folds_with(ancestry);
+            app.log_folds.hidden_types.insert("fix".into());
+            app.refresh_log_folds();
+            assert_eq!(app.settle(), settled);
+        }
+    }
+
     /// Make a request, then wait for the omitted history it reads, as if
     /// the App polled until the read completed.
     fn settled(
@@ -4994,6 +5019,12 @@ mod tests {
                 assert_eq!(rows, folds.display_height(index, commit));
             }
         }
+    }
+
+    #[test]
+    fn reversed_octopus_merges_join_the_branches_above_them() {
+        assert_eq!(flip("●─┬─┼─╮"), "●─┴─┼─╯");
+        assert_eq!(flip("├─┴─╯"), "├─┬─╮");
     }
 
     #[test]

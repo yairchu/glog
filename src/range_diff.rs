@@ -29,7 +29,7 @@ fn command(args: &[String], repository: Option<&git::Repository>) -> std::proces
         .args([
             "--no-pager",
             "range-diff",
-            "--color=always",
+            crate::print::session_color().view_arg(),
             "--no-ext-diff",
         ])
         .args(args);
@@ -110,7 +110,7 @@ impl Pair {
 /// Git's colored lines, wrapped to the screen, with a line cursor for search.
 pub struct View {
     heading: Option<String>,
-    lines: Vec<String>,
+    pub(crate) lines: Vec<String>,
     /// The lines naming pairs of commits, each followed by its changes.
     pairs: Vec<usize>,
     /// Those of `pairs` whose changes are hidden.
