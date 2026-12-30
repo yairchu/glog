@@ -1039,6 +1039,26 @@ mod tests {
     }
 
     #[test]
+    fn rebase_steps_link_only_commit_operands() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        for (command, expected) in [
+            ("label", None),
+            ("reset", None),
+            ("merge", None),
+            ("exec", None),
+            ("pick", Some(hash)),
+            ("d", Some(hash)),
+            ("fixup", Some(hash)),
+            ("f -c", Some(hash)),
+            ("merge -C", Some(hash)),
+            ("m -c", Some(hash)),
+        ] {
+            let line = format!("{command} {hash}");
+            assert_eq!(command_commit(&line), expected, "{line}");
+        }
+    }
+
+    #[test]
     fn rebase_steps_skip_comments_with_a_configured_prefix() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
