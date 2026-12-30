@@ -956,6 +956,18 @@ pub(crate) fn diff_bundle(arg: &str) -> Option<(&str, &str)> {
     Some(short.split_at(flags))
 }
 
+/// `arg` without `-z`, also when bundled as in `-wz`, or `None` if nothing
+/// is left. It only changes how Git separates its output, which glog parses.
+fn without_nul_option(arg: &str) -> Option<String> {
+    match diff_bundle(arg) {
+        Some((flags, option)) if flags.contains('z') => {
+            let rest = flags.replace('z', "") + option;
+            (!rest.is_empty()).then(|| format!("-{rest}"))
+        }
+        _ => Some(arg.to_owned()),
+    }
+}
+
 /// Which Git option grammar a command's arguments follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GitOptions {
@@ -1046,6 +1058,9 @@ pub fn parse_args(args: &[String]) -> Result<(LogFormat, LogOptions, Vec<String>
     let mut ignore_case = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
+        let Some(arg) = &without_nul_option(arg) else {
+            continue;
+        };
         if takes_git_value(arg) {
             let value = args
                 .next()
@@ -1154,6 +1169,13 @@ pub(crate) mod tests {
         let (_, options, forwarded) = super::parse_args(&rest).unwrap();
         assert!(!options.watch);
         assert_eq!(forwarded, args);
+    }
+
+    #[test]
+    fn log_leaves_out_nul_separators() {
+        let args = ["-z", "-wz", "-zS", "-z", "--grep", "-z", "--", "-z"].map(str::to_owned);
+        let (_, _, forwarded) = super::parse_args(&args).unwrap();
+        assert_eq!(forwarded, ["-w", "-S", "-z", "--grep", "-z", "--", "-z"]);
     }
 
     #[test]

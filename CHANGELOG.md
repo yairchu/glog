@@ -42,6 +42,7 @@ Notable user-visible changes to `glog` are recorded here. This project follows
   `--boundary` lists a commit above another that descends from it.
 - Log no longer shows stray graph characters after some subjects when given options
   such as `-p` or `--stat`.
+- Log no longer shows garbled commits when given `-z`.
 
 ## 1.9.0 - 2026-12-28
 
