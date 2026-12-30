@@ -406,7 +406,7 @@ impl Reader {
         let sparse = match &cache.sparse {
             _ if !directory.join("info/sparse-checkout").exists() => None,
             // Not cached, as the setting can change without the index.
-            _ if !sparse_enabled(&self.root) => None,
+            _ if !config_enabled(&self.root, "core.sparseCheckout") => None,
             Some((read, sparse)) if *read == index => *sparse,
             _ => {
                 let sparse = count_sparse(&self.root);
@@ -414,6 +414,16 @@ impl Reader {
                 sparse
             }
         };
+        let sparse = sparse.map(|mut sparse| {
+            if sparse.percentage.is_some()
+                && config_enabled(&self.root, "core.sparseCheckoutCone")
+                && config_enabled(&self.root, "index.sparse")
+            {
+                // Git can use a sparse index without any directory entries to collapse.
+                sparse.percentage = None;
+            }
+            sparse
+        });
         Checkout { origin, sparse }
     }
 
@@ -551,8 +561,8 @@ impl CheckedOut {
     }
 }
 
-fn sparse_enabled(root: &Path) -> bool {
-    output(root, &["config", "--type=bool", "core.sparseCheckout"])
+fn config_enabled(root: &Path, key: &str) -> bool {
+    output(root, &["config", "--type=bool", key])
         .is_some_and(|enabled| enabled.trim_end() == "true")
 }
 
@@ -1046,6 +1056,29 @@ mod tests {
         assert_eq!(steps.remaining, 2);
         assert_eq!(steps.nearest[0].label.to_string(), "Next: exec echo next");
         assert_eq!(steps.nearest[1].label.to_string(), "Next: break");
+    }
+
+    #[test]
+    fn sparse_index_without_sparse_directories_omits_the_percentage() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        fs::write("file.txt", "text\n").unwrap();
+        git(&["add", "file.txt"]);
+        git(&["commit", "-qm", "first"]);
+        git(&["sparse-checkout", "set", "--sparse-index"]);
+        let reader = Reader::new(directory.path().to_owned());
+        assert_eq!(
+            reader.checkout(None).sparse,
+            Some(Sparse { percentage: None })
+        );
+        git(&["config", "--worktree", "index.sparse", "false"]);
+        assert_eq!(
+            reader.checkout(None).sparse,
+            Some(Sparse {
+                percentage: Some(100)
+            })
+        );
     }
 
     #[test]
