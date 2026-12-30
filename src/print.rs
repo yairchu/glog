@@ -215,7 +215,14 @@ fn lines(
         // format and configured colors.
         args.insert(0, OPEN_WHEN_EMPTY.into());
     }
-    let mut app = match launch_in(&args, startup, false, None, &git::Cancel::default())? {
+    let mut app = match launch_in(
+        &args,
+        ColorWhen::Auto,
+        startup,
+        false,
+        None,
+        &git::Cancel::default(),
+    )? {
         Launch::Interactive(app) => app,
         Launch::Empty(message) => {
             eprintln!("glog: {message}");
@@ -253,7 +260,7 @@ fn detached_head(app: &App) -> Result<Vec<Line<'static>>, String> {
     if on_branch {
         return Ok(Vec::new());
     }
-    Ok(branches::git_list(&["--color=always"])?
+    Ok(branches::git_list(ColorWhen::Always)?
         .lines()
         .filter(|line| ansi::plain(line).starts_with("* "))
         .map(ansi::parse_line)

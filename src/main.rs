@@ -228,6 +228,7 @@ fn launch(
     let background_reflog = startup && io::stdout().is_terminal();
     launch_in(
         args,
+        print::ColorWhen::Auto,
         startup,
         background_reflog,
         inherited_blame_date,
@@ -240,11 +241,12 @@ fn launch(
 /// error instead, as restarts must not quit.
 fn launch_or_fall_back(
     args: &[String],
-    _color: print::ColorWhen,
+    color: print::ColorWhen,
     startup: bool,
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
-    let error = match launch(args, startup, None, cancel) {
+    let background_reflog = startup && io::stdout().is_terminal();
+    let error = match launch_in(args, color, startup, background_reflog, None, cancel) {
         Err(error) if args.first().is_some_and(|first| first == OPEN_WHEN_EMPTY) => error,
         launched => return launched,
     };
@@ -261,6 +263,7 @@ fn launch_or_fall_back(
 /// as on a terminal, where its first entries show while the rest load.
 fn launch_in(
     args: &[String],
+    color: print::ColorWhen,
     startup: bool,
     background_reflog: bool,
     inherited_blame_date: Option<&str>,
@@ -283,13 +286,16 @@ fn launch_in(
     } else {
         command.parse_patch_options(&command_args)?
     };
-    // Only matters when printing, which takes it before launching.
-    let command_args = match command {
-        Command::Stash if command_args.first().is_some_and(|arg| arg == "show") => command_args,
-        Command::Branch | Command::Reflog | Command::Stash => {
-            print::color_option(command, &command_args, print::ColorWhen::default())?.1
+    // Branches can print even when launched from a terminal. The other
+    // lists strip color options here so Git's output remains parseable.
+    let (color, command_args) = match command {
+        Command::Stash if command_args.first().is_some_and(|arg| arg == "show") => {
+            (color, command_args)
         }
-        _ => command_args,
+        Command::Branch | Command::Reflog | Command::Stash => {
+            print::color_option(command, &command_args, color)?
+        }
+        _ => (color, command_args),
     };
     let blame_date = if command.has_literal_operands() {
         None
@@ -331,7 +337,7 @@ fn launch_in(
         Command::Reflog => git::load_reflog_app(command_args),
         Command::Stash => stash::load_app(command_args),
         Command::Bisect => bisect::load_app(command_args),
-        Command::Branch => match branches::load(command_args, open_when_empty) {
+        Command::Branch => match branches::load(command_args, open_when_empty, color) {
             Ok(branches::Launch::Print(text)) => return Ok(Launch::Print(text)),
             Ok(branches::Launch::Interactive(app)) => Ok(*app),
             Err(error) => Err(error),
@@ -1402,9 +1408,14 @@ mod tests {
         git(&["tag", "unlogged"]);
 
         let args = ["--open-when-empty", "reflog", "unlogged"].map(str::to_owned);
-        let Ok(Launch::Interactive(mut app)) =
-            launch_in(&args, false, true, None, &git::Cancel::default())
-        else {
+        let Ok(Launch::Interactive(mut app)) = launch_in(
+            &args,
+            print::ColorWhen::Auto,
+            false,
+            true,
+            None,
+            &git::Cancel::default(),
+        ) else {
             panic!("{args:?} did not open");
         };
         while app.pending_reflog.is_some() {
