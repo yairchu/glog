@@ -68,13 +68,13 @@ pub fn color_option(command: Command, args: &[String]) -> Result<(ColorWhen, Vec
     Ok((color, rest))
 }
 
-/// The command that `args` name once [`color_option`] removes the color options,
-/// which may come before it.
-fn printed_command(args: &[String]) -> (Command, &[String]) {
-    let start = (args.iter())
-        .position(|arg| ColorWhen::from_arg(arg).is_none())
-        .unwrap_or(args.len());
-    parse_command(&args[start..])
+/// `args` from the command on, after any color options before it.
+pub fn skip_color_options(mut args: &[String]) -> Result<&[String], String> {
+    while let Some(when) = args.first().and_then(|arg| ColorWhen::from_arg(arg)) {
+        when?;
+        args = &args[1..];
+    }
+    Ok(args)
 }
 
 /// The option asking Git to show changes with each commit, if any. As in Git,
@@ -141,7 +141,7 @@ const UNSUPPORTED: &str =
 
 /// Print the view that the arguments name.
 pub fn print(args: &[String]) -> Result<(), String> {
-    let (command, command_args) = printed_command(args);
+    let (command, command_args) = parse_command(skip_color_options(args)?);
     // Checked before loading, which can be slow.
     if !matches!(
         command,
@@ -264,11 +264,13 @@ mod tests {
     fn color_options_before_a_command_keep_it() {
         for color in ["--color=never", "--color", "--no-color"] {
             let args = [color, "--color=auto", "branch"].map(str::to_owned);
-            let (command, _) = printed_command(&args);
+            let (command, _) = parse_command(skip_color_options(&args).unwrap());
             assert_eq!(command, Command::Branch);
             let (_, launched) = color_option(command, &args).unwrap();
             assert_eq!(parse_command(&launched).0, command);
         }
+        let invalid = ["--color=sometimes", "branch"].map(str::to_owned);
+        assert!(skip_color_options(&invalid).is_err());
     }
 
     #[test]

@@ -80,6 +80,14 @@ fn main() -> ExitCode {
             }
         };
     }
+    // Color options only matter when printing, and would hide the command.
+    let args = match print::skip_color_options(args) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("glog: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let mut app = match launch_or_fall_back(args, true, &git::Cancel::default()) {
         Ok(Launch::Interactive(app)) => app,
         Ok(Launch::Print(text)) => {
