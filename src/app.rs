@@ -1981,14 +1981,15 @@ impl App {
         }
     }
 
-    /// Wait for everything still loading in the background.
+    /// Wait for everything still loading in the background, failing if the
+    /// view cannot be shown as requested.
     pub fn settle(&mut self) -> Result<(), String> {
         while let Some(pending) = &self.pending_reflog {
             let (snapshot, update) = pending.result.recv().map_err(|_| "reflog reader stopped")?;
             self.apply_reflog(snapshot, update)?;
         }
         self.settle_log();
-        Ok(())
+        self.log_folds.status()
     }
 
     pub fn toggle_watch(&mut self) {
