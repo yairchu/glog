@@ -409,7 +409,12 @@ fn launch_in(
     if let Some(query) = log_options.search.take().and_then(search::Seed::query) {
         app.search = Some(query.for_patch());
     }
-    initialize_log_filters(&mut app, log_options);
+    if output == LaunchOutput::Print {
+        // Without a cursor to keep in view, every fold stays folded.
+        apply_log_filters(&mut app, log_options);
+    } else {
+        initialize_log_filters(&mut app, log_options);
+    }
 
     if command == Command::Log {
         app.log_format = log_format;
@@ -673,7 +678,19 @@ fn initialize_views(app: &mut App, command: Command, git_args: &[String]) {
     app.views.activate(view);
 }
 
+/// Fold and filter the Log, keeping its cursor on a visible row.
 fn initialize_log_filters(app: &mut App, options: log_format::LogOptions) {
+    if app.history != app::History::Log {
+        return;
+    }
+    apply_log_filters(app, options);
+    app.log_folds.reveal(app.selected, &app.commits);
+    if app.mode == app::Mode::Log {
+        app.top();
+    }
+}
+
+fn apply_log_filters(app: &mut App, options: log_format::LogOptions) {
     if app.history != app::History::Log {
         return;
     }
@@ -683,10 +700,6 @@ fn initialize_log_filters(app: &mut App, options: log_format::LogOptions) {
     app.log_folds.hide_merges = options.hide_merges;
     // As on watch refreshes, a failure leaves the Log unfolded and says why.
     app.refresh_log_folds();
-    app.log_folds.reveal(app.selected, &app.commits);
-    if app.mode == app::Mode::Log {
-        app.top();
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

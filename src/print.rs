@@ -473,6 +473,27 @@ mod tests {
     }
 
     #[test]
+    fn printing_keeps_a_merge_folded_when_its_branch_is_listed_first() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&["checkout", "-qb", "side"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "side"]);
+        git(&["checkout", "-q", "main"]);
+        git(&["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+
+        // Leaves out base, so that side is the first row.
+        let args = ["log", "--fold-merges", "--reverse", "-n2"].map(str::to_owned);
+        let printed = lines(Command::Log, args.to_vec(), false).unwrap();
+        let [merge] = &printed[..] else {
+            panic!("expected only the folded merge, got {printed:?}");
+        };
+        assert!(merge.to_string().contains("1 merged commit"), "{merge:?}");
+    }
+
+    #[test]
     fn printing_line_history_accepts_bundled_quiet() {
         use git::tests::{git, CurrentDirGuard, TestDirectory};
         let directory = TestDirectory::new();
