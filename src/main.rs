@@ -90,7 +90,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    let mut app = match launch_or_fall_back(args, true, &git::Cancel::default()) {
+    let mut app = match launch_or_fall_back(args, color, true, &git::Cancel::default()) {
         Ok(Launch::Interactive(app)) => app,
         Ok(Launch::Print(text)) => {
             print!("{text}");
@@ -240,6 +240,7 @@ fn launch(
 /// error instead, as restarts must not quit.
 fn launch_or_fall_back(
     args: &[String],
+    _color: print::ColorWhen,
     startup: bool,
     cancel: &git::Cancel,
 ) -> Result<Launch, String> {
@@ -1341,6 +1342,33 @@ mod tests {
     }
 
     #[test]
+    fn terminal_branch_fallback_honors_explicit_color() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&["config", "color.ui", "always"]);
+        git(&["config", "color.branch.current", "green"]);
+
+        for args in [
+            &["--color=never", "branch"][..],
+            &["branch", "--color=never"],
+            &["--color=always", "branch", "--color=never"],
+        ] {
+            let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let leading = print::leading_options(&args).unwrap();
+            let Launch::Print(text) =
+                launch_or_fall_back(leading.args, leading.color, false, &git::Cancel::default())
+                    .unwrap()
+            else {
+                panic!("expected the branch list for {args:?}");
+            };
+            assert_eq!(text, "* main\n", "{args:?}");
+        }
+    }
+
+    #[test]
     fn restart_opens_the_default_view_when_its_branch_is_gone() {
         use git::tests::{git, CurrentDirGuard, TestDirectory};
         let directory = TestDirectory::new();
@@ -1351,9 +1379,12 @@ mod tests {
         git(&["commit", "-qm", "initial"]);
 
         let args = ["--open-when-empty", "log", "refs/heads/deleted", "--"].map(str::to_owned);
-        let Ok(Launch::Interactive(app)) =
-            launch_or_fall_back(&args, false, &git::Cancel::default())
-        else {
+        let Ok(Launch::Interactive(app)) = launch_or_fall_back(
+            &args,
+            print::ColorWhen::Auto,
+            false,
+            &git::Cancel::default(),
+        ) else {
             panic!("{args:?} did not open");
         };
         assert!(app.status.is_some(), "{args:?} did not report its error");
