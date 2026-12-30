@@ -619,7 +619,7 @@ fn log_command(
     command.args([
         "--graph",
         "--decorate=short",
-        "--color=always",
+        crate::print::session_color().view_arg(),
         "--no-abbrev-commit",
         "--pretty=format:%x1e%H%x1f%h%x1f%C(auto)%D%C(reset)%x1f%an%x1f%ae%x1f%ad%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1d)%x1f%P%x1f%m%S%x1f%s%x1f",
     ]);

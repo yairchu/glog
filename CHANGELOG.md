@@ -43,6 +43,7 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 - Log no longer shows stray graph characters after some subjects when given options
   such as `-p` or `--stat`.
 - Log no longer shows garbled commits when given `-z`.
+- `--color=auto` no longer turns off colors in Log's graph and in Range-diff.
 - The branch list left on the terminal after quitting Branches is no longer
   colored when Git's configuration turns color off.
 

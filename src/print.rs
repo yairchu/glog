@@ -7,7 +7,10 @@ use crate::{
     branches, git, launch_in, parse_command, ui, Command, Launch, LaunchOutput, OPEN_WHEN_EMPTY,
 };
 use ratatui::text::Line;
-use std::io::{self, IsTerminal, Write};
+use std::{
+    io::{self, IsTerminal, Write},
+    sync::OnceLock,
+};
 
 /// When to color printed output, as Git's `--color` sets it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,9 +29,10 @@ impl ColorWhen {
             "--no-color" => Ok(Self::Never),
             "--color" => Ok(Self::Always),
             _ => match arg.strip_prefix("--color=")? {
-                "auto" => Ok(Self::Auto),
-                "always" => Ok(Self::Always),
-                "never" => Ok(Self::Never),
+                // Git ignores case here.
+                when if when.eq_ignore_ascii_case("auto") => Ok(Self::Auto),
+                when if when.eq_ignore_ascii_case("always") => Ok(Self::Always),
+                when if when.eq_ignore_ascii_case("never") => Ok(Self::Never),
                 when => Err(format!(
                     "invalid --color value {when:?}; expected always, auto, or never"
                 )),
@@ -44,6 +48,29 @@ impl ColorWhen {
         }
     }
 
+    /// The option making this setting, if there is one.
+    pub fn arg(self) -> Option<&'static str> {
+        match self {
+            Self::Unspecified => None,
+            Self::Auto => Some("--color=auto"),
+            Self::Always => Some("--color=always"),
+            Self::Never => Some("--color=never"),
+        }
+    }
+
+    /// Whether to color a view that is open, which is always on a terminal.
+    pub fn colors_view(self) -> bool {
+        self != Self::Never
+    }
+
+    /// The option for Git to color what an open view shows.
+    pub fn view_arg(self) -> &'static str {
+        match self.colors_view() {
+            true => "--color=always",
+            false => "--color=never",
+        }
+    }
+
     /// Whether to color what `command` prints on a terminal. As in Git, an
     /// explicit setting overrides the configured one.
     pub fn colors_terminal(self, command: Command) -> bool {
@@ -54,6 +81,20 @@ impl ColorWhen {
             Self::Never => false,
         }
     }
+}
+
+static SESSION_COLOR: OnceLock<ColorWhen> = OnceLock::new();
+
+pub fn initialize_session_color(color: ColorWhen) {
+    SESSION_COLOR
+        .set(color)
+        .expect("session color initialized once");
+}
+
+/// The color setting glog was started with, before or after its command. It
+/// holds for every view that takes one, unless its own command overrides it.
+pub fn session_color() -> ColorWhen {
+    SESSION_COLOR.get().copied().unwrap_or_default()
 }
 
 /// Whether Git would color `command` on a terminal, going by `TERM` and its
