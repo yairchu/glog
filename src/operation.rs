@@ -298,12 +298,21 @@ impl Commands {
 /// names. Git keeps their hashes whole in the rebase's state.
 fn command_commit(line: &str) -> Option<&str> {
     let mut words = line.split_whitespace();
-    if matches!(words.next()?, "exec" | "x") {
-        return None;
-    }
-    words
-        .find(|word| !matches!(*word, "-C" | "-c"))
-        .filter(|word| is_hash(word))
+    let operand = match words.next()? {
+        "pick" | "p" | "reword" | "r" | "edit" | "e" | "squash" | "s" | "drop" | "d" => {
+            words.next()
+        }
+        "fixup" | "f" => match words.next()? {
+            "-C" | "-c" => words.next(),
+            hash => Some(hash),
+        },
+        "merge" | "m" => match words.next()? {
+            "-C" | "-c" => words.next(),
+            _ => None,
+        },
+        _ => None,
+    };
+    operand.filter(|word| is_hash(word))
 }
 
 /// Reads the operations in progress in one worktree. Status and watched
