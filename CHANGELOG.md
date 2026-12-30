@@ -33,6 +33,7 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 
 ### Fixed
 
+- `glog log --output=FILE` no longer empties the file. Log now rejects the option.
 - Views opened with their output piped or redirected no longer write terminal
   control codes into it. Those that can't be printed say so instead.
 - The Unicode log graph no longer leaves an empty column beside a branch whose
@@ -43,6 +44,9 @@ Notable user-visible changes to `glog` are recorded here. This project follows
 - Log no longer shows stray graph characters after some subjects when given options
   such as `-p` or `--stat`.
 - Log no longer shows garbled commits when given `-z`.
+- Branches, Reflog, and Stashes accept `--color=WHEN`, and color options can go
+  before any command, as in `glog --color=never branch`. They apply until glog
+  quits, also to views opened later.
 - `--color=auto` no longer turns off colors in Log's graph and in Range-diff.
 - The branch list left on the terminal after quitting Branches is no longer
   colored when Git's configuration turns color off.
