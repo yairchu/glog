@@ -40,23 +40,26 @@ impl ColorWhen {
     /// explicit setting overrides the configured one.
     pub fn colors_terminal(self, command: Command) -> bool {
         match self {
-            Self::Unspecified => configured_color(command),
-            Self::Auto => std::env::var_os("TERM").is_none_or(|term| term != "dumb"),
+            Self::Unspecified => git_colors_terminal(command, false),
+            Self::Auto => git_colors_terminal(command, true),
             Self::Always => true,
             Self::Never => false,
         }
     }
 }
 
-/// Whether Git would color `command` on a terminal, going by its configuration
-/// and `TERM`.
-fn configured_color(command: Command) -> bool {
+/// Whether Git would color `command` on a terminal, going by `TERM` and its
+/// configuration, which `auto` overrides as `--color=auto` does.
+fn git_colors_terminal(command: Command, auto: bool) -> bool {
     let slot = match command {
         Command::Branch => "color.branch",
         _ => "color.diff",
     };
-    git::read_command()
-        .args(["config", "--get-colorbool", slot, "true"])
+    let mut git = git::read_command();
+    if auto {
+        git.args(["-c", &format!("{slot}=auto")]);
+    }
+    git.args(["config", "--get-colorbool", slot, "true"])
         .output()
         .map_or(true, |output| output.stdout.trim_ascii() != b"false")
 }
