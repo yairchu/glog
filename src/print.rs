@@ -357,6 +357,21 @@ mod tests {
     }
 
     #[test]
+    fn log_format_operands_are_not_print_options() {
+        for option in ["--format", "--pretty"] {
+            for format in ["--stat %s", "--color=never %s"] {
+                let args = [option, format, "--color=always"].map(str::to_owned);
+                assert_eq!(changes_option(Command::Log, &args), None, "{args:?}");
+                assert_eq!(
+                    color_option(Command::Log, &args, ColorWhen::Auto),
+                    Ok((ColorWhen::Always, args[..2].to_vec())),
+                    "{args:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn options_showing_changes_are_found() {
         let option = |args: &[&str]| {
             let args: Vec<_> = args.iter().map(|&arg| arg.to_owned()).collect();
