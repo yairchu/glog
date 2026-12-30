@@ -400,6 +400,31 @@ mod tests {
     }
 
     #[test]
+    fn quiet_suppresses_implicit_patches() {
+        for implied in ["-L1,2:f", "--diff-merges=first-parent"] {
+            for quiet in ["--quiet", "-q"] {
+                for args in [[implied, quiet], [quiet, implied]] {
+                    let args = args.map(str::to_owned);
+                    assert_eq!(changes_option(Command::Log, &args), None, "{args:?}");
+                }
+                for override_option in ["-p", "--no-quiet"] {
+                    let args = [implied, quiet, override_option].map(str::to_owned);
+                    let expected = if override_option == "-p" {
+                        "-p"
+                    } else {
+                        implied
+                    };
+                    assert_eq!(
+                        changes_option(Command::Log, &args),
+                        Some(expected),
+                        "{args:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn options_showing_changes_are_found() {
         let option = |args: &[&str]| {
             let args: Vec<_> = args.iter().map(|&arg| arg.to_owned()).collect();
