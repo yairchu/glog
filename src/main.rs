@@ -1375,6 +1375,33 @@ mod tests {
     }
 
     #[test]
+    fn terminal_branch_fallback_resolves_explicit_auto() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&["config", "color.branch", "never"]);
+        git(&["config", "color.branch.current", "green"]);
+
+        let branch_text = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let leading = print::leading_options(&args).unwrap();
+            let Launch::Print(text) =
+                launch_or_fall_back(leading.args, leading.color, false, &git::Cancel::default())
+                    .unwrap()
+            else {
+                panic!("expected the branch list for {args:?}");
+            };
+            text
+        };
+        assert_eq!(branch_text(&["branch"]), "* main\n");
+        let text = branch_text(&["--color=never", "branch", "--color=auto"]);
+        assert_eq!(ansi::plain(&text), "* main\n");
+        assert!(text.contains("\x1b[32m"), "{text:?}");
+    }
+
+    #[test]
     fn restart_opens_the_default_view_when_its_branch_is_gone() {
         use git::tests::{git, CurrentDirGuard, TestDirectory};
         let directory = TestDirectory::new();
