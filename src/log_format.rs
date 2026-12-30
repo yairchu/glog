@@ -968,7 +968,27 @@ fn without_nul_option(arg: &str) -> Option<String> {
     }
 }
 
-/// Which Git option grammar a command's arguments follow.
+/// Display options that take a value in Log.
+enum DisplayValue {
+    Format,
+    HideTypes,
+}
+
+impl DisplayValue {
+    fn from_arg(arg: &str) -> Option<(Self, Option<&str>)> {
+        let (name, value) = arg
+            .split_once('=')
+            .map_or((arg, None), |(name, value)| (name, Some(value)));
+        let option = match name {
+            "--format" | "--pretty" => Self::Format,
+            "--hide-types" => Self::HideTypes,
+            _ => return None,
+        };
+        Some((option, value))
+    }
+}
+
+/// Which option grammar a command's arguments follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GitOptions {
     /// Log, diff, and the commands that take their options.
@@ -982,7 +1002,9 @@ impl GitOptions {
     /// another flag.
     pub(crate) fn takes_value(self, arg: &str) -> bool {
         match self {
-            GitOptions::Log => takes_git_value(arg),
+            GitOptions::Log => {
+                takes_git_value(arg) || matches!(DisplayValue::from_arg(arg), Some((_, None)))
+            }
             GitOptions::NonLog => {
                 arg != "-n" && !matches!(diff_bundle(arg), Some((_, "l"))) && takes_git_value(arg)
             }
@@ -1077,14 +1099,11 @@ pub fn parse_args(args: &[String]) -> Result<(LogFormat, LogOptions, Vec<String>
             git_args.extend(args.cloned());
             break;
         }
-        if arg == "--hide-types" || arg.starts_with("--hide-types=") {
-            let value = if arg == "--hide-types" {
-                args.next()
-                    .ok_or("--hide-types requires a comma-separated list of types")?
-                    .as_str()
-            } else {
-                arg.strip_prefix("--hide-types=").unwrap()
-            };
+        let display = DisplayValue::from_arg(arg);
+        if let Some((DisplayValue::HideTypes, value)) = display {
+            let value = value
+                .or_else(|| args.next().map(String::as_str))
+                .ok_or("--hide-types requires a comma-separated list of types")?;
             for kind in value.split(',') {
                 let kind = crate::log_folds::normalize_type(kind.trim())
                     .ok_or_else(|| format!("invalid commit type {kind:?} in --hide-types"))?;
@@ -1092,17 +1111,10 @@ pub fn parse_args(args: &[String]) -> Result<(LogFormat, LogOptions, Vec<String>
             }
             continue;
         }
-        let value = if arg == "--format" || arg == "--pretty" {
-            Some(
-                args.next()
-                    .ok_or_else(|| format!("{arg} requires a format"))?
-                    .as_str(),
-            )
-        } else {
-            arg.strip_prefix("--format=")
-                .or_else(|| arg.strip_prefix("--pretty="))
-        };
-        if let Some(value) = value {
+        if let Some((DisplayValue::Format, value)) = display {
+            let value = value
+                .or_else(|| args.next().map(String::as_str))
+                .ok_or_else(|| format!("{arg} requires a format"))?;
             let value = value
                 .strip_prefix("format:")
                 .or_else(|| value.strip_prefix("tformat:"))
