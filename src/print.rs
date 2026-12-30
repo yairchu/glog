@@ -113,8 +113,10 @@ fn changes_option(command: Command, args: &[String]) -> Option<&str> {
             line_history = Some(arg.as_str());
         }
         match arg.as_str() {
-            "-q" | "--quiet" => quiet = true,
+            "--quiet" => quiet = true,
             "--no-quiet" => quiet = false,
+            // Git also accepts -q before other short flags, as in -qw.
+            _ if arg.starts_with("-q") => quiet = true,
             _ => {}
         }
         match shows_changes(arg) {
@@ -432,9 +434,27 @@ mod tests {
     }
 
     #[test]
+    fn printing_line_history_accepts_bundled_quiet() {
+        use git::tests::{git, CurrentDirGuard, TestDirectory};
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-qb", "main"]);
+        std::fs::write("file.txt", "first line\n").unwrap();
+        git(&["add", "file.txt"]);
+        git(&["commit", "-qm", "add file"]);
+
+        let args = ["log", "-qw", "-L1,1:file.txt"].map(str::to_owned);
+        let printed = lines(Command::Log, args.to_vec(), false).unwrap();
+        let [commit] = &printed[..] else {
+            panic!("expected one commit row, got {printed:?}");
+        };
+        assert!(commit.to_string().contains("add file"), "{commit:?}");
+    }
+
+    #[test]
     fn quiet_suppresses_implicit_patches() {
         for implied in ["-L1,2:f", "--diff-merges=first-parent"] {
-            for quiet in ["--quiet", "-q"] {
+            for quiet in ["--quiet", "-q", "-qw"] {
                 for args in [[implied, quiet], [quiet, implied]] {
                     let args = args.map(str::to_owned);
                     assert_eq!(changes_option(Command::Log, &args), None, "{args:?}");
