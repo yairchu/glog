@@ -1111,6 +1111,29 @@ mod tests {
     }
 
     #[test]
+    fn sparse_checkout_counts_restored_files_without_an_index_write() {
+        let directory = TestDirectory::new();
+        let _cwd = CurrentDirGuard::enter(directory.path());
+        git(&["init", "-q"]);
+        for folder in ["included", "excluded"] {
+            fs::create_dir(folder).unwrap();
+            fs::write(format!("{folder}/file.txt"), "text\n").unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        git(&["sparse-checkout", "set", "--no-sparse-index", "included"]);
+        let reader = Reader::new(directory.path().to_owned());
+        assert_eq!(reader.checkout(None).sparse.unwrap().percentage, Some(50));
+
+        let index = git_dir(directory.path()).unwrap().join("index");
+        let before = stamp(&index);
+        fs::create_dir_all("excluded").unwrap();
+        fs::write("excluded/file.txt", "text\n").unwrap();
+        assert_eq!(stamp(&index), before);
+        assert_eq!(reader.checkout(None).sparse.unwrap().percentage, Some(100));
+    }
+
+    #[test]
     fn sparse_checkout_follows_its_setting_when_the_index_is_unchanged() {
         let directory = TestDirectory::new();
         let _cwd = CurrentDirGuard::enter(directory.path());
