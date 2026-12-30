@@ -9,8 +9,6 @@ use crate::{
 };
 
 pub fn information(args: &[String]) -> Option<String> {
-    // An invalid color option is reported when launching.
-    let args = crate::print::skip_color_options(args).ok()?;
     let (command, command_args) = parse_command(args);
     match command_args {
         [flag] if flag == "--version" || flag == "-V" => {
@@ -889,15 +887,6 @@ mod tests {
 
     fn information_for(args: &[&str]) -> Option<String> {
         information(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
-    }
-
-    #[test]
-    fn color_options_before_a_command_keep_its_help() {
-        for args in [&["--help"][..], &["--version"], &["branch", "--help"]] {
-            let colored = [&["--color=never", "--no-color"], args].concat();
-            assert!(information_for(args).is_some());
-            assert_eq!(information_for(&colored), information_for(args));
-        }
     }
 
     #[test]

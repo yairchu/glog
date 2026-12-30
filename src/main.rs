@@ -66,13 +66,23 @@ use ratatui::Terminal;
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    let (no_pager, args) = print::no_pager_option(&args);
+    let print::LeadingOptions {
+        no_pager,
+        color,
+        args,
+    } = match print::leading_options(&args) {
+        Ok(leading) => leading,
+        Err(error) => {
+            eprintln!("glog: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     if let Some(information) = help::information(args) {
         println!("{information}");
         return ExitCode::SUCCESS;
     }
     if no_pager || !io::stdout().is_terminal() {
-        return match print::print(args) {
+        return match print::print(args, color) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("glog: {error}");
@@ -80,14 +90,6 @@ fn main() -> ExitCode {
             }
         };
     }
-    // Color options only matter when printing, and would hide the command.
-    let args = match print::skip_color_options(args) {
-        Ok(args) => args,
-        Err(error) => {
-            eprintln!("glog: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
     let mut app = match launch_or_fall_back(args, true, &git::Cancel::default()) {
         Ok(Launch::Interactive(app)) => app,
         Ok(Launch::Print(text)) => {
@@ -284,7 +286,7 @@ fn launch_in(
     let command_args = match command {
         Command::Stash if command_args.first().is_some_and(|arg| arg == "show") => command_args,
         Command::Branch | Command::Reflog | Command::Stash => {
-            print::color_option(command, &command_args)?.1
+            print::color_option(command, &command_args, print::ColorWhen::default())?.1
         }
         _ => command_args,
     };

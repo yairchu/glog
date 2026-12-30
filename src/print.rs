@@ -36,18 +36,43 @@ impl ColorWhen {
     }
 }
 
-/// Split off a leading `--no-pager`, which like Git's goes before the command.
-pub fn no_pager_option(args: &[String]) -> (bool, &[String]) {
-    match args.split_first() {
-        Some((first, rest)) if first == "--no-pager" => (true, rest),
-        _ => (false, args),
+/// The options before the command, in any order.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LeadingOptions<'a> {
+    pub no_pager: bool,
+    pub color: ColorWhen,
+    /// The arguments from the command on.
+    pub args: &'a [String],
+}
+
+/// Split off `--no-pager`, which like Git's goes before the command, and any
+/// color options beside it. Either would otherwise hide the command.
+pub fn leading_options(args: &[String]) -> Result<LeadingOptions<'_>, String> {
+    let mut leading = LeadingOptions {
+        no_pager: false,
+        color: ColorWhen::default(),
+        args,
+    };
+    while let Some((first, rest)) = leading.args.split_first() {
+        if first == "--no-pager" {
+            leading.no_pager = true;
+        } else if let Some(when) = ColorWhen::from_arg(first) {
+            leading.color = when?;
+        } else {
+            break;
+        }
+        leading.args = rest;
     }
+    Ok(leading)
 }
 
 /// Split off the color options, which Git would otherwise apply to the output
-/// that glog reads.
-pub fn color_option(command: Command, args: &[String]) -> Result<(ColorWhen, Vec<String>), String> {
-    let mut color = ColorWhen::default();
+/// that glog reads. They override `color`.
+pub fn color_option(
+    command: Command,
+    args: &[String],
+    mut color: ColorWhen,
+) -> Result<(ColorWhen, Vec<String>), String> {
     let mut rest = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -66,15 +91,6 @@ pub fn color_option(command: Command, args: &[String]) -> Result<(ColorWhen, Vec
         }
     }
     Ok((color, rest))
-}
-
-/// `args` from the command on, after any color options before it.
-pub fn skip_color_options(mut args: &[String]) -> Result<&[String], String> {
-    while let Some(when) = args.first().and_then(|arg| ColorWhen::from_arg(arg)) {
-        when?;
-        args = &args[1..];
-    }
-    Ok(args)
 }
 
 /// The option asking Git to show changes with each commit, if any. As in Git,
@@ -139,9 +155,10 @@ fn shows_changes(arg: &str) -> Option<bool> {
 const UNSUPPORTED: &str =
     "only log, branch, reflog, and stash lists can be printed; other views need a terminal";
 
-/// Print the view that the arguments name.
-pub fn print(args: &[String]) -> Result<(), String> {
-    let (command, command_args) = parse_command(skip_color_options(args)?);
+/// Print the view that the arguments name, colored as `color` says unless they
+/// set it too.
+pub fn print(args: &[String], color: ColorWhen) -> Result<(), String> {
+    let (command, command_args) = parse_command(args);
     // Checked before loading, which can be slow.
     if !matches!(
         command,
@@ -156,7 +173,7 @@ pub fn print(args: &[String]) -> Result<(), String> {
             ));
         }
     }
-    let (color, args) = color_option(command, args)?;
+    let (color, args) = color_option(command, args, color)?;
     let lines = lines(command, args, true)?;
     let stdout = io::stdout();
     let styled = match color {
@@ -261,16 +278,31 @@ mod tests {
     }
 
     #[test]
-    fn color_options_before_a_command_keep_it() {
-        for color in ["--color=never", "--color", "--no-color"] {
-            let args = [color, "--color=auto", "branch"].map(str::to_owned);
-            let (command, _) = parse_command(skip_color_options(&args).unwrap());
-            assert_eq!(command, Command::Branch);
-            let (_, launched) = color_option(command, &args).unwrap();
-            assert_eq!(parse_command(&launched).0, command);
+    fn options_before_a_command_keep_it_in_any_order() {
+        let args = |args: &[&str]| -> Vec<_> { args.iter().map(|&arg| arg.to_owned()).collect() };
+        for (options, no_pager, color) in [
+            (&["--no-pager"][..], true, ColorWhen::Auto),
+            (&["--color=never"], false, ColorWhen::Never),
+            (&["--no-pager", "--color=never"], true, ColorWhen::Never),
+            (&["--color=never", "--no-pager"], true, ColorWhen::Never),
+            (
+                &["--no-color", "--no-pager", "--color"],
+                true,
+                ColorWhen::Always,
+            ),
+        ] {
+            for command in [&["branch", "--color=x"][..], &["--help"], &["-n", "1"], &[]] {
+                assert_eq!(
+                    leading_options(&args(&[options, command].concat())),
+                    Ok(LeadingOptions {
+                        no_pager,
+                        color,
+                        args: &args(command),
+                    })
+                );
+            }
         }
-        let invalid = ["--color=sometimes", "branch"].map(str::to_owned);
-        assert!(skip_color_options(&invalid).is_err());
+        assert!(leading_options(&args(&["--no-pager", "--color=sometimes", "branch"])).is_err());
     }
 
     #[test]
